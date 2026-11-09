@@ -413,13 +413,19 @@ def make_app(config: Config | None = None) -> web.Application:
             web.post("/api/chat/{tool_id}", api_chat),
             web.get("/api/chat/{tool_id}/history", api_chat_history),
             web.delete("/api/chat/{tool_id}/history", api_chat_clear),
-            web.get("/t/{tool_id}", tool_page),
-            web.get("/t/{tool_id}/", tool_page),
-            web.get("/t/{tool_id}/{rest:.*}", tool_page),
             web.static("/static", STATIC_DIR),
         ]
     )
+    # App tools (e.g. ml_practice) register /t/<id>/... here, before the catch-all
+    # GET /t/{tool_id}/{rest:.*} so their more specific routes win.
     mount_app_tools(app)
+    app.add_routes(
+        [
+            web.get("/t/{tool_id}", tool_page),
+            web.get("/t/{tool_id}/", tool_page),
+            web.get("/t/{tool_id}/{rest:.*}", tool_page),
+        ]
+    )
 
     async def on_cleanup(app: web.Application) -> None:
         await close_chat(app)
