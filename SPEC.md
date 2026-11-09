@@ -1,13 +1,12 @@
 # Study Hub — architecture spec
 
 This is the contract for the multi-user study hub hosted on homebox's tailnet.
-Phase 1 (this repo's first cut) implements the hub core: always-on serving,
-username + 4-digit-PIN auth, a home page, the `static` tool kind, a chat
-**stub**, and this document.
+Phase 1 implemented the hub core: always-on serving, username + 4-digit-PIN
+auth, a home page, the `static` tool kind, chat route stubs, and this document.
 
-Phase 2a (another worker) mounts `ml_practice` as an `app` tool.
-Phase 2b (another worker) implements the shared chat service.
-Those two workers should be able to work in parallel using only this file.
+Phase 2a (another worker, branch `mlp-adapter`) mounts `ml_practice` as an
+`app` tool.
+Phase 2b (branch `chat`) implements the shared chat service described below.
 
 Do not push this repo to GitHub. User data must never enter any git repo.
 
@@ -71,6 +70,10 @@ Environment:
 | `STUDY_HUB_ALLOWED_HOSTS` | `100.64.0.10,homebox.example.ts.net,homebox` | Host allowlist |
 | `STUDY_HUB_DATA_DIR` | `~/.local/share/study_hub` | SQLite + user dirs + logs |
 | `STUDY_HUB_TOOLS_DIR` | `<repo>/tools` | tool registry |
+| `STUDY_HUB_LLM_URL` | `http://100.64.0.10:8800/v1/chat/completions` | chat gateway (phase 2b) |
+| `STUDY_HUB_LLM_KEY_FILE` | `~/.config/homebox_llm_api/api_key` | bearer key for the gateway |
+| `STUDY_HUB_LLM_MODEL` | `osgilai` | model name sent to the gateway |
+| `STUDY_HUB_LLM_TIMEOUT_SEC` | `300` | upstream timeout; cold load can take ~45s |
 
 ---
 
@@ -225,9 +228,12 @@ enabled = true
 
 [chat]
 enabled = true
-system_prompt = """..."""
-history_limit = 40
-context_hook = "adapter:chat_context"    # optional
+system_prompt = """..."""                 # tool-specific tutor instructions
+history_limit = 40                        # max stored turns loaded per request
+context_files = ["NOTES.md"]              # optional; files relative to this tool dir
+context_hook = "adapter:chat_context"     # optional; app tools only
+reasoning_effort = "low"                  # "low" | "medium" | "high"; sent to the gateway
+widget = true                             # static tools: inject the floating Ask panel
 ```
 
 `kind = "static"`: the hub serves `root` read-only under `/t/<id>/`.
@@ -428,9 +434,9 @@ If the hook is missing, chat still works with only `system_prompt` + history.
 
 ## Chat interface
 
-Phase 1 registers the routes and returns stubs. Phase 2b replaces the
-handlers in `src/study_hub/server.py` (or a new `src/study_hub/chat.py`
-imported from there) without changing the URLs or request shapes below.
+Implemented in `src/study_hub/chat.py` (wired from `server.py`) without
+changing the URLs or request shapes below. History is stored in
+`chat_messages` and is strictly keyed by `(user_id, tool_id)`.
 
 ### HTTP
 
@@ -453,7 +459,8 @@ Response: 200 text/plain (JSON lines), streamed:
 {"t":"done"}
 {"t":"error","d":"user-visible message"}
 
-Phase 1 stub: 501 {"error":"chat is not enabled yet"}
+A disabled `[chat] enabled = false` tool returns 404
+`{"error":"chat is disabled for this tool"}`.
 
 
 GET /api/chat/{tool_id}/history
@@ -462,29 +469,33 @@ GET /api/chat/{tool_id}/history
       ...
     ] }
 
-Phase 1 already returns { "messages": [] }. After phase 2b this reads
-chat_messages for (request.user.id, tool_id) in id order, excluding role
-'system' (system text is rebuilt each turn from tool.toml + context_hook).
+Reads `chat_messages` for `(request.user.id, tool_id)` in id order,
+excluding role `system` (system text is rebuilt each turn from the generic
+tutor rules, `tool.toml`, optional `context_files`, optional `context_hook`,
+and any `page` the client sent).
 
 
 DELETE /api/chat/{tool_id}/history
 → { "ok": true }   # delete this user's rows for this tool
-
-Phase 1 stub: 501 {"error":"chat is not enabled yet"}
 ```
 
 `reset: true` on POST should behave like DELETE + then send the new message
 (so the UI can have a "new conversation" control without a second round trip).
 
-### How to call the model (phase 2b)
+### How to call the model
 
 1. Look up the tool; 404 if unknown. 400 if `message` is missing/empty.
 2. If `tool.chat.enabled` is false → 404 or 403 with a clear JSON error.
-3. Build the system prompt:
-   `tool.chat.system_prompt`
-   plus (if configured) `await context_hook(ctx, body)`.
+3. Build the system prompt from, in order:
+   generic tutor rules, `tool.chat.system_prompt`, any `context_files`
+   (resolved inside the tool directory), `await context_hook(ctx, body)` if
+   the tool declares a hook that can be imported, and any `page` title/URL
+   the client sent. Missing hooks (for example `ml_practice` before the
+   adapter exists) are skipped; chat still works.
 4. Load the last `tool.chat.history_limit` messages for `(user_id, tool_id)`
-   from `chat_messages`.
+   from `chat_messages`, then drop oldest turns so the prompt fits in about
+   28k of the 32k-token context window. This is trimming only — the hub
+   never calls the model just to summarize, because that would load the GPU.
 5. Append the new user message to the DB **before or after** the model call;
    append the assistant reply after a successful completion. Use a transaction
    so a crash does not store a user message with no way to tell.
@@ -498,6 +509,7 @@ Phase 1 stub: 501 {"error":"chat is not enabled yet"}
    {
      "model": "osgilai",
      "stream": true,
+     "reasoning_effort": "<tool.chat.reasoning_effort>",
      "messages": [
        {"role": "system", "content": "<built prompt>"},
        ...history...,
@@ -509,10 +521,13 @@ Phase 1 stub: 501 {"error":"chat is not enabled yet"}
    The key file is mode 0600; never send it to the browser or write it into
    logs, HTML, or this git repo.
 
-7. Stream the gateway's tokens out as `{"t":"text","d":"..."}` lines, then
-   `{"t":"done"}`. On failure, `{"t":"error","d":"..."}` and HTTP 200 (so
-   the client that already started reading the stream can display it) or
-   502 if nothing was written yet.
+7. Stream only the visible answer text (`delta.content`) out as
+   `{"t":"text","d":"..."}` lines, then `{"t":"done"}`. Reasoning /
+   thinking deltas are discarded and never stored. On failure after the
+   stream has started, `{"t":"error","d":"..."}`; if nothing was written
+   yet, return 502 JSON. Closing the client aborts the upstream request.
+   At most two completions run at once (one GPU) and a user may only have
+   one in flight; extras get a short "busy" or "slow down" JSON error.
 
 ### GPU / no-warmup rule
 
@@ -531,13 +546,18 @@ Phase 1 stub: 501 {"error":"chat is not enabled yet"}
 
 ### Client UI
 
-Phase 1 has no chat widget on the home page. Each tool owns its own UI:
+There is no chat widget on the home page. Each tool owns its own UI:
 
-- `ml_practice`: reuse the existing Ask panel, pointed at these endpoints
-  (phase 2a).
-- `static` tools: phase 2b may add a small floating chat that POSTs to
-  `/api/chat/<tool_id>` and GETs history. If you add it, inject it from the
-  hub (similar to `storage_shim.js`) so individual static apps stay untouched.
+- `ml_practice` (`kind = "app"`): reuse the existing Ask panel, pointed at
+  these endpoints (phase 2a). The hub does **not** inject a widget into app
+  tools.
+- `static` tools: the hub injects `/static/chat_widget.css` and
+  `/static/chat_widget.js` (a floating Ask button + panel) into HTML
+  responses, the same way it injects `storage_shim.js`. Set
+  `[chat] widget = false` to opt out. The widget is CSP-friendly (no inline
+  scripts) and renders Markdown safely with no raw HTML. Opening the panel
+  only GETs history — that does not touch the GPU. The first GPU contact is
+  sending a real message.
 
 History is per `(user, tool)`. Opening `study_app` must not show
 `ml_practice` transcripts and vice versa.
@@ -557,9 +577,9 @@ History is per `(user, tool)`. Opening `study_app` must not show
 | GET | `/api/me` | yes | `{id, username, is_admin}` |
 | GET | `/api/tools` | yes | `{tools: [{id, name, description, kind, chat_enabled}]}` |
 | GET/PUT | `/api/tools/{id}/store` | yes | per-user KV for static tools |
-| POST | `/api/chat/{id}` | yes | stub 501 |
-| GET | `/api/chat/{id}/history` | yes | `{messages: []}` |
-| DELETE | `/api/chat/{id}/history` | yes | stub 501 |
+| POST | `/api/chat/{id}` | yes | streamed JSON lines; see Chat |
+| GET | `/api/chat/{id}/history` | yes | `{messages: [...]}` for this user+tool |
+| DELETE | `/api/chat/{id}/history` | yes | `{ok: true}` |
 | GET | `/t/{id}/...` | redirect if anonymous | static files or app/placeholder |
 | GET | `/static/...` | no | hub CSS/JS/shim |
 
@@ -585,6 +605,10 @@ History is per `(user, tool)`. Opening `study_app` must not show
    [chat]
    enabled = true
    system_prompt = """You are a tutor for this exam. ..."""
+   history_limit = 40
+   # context_files = ["outline.md"]   # optional files in tools/<id>/
+   reasoning_effort = "low"
+   widget = true                     # floating Ask panel; set false to hide it
    ```
 
 3. `systemctl --user restart study-hub`
@@ -630,6 +654,14 @@ uv run study-hub-admin make-admin USERNAME --revoke
 - Chat routes present as stubs; they do not touch the GPU.
 - `study-hub-admin`.
 
+**Phase 2b (chat) — implemented on branch `chat`**
+
+- Real handlers for POST/GET/DELETE `/api/chat/{tool_id}` in `chat.py`.
+- Streaming against `homebox_llm_api` (`osgilai`) with the rules above.
+- Floating Ask widget for static tools (`widget = true`).
+- No preload of any kind. Tests stub the gateway and point at a closed port
+  by default so pytest cannot load the GPU.
+
 **Phase 2a (ml_practice adapter)**
 
 - `tools/ml_practice/adapter.py`
@@ -638,12 +670,7 @@ uv run study-hub-admin make-admin USERNAME --revoke
 - Ask panel pointed at hub chat endpoints + `chat_context`
 - Terminal disabled or sandboxed
 
-**Phase 2b (chat)**
-
-- Real handlers for POST/GET/DELETE `/api/chat/{tool_id}`
-- Streaming against `homebox_llm_api` (`osgilai`) with the rules above
-- Optional floating chat for static tools
-- No preload of any kind
+**Phase 2b (chat)** — see above (implemented).
 
 ---
 

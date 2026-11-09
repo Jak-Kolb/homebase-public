@@ -55,7 +55,9 @@ def tools_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def config(data_dir: Path, tools_dir: Path) -> Config:
+def config(data_dir: Path, tools_dir: Path, tmp_path: Path) -> Config:
+    key_file = tmp_path / "llm.key"
+    key_file.write_text("test-key\n", encoding="utf-8")
     return Config(
         bind_host="127.0.0.1",
         bind_port=8080,
@@ -69,6 +71,11 @@ def config(data_dir: Path, tools_dir: Path) -> Config:
         max_ip_failures=20,
         ip_window_sec=600,
         ip_lock_sec=600,
+        # Closed local port: accidental chat posts must never reach the real GPU.
+        llm_url="http://127.0.0.1:9/v1/chat/completions",
+        llm_key_file=key_file,
+        llm_model="osgilai",
+        llm_timeout_sec=2.0,
     )
 
 

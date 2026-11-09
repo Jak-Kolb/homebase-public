@@ -26,6 +26,9 @@ class ChatConfig:
     system_prompt: str = ""
     history_limit: int = 40
     context_hook: str | None = None
+    context_files: tuple[str, ...] = ()
+    reasoning_effort: str = "low"
+    widget: bool = True
 
 
 @dataclass(frozen=True)
@@ -117,11 +120,21 @@ def _parse_tool(directory: Path, toml_path: Path) -> Tool:
         adapter = "adapter:mount"
 
     chat_raw = data.get("chat") or {}
+    raw_files = chat_raw.get("context_files") or []
+    if isinstance(raw_files, str):
+        raw_files = [raw_files]
+    effort = str(chat_raw.get("reasoning_effort") or "low").strip().lower()
+    if effort not in {"low", "medium", "high"}:
+        effort = "low"
+    hook = chat_raw.get("context_hook")
     chat = ChatConfig(
         enabled=bool(chat_raw.get("enabled", True)),
         system_prompt=str(chat_raw.get("system_prompt") or ""),
         history_limit=int(chat_raw.get("history_limit") or 40),
-        context_hook=chat_raw.get("context_hook"),
+        context_hook=str(hook) if hook else None,
+        context_files=tuple(str(x) for x in raw_files),
+        reasoning_effort=effort,
+        widget=bool(chat_raw.get("widget", True)),
     )
     return Tool(
         id=tool_id,

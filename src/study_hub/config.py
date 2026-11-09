@@ -28,6 +28,11 @@ MAX_IP_FAILURES = 20
 IP_WINDOW_SEC = 600
 IP_LOCK_SEC = 600
 
+DEFAULT_LLM_URL = "http://100.64.0.10:8800/v1/chat/completions"
+DEFAULT_LLM_KEY_FILE = Path.home() / ".config" / "homebox_llm_api" / "api_key"
+DEFAULT_LLM_MODEL = "osgilai"
+DEFAULT_LLM_TIMEOUT_SEC = 300.0
+
 
 def _path_from_env(name: str, default: Path) -> Path:
     raw = os.environ.get(name)
@@ -49,6 +54,10 @@ class Config:
     max_ip_failures: int = MAX_IP_FAILURES
     ip_window_sec: int = IP_WINDOW_SEC
     ip_lock_sec: int = IP_LOCK_SEC
+    llm_url: str = DEFAULT_LLM_URL
+    llm_key_file: Path = DEFAULT_LLM_KEY_FILE
+    llm_model: str = DEFAULT_LLM_MODEL
+    llm_timeout_sec: float = DEFAULT_LLM_TIMEOUT_SEC
 
     @classmethod
     def from_env(cls) -> Config:
@@ -63,6 +72,10 @@ class Config:
             data_dir=_path_from_env("STUDY_HUB_DATA_DIR", default_data),
             tools_dir=_path_from_env("STUDY_HUB_TOOLS_DIR", repo / "tools"),
             repo_root=repo,
+            llm_url=os.environ.get("STUDY_HUB_LLM_URL", DEFAULT_LLM_URL),
+            llm_key_file=_path_from_env("STUDY_HUB_LLM_KEY_FILE", DEFAULT_LLM_KEY_FILE),
+            llm_model=os.environ.get("STUDY_HUB_LLM_MODEL", DEFAULT_LLM_MODEL),
+            llm_timeout_sec=float(os.environ.get("STUDY_HUB_LLM_TIMEOUT_SEC", str(DEFAULT_LLM_TIMEOUT_SEC))),
         )
 
     @property

@@ -104,15 +104,15 @@ async def test_static_asset_and_placeholder(client):
     assert "not mounted yet" in text.lower()
 
 
-async def test_chat_stub_does_not_call_a_model(client):
+async def test_chat_without_a_gateway_does_not_record_history(client):
     await _as(client, "alice", "1111")
     posted = await client.post(
         "/api/chat/demo",
         json={"message": "hello"},
         headers=_origin(client),
     )
-    assert posted.status == 501
-    assert "not enabled" in (await posted.json())["error"]
+    assert posted.status in {502, 504}
+    assert "error" in await posted.json()
     hist = await (await client.get("/api/chat/demo/history")).json()
     assert hist["messages"] == []
 

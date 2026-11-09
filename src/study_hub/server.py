@@ -1,4 +1,4 @@
-"""Study Hub HTTP server: auth, home page, static tools, chat stub."""
+"""Study Hub HTTP server: auth, home page, static tools, and chat."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from urllib.parse import quote, urlparse
 from aiohttp import web
 
 from study_hub.auth import Auth, AuthError, User
+from study_hub.chat import close_chat, delete_history, get_history, post_chat, setup_chat
 from study_hub.config import COOKIE_NAME, Config
 from study_hub.db import Database
 from study_hub.static_tool import get_store, put_store, send_static_file
@@ -234,22 +235,22 @@ async def api_tool_store_put(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-async def api_chat(request: web.Request) -> web.Response:
-    require_user(request)
-    _require_tool(request)
-    return web.json_response({"error": "chat is not enabled yet"}, status=501)
+async def api_chat(request: web.Request) -> web.StreamResponse:
+    user = require_user(request)
+    tool = _require_tool(request)
+    return await post_chat(request, user, tool, request.app[DB], request.app[CFG])
 
 
 async def api_chat_history(request: web.Request) -> web.Response:
-    require_user(request)
-    _require_tool(request)
-    return web.json_response({"messages": []})
+    user = require_user(request)
+    tool = _require_tool(request)
+    return await get_history(request, user, tool, request.app[DB])
 
 
 async def api_chat_clear(request: web.Request) -> web.Response:
-    require_user(request)
-    _require_tool(request)
-    return web.json_response({"error": "chat is not enabled yet"}, status=501)
+    user = require_user(request)
+    tool = _require_tool(request)
+    return await delete_history(request, user, tool, request.app[DB])
 
 
 async def api_health(request: web.Request) -> web.Response:
@@ -278,7 +279,7 @@ async def tool_page(request: web.Request) -> web.StreamResponse:
     if tool.kind == "static":
         if tool.root is None or not tool.root.is_dir():
             raise web.HTTPNotFound(text="This tool's files are not available on this machine.")
-        return await send_static_file(request, tool.root, rest, tool.id, user, request.app[DB])
+        return await send_static_file(request, tool.root, rest, tool.id, user, request.app[DB], tool)
     # app tools without a mounted adapter fall through to a placeholder.
     return web.Response(
         text=render(
@@ -392,6 +393,7 @@ def make_app(config: Config | None = None) -> web.Application:
     app[DB] = db
     app[AUTH] = auth
     app[TOOLS] = tools
+    setup_chat(app, cfg)
 
     app.add_routes(
         [
@@ -420,6 +422,7 @@ def make_app(config: Config | None = None) -> web.Application:
     mount_app_tools(app)
 
     async def on_cleanup(app: web.Application) -> None:
+        await close_chat(app)
         app[DB].close()
 
     app.on_cleanup.append(on_cleanup)

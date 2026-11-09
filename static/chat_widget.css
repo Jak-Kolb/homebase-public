@@ -1,0 +1,149 @@
+/* Floating Ask panel injected into static study tools. Matches hub colors. */
+.sh-chat-btn {
+  position: fixed;
+  right: 12px;
+  bottom: 56px;
+  z-index: 2147483645;
+  background: #1a1f27;
+  color: #8ab4ff;
+  padding: 8px 14px;
+  border-radius: 999px;
+  font: 600 13px system-ui, -apple-system, "Segoe UI", sans-serif;
+  border: 1px solid #2a313c;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+.sh-chat-btn:hover { background: #222833; }
+.sh-chat-btn[hidden],
+.sh-chat-panel[hidden] { display: none; }
+
+.sh-chat-panel {
+  position: fixed;
+  right: 12px;
+  bottom: 56px;
+  z-index: 2147483647;
+  width: min(380px, calc(100vw - 24px));
+  height: min(520px, calc(100vh - 80px));
+  display: flex;
+  flex-direction: column;
+  background: #1a1f27;
+  color: #e8eaed;
+  border: 1px solid #2a313c;
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+.sh-chat-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #2a313c;
+  background: #151a22;
+}
+.sh-chat-header strong {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 650;
+}
+.sh-chat-header button {
+  background: transparent;
+  color: #9aa0a6;
+  border: 1px solid #2a313c;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font: 600 12px system-ui, sans-serif;
+  cursor: pointer;
+}
+.sh-chat-header button:hover { color: #e8eaed; border-color: #3a4250; }
+.sh-chat-log {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sh-chat-empty {
+  margin: auto;
+  color: #9aa0a6;
+  text-align: center;
+  max-width: 16em;
+}
+.sh-chat-msg {
+  max-width: 92%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.sh-chat-msg.user {
+  align-self: flex-end;
+  background: #243044;
+  color: #d7e3f4;
+}
+.sh-chat-msg.assistant {
+  align-self: flex-start;
+  background: #151a22;
+  border: 1px solid #2a313c;
+}
+.sh-chat-msg.error {
+  align-self: stretch;
+  background: #2a1717;
+  color: #f28b82;
+  border: 1px solid #5a3030;
+}
+.sh-chat-msg pre {
+  margin: 8px 0 0;
+  padding: 8px;
+  background: #101318;
+  border-radius: 8px;
+  overflow: auto;
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.sh-chat-msg code {
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: #101318;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.sh-chat-msg pre code { padding: 0; background: transparent; }
+.sh-chat-msg p { margin: 0 0 0.6em; }
+.sh-chat-msg p:last-child { margin-bottom: 0; }
+.sh-chat-msg h1, .sh-chat-msg h2, .sh-chat-msg h3 {
+  font-size: 1em;
+  margin: 0 0 0.4em;
+}
+.sh-chat-msg ul, .sh-chat-msg ol { margin: 0.3em 0 0.3em 1.2em; padding: 0; }
+.sh-chat-msg a { color: #8ab4ff; }
+.sh-chat-form {
+  display: flex;
+  gap: 8px;
+  padding: 10px;
+  border-top: 1px solid #2a313c;
+  background: #151a22;
+}
+.sh-chat-form textarea {
+  flex: 1;
+  resize: none;
+  min-height: 44px;
+  max-height: 120px;
+  background: #101318;
+  color: #e8eaed;
+  border: 1px solid #2a313c;
+  border-radius: 8px;
+  padding: 8px;
+  font: 14px/1.4 system-ui, sans-serif;
+}
+.sh-chat-form button {
+  align-self: flex-end;
+  background: #8ab4ff;
+  color: #0b1b33;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font: 650 13px system-ui, sans-serif;
+  cursor: pointer;
+}
+.sh-chat-form button.stop { background: #f28b82; color: #2a0b0b; }
+.sh-chat-form button:disabled { opacity: 0.6; cursor: default; }

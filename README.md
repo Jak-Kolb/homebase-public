@@ -2,11 +2,10 @@
 
 A small always-on website on homebox's tailnet. People on the tailnet sign in
 with a username and a 4-digit PIN, then open Jak's practice tools. Each
-account has its own progress (and, once chat is wired, its own chatbot and
-history) for every tool.
+account has its own progress, chatbot, and history for every tool.
 
 The architecture, adapter interface, and chat contract are in [SPEC.md](SPEC.md).
-Read that before adding a tool or implementing the ml_practice mount / chat.
+Read that before adding a tool or implementing the ml_practice mount.
 
 ## URLs
 

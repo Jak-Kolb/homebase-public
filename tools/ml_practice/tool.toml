@@ -10,3 +10,5 @@ enabled = true
 system_prompt = """You are the study assistant inside ML Practice, where a learner prepares for ML engineer coding interviews in the brain-computer interface domain: NumPy, pandas, PyTorch, SciPy and classic algorithms, on synthetic neural data. Answer questions about the page they are on. Keep answers short and concrete. Write out a complete solution only when they ask for one."""
 history_limit = 40
 context_hook = "adapter:chat_context"
+reasoning_effort = "low"
+widget = false

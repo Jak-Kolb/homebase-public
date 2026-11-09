@@ -10,6 +10,7 @@ from aiohttp import web
 
 from study_hub.auth import User, iso, now
 from study_hub.db import Database
+from study_hub.tools import Tool
 
 FORBIDDEN_PARTS = {".git", "__pycache__", ".venv", "node_modules"}
 FORBIDDEN_SUFFIXES = {".py", ".pyc", ".toml"}
@@ -73,7 +74,7 @@ def safe_file(root: Path, url_path: str) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-def inject_shim(html: str, tool_id: str, user: User, store: dict[str, str]) -> str:
+def inject_shim(html: str, tool_id: str, user: User, store: dict[str, str], tool: Tool | None = None) -> str:
     payload = json.dumps(store, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
     snippet = (
         "\n<!-- study-hub-shim -->\n"
@@ -81,6 +82,12 @@ def inject_shim(html: str, tool_id: str, user: User, store: dict[str, str]) -> s
         f'<script src="/static/storage_shim.js" data-tool-id="{_esc(tool_id)}" '
         f'data-user-id="{user.id}"></script>\n'
     )
+    if tool is not None and tool.kind == "static" and tool.chat.enabled and tool.chat.widget:
+        snippet += (
+            f'<link rel="stylesheet" href="/static/chat_widget.css">\n'
+            f'<script src="/static/chat_widget.js" data-tool-id="{_esc(tool.id)}" '
+            f'data-tool-name="{_esc(tool.name)}"></script>\n'
+        )
     lower = html.lower()
     marker = "<head>"
     idx = lower.find(marker)
@@ -126,6 +133,7 @@ async def send_static_file(
     tool_id: str,
     user: User,
     db: Database,
+    tool: Tool | None = None,
 ) -> web.StreamResponse:
     path = safe_file(root, url_path)
     if path is None:
@@ -133,6 +141,6 @@ async def send_static_file(
     if path.suffix.lower() in {".html", ".htm"}:
         html = path.read_text(encoding="utf-8")
         store = get_store(db, user.id, tool_id)
-        body = inject_shim(html, tool_id, user, store)
+        body = inject_shim(html, tool_id, user, store, tool)
         return web.Response(text=body, content_type="text/html", charset="utf-8")
     return web.FileResponse(path, headers={"Content-Type": content_type(path)})
