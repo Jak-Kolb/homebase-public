@@ -1,0 +1,77 @@
+"""Runtime configuration. Values are read from the environment when Config.from_env() is called."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+DEFAULT_BIND_HOST = "100.64.0.10"
+DEFAULT_BIND_PORT = 8080
+DEFAULT_ALLOWED_HOSTS = "100.64.0.10,homebox.example.ts.net,homebox"
+COOKIE_NAME = "study_hub_session"
+SESSION_TTL_SEC = 14 * 24 * 3600
+
+# scrypt parameters. Stored implicitly (fixed for now); 4-digit PINs are a
+# 10k search space, so a slow KDF is what makes offline guessing expensive
+# if the database file ever leaks. n=2**14 is ~50-100ms per hash.
+SCRYPT_N = 2**14
+SCRYPT_R = 8
+SCRYPT_P = 1
+SCRYPT_DKLEN = 64
+SALT_LEN = 16
+
+MAX_USER_FAILURES = 5
+USER_BACKOFF_BASE_SEC = 30
+USER_BACKOFF_CAP_SEC = 900
+MAX_IP_FAILURES = 20
+IP_WINDOW_SEC = 600
+IP_LOCK_SEC = 600
+
+
+def _path_from_env(name: str, default: Path) -> Path:
+    raw = os.environ.get(name)
+    return Path(raw).expanduser().resolve() if raw else default
+
+
+@dataclass(frozen=True)
+class Config:
+    bind_host: str
+    bind_port: int
+    allowed_hosts: frozenset[str]
+    data_dir: Path
+    tools_dir: Path
+    repo_root: Path
+    session_ttl_sec: int = SESSION_TTL_SEC
+    max_user_failures: int = MAX_USER_FAILURES
+    user_backoff_base_sec: int = USER_BACKOFF_BASE_SEC
+    user_backoff_cap_sec: int = USER_BACKOFF_CAP_SEC
+    max_ip_failures: int = MAX_IP_FAILURES
+    ip_window_sec: int = IP_WINDOW_SEC
+    ip_lock_sec: int = IP_LOCK_SEC
+
+    @classmethod
+    def from_env(cls) -> Config:
+        repo = Path(__file__).resolve().parents[2]
+        xdg = os.environ.get("XDG_DATA_HOME")
+        default_data = (Path(xdg) if xdg else Path.home() / ".local" / "share") / "study_hub"
+        hosts = os.environ.get("STUDY_HUB_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS)
+        return cls(
+            bind_host=os.environ.get("STUDY_HUB_BIND", DEFAULT_BIND_HOST),
+            bind_port=int(os.environ.get("STUDY_HUB_PORT", str(DEFAULT_BIND_PORT))),
+            allowed_hosts=frozenset(h.strip() for h in hosts.split(",") if h.strip()),
+            data_dir=_path_from_env("STUDY_HUB_DATA_DIR", default_data),
+            tools_dir=_path_from_env("STUDY_HUB_TOOLS_DIR", repo / "tools"),
+            repo_root=repo,
+        )
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "hub.db"
+
+    @property
+    def log_dir(self) -> Path:
+        return self.data_dir / "logs"
+
+    def user_tool_dir(self, user_id: int, tool_id: str) -> Path:
+        return self.data_dir / "users" / str(user_id) / tool_id

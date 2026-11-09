@@ -1,0 +1,673 @@
+# Study Hub — architecture spec
+
+This is the contract for the multi-user study hub hosted on homebox's tailnet.
+Phase 1 (this repo's first cut) implements the hub core: always-on serving,
+username + 4-digit-PIN auth, a home page, the `static` tool kind, a chat
+**stub**, and this document.
+
+Phase 2a (another worker) mounts `ml_practice` as an `app` tool.
+Phase 2b (another worker) implements the shared chat service.
+Those two workers should be able to work in parallel using only this file.
+
+Do not push this repo to GitHub. User data must never enter any git repo.
+
+---
+
+## Goals
+
+1. Always hosted on Jak's tailnet from homebox (systemd user service).
+2. Visitors must log in or create an account: username + 4-digit PIN only.
+3. After login, a home page lists every registered practice tool. `ml_practice`
+   is first; other tools (study_app now; sci_exam_3 later) appear as cards.
+4. Each user has their own progress, chatbot, and history for each tool.
+   Chat context is scoped per `(user_id, tool_id)`.
+5. The LLM must not load onto the GPU until someone actually sends a chat
+   message. The hub never sends warmup or preload requests.
+6. Adding a new tool is a `tools/<id>/tool.toml` (plus files or an adapter)
+   and a service restart.
+
+The outer security boundary is the tailnet. The process runs as `user`.
+There is no OS-level isolation between users; see [Security notes](#security-notes).
+
+---
+
+## Topology
+
+```
+browser on the tailnet
+    │  http://100.64.0.10:8080/
+    │  http://homebox.example.ts.net:8080/
+    ▼
+study-hub (aiohttp)  binds ONLY 100.64.0.10:8080
+    │
+    ├─ SQLite  ~/.local/share/study_hub/hub.db
+    ├─ per-user dirs  ~/.local/share/study_hub/users/<user_id>/<tool_id>/
+    ├─ static files of a tool (read-only reference, e.g. ~/code/study_app)
+    └─ (phase 2b) POST http://100.64.0.10:8800/v1/chat/completions
+                    Authorization: Bearer <homebox_llm_api key>
+                    model: osgilai
+                    ──► gateway ──► Ollama 127.0.0.1:11434 ──► GPU
+```
+
+- Preferred port: **8080**. Override with `STUDY_HUB_PORT`.
+- Allowed `Host` values (port stripped): `100.64.0.10`,
+  `homebox.example.ts.net`, `homebox`. Override with `STUDY_HUB_ALLOWED_HOSTS`
+  (comma-separated). Anything else → 403.
+- Bind address: `STUDY_HUB_BIND` (default `100.64.0.10`). Never bind
+  `0.0.0.0` or the LAN address.
+- systemd user unit: `~/.config/systemd/user/study-hub.service`
+  (`Restart=always`, `RestartSec=10`, logs appended to
+  `~/.local/share/study_hub/logs/study-hub.log`). The restart loop covers
+  boot-before-Tailscale, same pattern as `homebox-llm-api.service`.
+- Ollama listens only on localhost. The hub (phase 2b) must talk to the
+  **gateway on port 8800**, never to `127.0.0.1:11434` directly.
+
+Environment:
+
+| variable | default | purpose |
+|---|---|---|
+| `STUDY_HUB_BIND` | `100.64.0.10` | listen address |
+| `STUDY_HUB_PORT` | `8080` | listen port |
+| `STUDY_HUB_ALLOWED_HOSTS` | `100.64.0.10,homebox.example.ts.net,homebox` | Host allowlist |
+| `STUDY_HUB_DATA_DIR` | `~/.local/share/study_hub` | SQLite + user dirs + logs |
+| `STUDY_HUB_TOOLS_DIR` | `<repo>/tools` | tool registry |
+
+---
+
+## Data layout
+
+```
+~/.local/share/study_hub/          # outside every git repo
+  hub.db                           # users, sessions, lockouts, tool_kv, chat_messages
+  hub.db-wal / hub.db-shm
+  logs/study-hub.log
+  users/
+    <user_id>/                     # integer primary key, not the username
+      <tool_id>/                   # adapter-owned files (workspace, logs, …)
+```
+
+SQLite schema (already created by phase 1):
+
+```sql
+users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,     -- normalized: lowercase [a-z0-9_-]{3,32}
+    pin_salt BLOB NOT NULL,
+    pin_hash BLOB NOT NULL,            -- hashlib.scrypt, n=2**14, r=8, p=1, dklen=64
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL           -- UTC ISO-8601
+);
+
+sessions (
+    token TEXT PRIMARY KEY,            -- secrets.token_urlsafe(32)
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL           -- sliding 14-day TTL
+);
+
+auth_failures (
+    id INTEGER PRIMARY KEY,
+    username TEXT,
+    client_ip TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+
+lockouts (
+    username TEXT PRIMARY KEY,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    updated_at TEXT NOT NULL
+);
+
+tool_kv (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tool_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,               -- string (typically JSON text)
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, tool_id, key)
+);
+
+chat_messages (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tool_id TEXT NOT NULL,
+    role TEXT NOT NULL,                -- 'user' | 'assistant' | 'system'
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+```
+
+Indexes already exist on `(user_id, tool_id, id)` for chat, on session expiry,
+and on auth-failure `(username, at)` / `(client_ip, at)`.
+
+Phase 2b should reuse `chat_messages` as-is. Do not invent a parallel store.
+If you need extra columns (token counts, model name), ADD COLUMN in a clearly
+named migration function in `db.py` and keep it backward compatible.
+
+---
+
+## Auth and security
+
+### Accounts
+
+- Username: trimmed, lowercased, must match `^[a-z0-9_-]{3,32}$`.
+- PIN: exactly four digits `^\d{4}$`.
+- PIN storage: per-user random 16-byte salt + `hashlib.scrypt` with
+  `n=2**14, r=8, p=1, dklen=64`. Compare with `hmac.compare_digest`.
+- Sign-up is open to anyone who can reach the tailnet address.
+- The first account created (`COUNT(users) == 0` inside an immediate
+  transaction) is admin. Later accounts are not. Promote with
+  `study-hub-admin make-admin <user>`.
+- Admin today is only a flag (shown as a pill on the home page) plus the CLI.
+  There is no separate admin UI in phase 1.
+
+### Lockout
+
+PINs have 10,000 possibilities, so guessing must be slow and rate-limited.
+
+- Per-username: after **5** consecutive bad tries, lock that username.
+  Backoff starts at 30 s and doubles each extra failure, capped at 15 minutes.
+  While locked, even the correct PIN is rejected (same 429 message) so a
+  lockout does not become an oracle.
+- Per-client-IP: more than **20** failures from one IP in a 10-minute window
+  → 429 for that IP. `request.remote` is the client address; there is no
+  reverse proxy, so do not trust `X-Forwarded-For`.
+- A successful login clears that username's lockout row.
+- Failed attempts are stored in `auth_failures` (username, IP, timestamp)
+  without the PIN.
+
+### Sessions
+
+- Cookie name: `study_hub_session`.
+- Value: 32-byte urlsafe token stored server-side in `sessions`.
+- Flags: `HttpOnly`, `SameSite=Strict`, `Path=/`, `Max-Age` = 14 days.
+  No `Secure` flag: the site is HTTP; Tailscale encrypts the transport.
+- Sliding expiry: each authenticated request refreshes `last_seen_at` and
+  `expires_at`.
+- Logout deletes the server row and clears the cookie.
+- Resetting a PIN (CLI) ends that user's sessions.
+
+### Request guards (middleware, already implemented)
+
+1. Host header (port stripped) must be in the allowlist → otherwise 403.
+2. Any non-GET/HEAD request, and any WebSocket upgrade, must have
+   `Origin` exactly equal to `{scheme}://{request.host}` → otherwise 403.
+3. Session cookie resolved to `request["user"]` (`User | None`).
+
+Authenticated routes: `/`, `/t/*`, `/api/me`, `/api/tools`,
+`/api/tools/{id}/store`, `/api/chat/{id}` and its history.
+Unauthenticated `/t/*` **redirects** to `/login?next=...`.
+Unauthenticated `/api/*` (except signup/login/logout) returns **401 JSON**.
+`/login`, `/health`, `/static/*`, `POST /api/login`, `POST /api/signup`
+are reachable without a session (still host-checked; writes still origin-checked).
+
+`next` must be a same-origin relative path starting with `/` but not `//`.
+
+Do not log PINs, session tokens, chat content, or API keys.
+
+---
+
+## Tool registry
+
+Each tool is a directory `tools/<tool_id>/` containing `tool.toml`.
+
+```toml
+id = "study_app"                         # optional; defaults to the directory name
+name = "Before the Encoder — defense prep"
+description = "One or two sentences for the home-page card."
+kind = "static"                          # "static" or "app"
+root = "/home/user/code/study_app"  # static only; absolute or relative to this dir
+adapter = "adapter:mount"                # app only; see below
+sort = 2                                 # lower first; ml_practice is 1
+enabled = true
+
+[chat]
+enabled = true
+system_prompt = """..."""
+history_limit = 40
+context_hook = "adapter:chat_context"    # optional
+```
+
+`kind = "static"`: the hub serves `root` read-only under `/t/<id>/`.
+Phase 1 does this end-to-end, including a localStorage shim (next section).
+
+`kind = "app"`: the hub imports `adapter` at startup and calls `mount(...)`.
+If the import or mount fails, the hub logs a warning and serves a placeholder
+page so the home-page card still exists. That is how `ml_practice` is
+registered in phase 1.
+
+`adapter` and `context_hook` are `module:attribute`:
+
+- `adapter:mount` means `tools/<tool_id>/adapter.py` exposing `mount`.
+- Anything else (`study_hub.adapters.ml_practice:mount`) is a normal import.
+
+Python types live in `src/study_hub/tools.py`: `Tool`, `ToolContext`,
+`ChatConfig`, `load_tools`, `resolve_callable`.
+
+---
+
+## Static tools
+
+Used for `study_app`, `study_guides`, and future HTML/JS study tools such as
+an uploaded `sci_exam_3`.
+
+### Serving
+
+- URL prefix: `/t/<tool_id>/` (and `/t/<tool_id>/<rel path>`).
+- Files are resolved under `root` with a path-escape check.
+- Directory → `index.html`.
+- Rejected: any path component starting with `.`, plus `__pycache__`,
+  `.venv`, `node_modules`, `.git`, and `*.py` / `*.pyc` / `*.toml`.
+- HTML responses are rewritten: immediately after `<head>` the hub injects
+
+  ```html
+  <script type="application/json" id="study-hub-store">{"originalKey":"value",...}</script>
+  <script src="/static/storage_shim.js"
+          data-tool-id="study_app" data-user-id="1"></script>
+  ```
+
+  The seed is that user's `tool_kv` rows for this tool. Injection is
+  synchronous so the tool's ES modules see the right data on first paint.
+
+### localStorage shim (`/static/storage_shim.js`)
+
+Runs as a classic (non-module) script before the tool's modules:
+
+1. Prefixes every `localStorage` key with `sh:<user_id>:<tool_id>:`.
+   Two accounts in one browser therefore cannot read each other's keys.
+2. Seeds those prefixed keys from `window.__STUDY_HUB_STORE__`.
+3. On `setItem` / `removeItem` / `clear`, debounces a
+   `PUT /api/tools/<tool_id>/store` with the **unprefixed** key map, so
+   progress follows the user across browsers.
+4. Flushes on `pagehide` and when the tab becomes hidden.
+5. Adds a small "← Study Hub" link so the user can leave the tool.
+
+The tool itself is not modified. `study_app` keeps writing `bte-study-v1`;
+the shim transparently namespaces and syncs it.
+
+### Store API (implemented)
+
+```
+GET  /api/tools/{tool_id}/store
+     → { "keys": { "<original key>": "<string value>", ... } }
+
+PUT  /api/tools/{tool_id}/store
+     body: { "keys": { ... } }     # replaces the user's map for this tool
+     → { "ok": true }
+```
+
+Auth + origin required. Values are strings (typically `JSON.stringify`'d
+objects). Size cap: key ≤ 256 chars, value ≤ 2 MB.
+
+This API is also the right place for a future "export/import my progress"
+feature; do not have adapters invent a second KV store.
+
+---
+
+## App adapter interface
+
+Phase 2a implements this for `ml_practice` by adding
+`tools/ml_practice/adapter.py` (the `tool.toml` already points at
+`adapter:mount` and `adapter:chat_context`). Do not change the hub's
+auth, host checks, or URL layout unless this spec is updated.
+
+### `mount`
+
+```python
+from aiohttp import web
+from study_hub.tools import ToolContext
+
+def mount(app: web.Application, prefix: str, ctx_factory) -> None:
+    """Register this tool's routes on the hub app.
+
+    app:          the hub's aiohttp Application (already has middleware).
+    prefix:       '/t/<tool_id>' with no trailing slash, e.g. '/t/ml_practice'.
+    ctx_factory:  (request) -> ToolContext
+                  Safe to call only after the hub middleware has run.
+                  request["user"] is set; ctx_factory raises 401 if missing.
+    """
+```
+
+`ToolContext` (frozen dataclass in `study_hub.tools`):
+
+| field | type | meaning |
+|---|---|---|
+| `tool` | `Tool` | parsed `tool.toml` |
+| `user` | `User` | `id`, `username`, `is_admin`, `created_at` |
+| `data_dir` | `Path` | `~/.local/share/study_hub/users/<user_id>/<tool_id>/` (created) |
+| `request` | `web.Request` | the current request |
+
+`User` lives in `study_hub.auth`.
+
+### Rules for adapters
+
+1. Register routes under `prefix` and `prefix + '/...'` only.
+   Do not bind a socket. Do not start a second aiohttp site.
+2. All per-user writable state goes in `ctx.data_dir`. Never write into
+   `~/code/ml_practice`, another user's directory, or any git repo.
+3. **Do not set process-global `os.environ` per request** (for example
+   `DRILL_HOME` or `ML_PRACTICE_ROOT`). Concurrent requests would clobber
+   each other. Use a `contextvars.ContextVar` and monkeypatch the tool's
+   `drill_home()` / `home()` (or equivalent) at mount time to read that var.
+   `ML_PRACTICE_ROOT` can stay pointed at the shared read-only checkout.
+4. Trust the hub session. Disable the studio's own token cookie and its
+   `127.0.0.1`-only host check; the hub already enforces Host + Origin + login.
+5. Do not talk to Ollama or `homebox_llm_api` from the adapter. Chat goes
+   through `POST /api/chat/<tool_id>` (phase 2b).
+6. Do not log other users' code, PINs, or chat.
+
+### Recommended `ml_practice` URL prefix
+
+The current studio frontend talks to absolute paths: `/api/course`,
+`/api/problems/{id}`, `/ws/terminal`, `/static/...`, `/api/chat`.
+Mounted under `/t/ml_practice` those would hit the hub by mistake
+(and `/static` / `/api/chat` already belong to the hub).
+
+The clean fix is a small change **in the ml_practice repo** (phase 2a may
+do this; phase 1 must not): honor something like
+`ML_PRACTICE_URL_PREFIX=/t/ml_practice` so every `fetch`, WebSocket, and
+static link is prefixed. Then:
+
+| studio today | under the hub |
+|---|---|
+| `GET /` | `GET /t/ml_practice/` |
+| `/api/course`, `/api/problems/...` | `/t/ml_practice/api/...` |
+| `/static/...` | `/t/ml_practice/static/...` |
+| `/ws/terminal` | `/t/ml_practice/ws/terminal` |
+| `POST /api/chat` | **`POST /api/chat/ml_practice`** (hub chat, not prefixed) |
+| `/api/chat/settings` | drop provider-key UI; the hub owns the model |
+
+The Ask panel should load history from `GET /api/chat/ml_practice/history`
+and post new messages to `POST /api/chat/ml_practice`. It should not ask
+the user for an API key.
+
+`DRILL_HOME` for a request = `ctx.data_dir`. That relocates
+`workspace/`, `logs/attempts.csv`, `logs/lessons.csv`, and
+`.drill_state.json` per user, which is exactly "their version" of the
+course. The exercise catalog, lessons, and solutions stay in the shared
+`~/code/ml_practice` checkout (read-only from the adapter's point of view).
+
+### Terminal tab (important)
+
+The studio Terminal is a **real shell as user `user`**. In a multi-user
+hub that means any logged-in person could read:
+
+- `~/.local/share/study_hub/hub.db` (PIN hashes, chat, everyone else's KV)
+- other users' `data_dir`s
+- `~/.config/homebox_llm_api/api_key`
+
+There is no docker, no bubblewrap, and no sudo to create extra uids.
+Phase 2a should **disable the Terminal tab** in the hub-mounted studio, or
+replace it with a tightly wrapped `python` runner that can only see
+`ctx.data_dir` plus the read-only repo. Do not ship an unrestricted shell
+to tailnet users.
+
+### Optional chat context hook
+
+```python
+async def chat_context(ctx: ToolContext, body: dict) -> str:
+    """Extra system-prompt material for this turn.
+
+    `body` is the JSON the client posted to POST /api/chat/<tool_id>
+    (message, optional page context: problem id, code, last result, …).
+    Return plain text that will be appended to tool.toml's system_prompt.
+    Do not include secrets. Keep it reasonably short.
+    """
+```
+
+If `tool.toml` has `[chat] context_hook = "adapter:chat_context"`, phase 2b
+calls this on every chat POST. Phase 2a should implement it for
+`ml_practice` so the model sees the current prompt, editor buffer, and last
+run/test output (the standalone studio already gathers that).
+
+If the hook is missing, chat still works with only `system_prompt` + history.
+
+---
+
+## Chat interface
+
+Phase 1 registers the routes and returns stubs. Phase 2b replaces the
+handlers in `src/study_hub/server.py` (or a new `src/study_hub/chat.py`
+imported from there) without changing the URLs or request shapes below.
+
+### HTTP
+
+All three require a session and a known `tool_id`. Writes need a valid Origin.
+
+```
+POST /api/chat/{tool_id}
+Content-Type: application/json
+
+{
+  "message": "string",          # required, the new user utterance
+  "reset": false,               # optional; if true, start a fresh thread
+                                # (keep old rows or mark them; see below)
+  "page": { ... }               # optional, tool-specific, passed to context_hook
+}
+
+Response: 200 text/plain (JSON lines), streamed:
+
+{"t":"text","d":"..."}          # one or more chunks
+{"t":"done"}
+{"t":"error","d":"user-visible message"}
+
+Phase 1 stub: 501 {"error":"chat is not enabled yet"}
+
+
+GET /api/chat/{tool_id}/history
+→ { "messages": [
+      {"role":"user"|"assistant","content":"...","created_at":"..."},
+      ...
+    ] }
+
+Phase 1 already returns { "messages": [] }. After phase 2b this reads
+chat_messages for (request.user.id, tool_id) in id order, excluding role
+'system' (system text is rebuilt each turn from tool.toml + context_hook).
+
+
+DELETE /api/chat/{tool_id}/history
+→ { "ok": true }   # delete this user's rows for this tool
+
+Phase 1 stub: 501 {"error":"chat is not enabled yet"}
+```
+
+`reset: true` on POST should behave like DELETE + then send the new message
+(so the UI can have a "new conversation" control without a second round trip).
+
+### How to call the model (phase 2b)
+
+1. Look up the tool; 404 if unknown. 400 if `message` is missing/empty.
+2. If `tool.chat.enabled` is false → 404 or 403 with a clear JSON error.
+3. Build the system prompt:
+   `tool.chat.system_prompt`
+   plus (if configured) `await context_hook(ctx, body)`.
+4. Load the last `tool.chat.history_limit` messages for `(user_id, tool_id)`
+   from `chat_messages`.
+5. Append the new user message to the DB **before or after** the model call;
+   append the assistant reply after a successful completion. Use a transaction
+   so a crash does not store a user message with no way to tell.
+6. Call the gateway:
+
+   ```
+   POST http://100.64.0.10:8800/v1/chat/completions
+   Authorization: Bearer <contents of ~/.config/homebox_llm_api/api_key>
+   Content-Type: application/json
+
+   {
+     "model": "osgilai",
+     "stream": true,
+     "messages": [
+       {"role": "system", "content": "<built prompt>"},
+       ...history...,
+       {"role": "user", "content": "<this message>"}
+     ]
+   }
+   ```
+
+   The key file is mode 0600; never send it to the browser or write it into
+   logs, HTML, or this git repo.
+
+7. Stream the gateway's tokens out as `{"t":"text","d":"..."}` lines, then
+   `{"t":"done"}`. On failure, `{"t":"error","d":"..."}` and HTTP 200 (so
+   the client that already started reading the stream can display it) or
+   502 if nothing was written yet.
+
+### GPU / no-warmup rule
+
+- Do **not** call `GET /v1/models` just to warm anything (listing models is
+  probably fine — confirm it does not load weights — but you do not need it
+  on every request; the model name is `osgilai`).
+- Do **not** send an empty or dummy completion at startup, on login, on
+  opening a tool, or on opening the chat panel.
+- Do **not** import ollama or talk to `127.0.0.1:11434`.
+- The first request that may hit the GPU is a real user `POST /api/chat/...`
+  with a real `message`.
+- Ollama is already configured with `OLLAMA_KEEP_ALIVE=30m` and loads lazily.
+  After 30 idle minutes the weights drop; the next real message loads them
+  again (~45 s). Surface that delay as streaming starting late, not as a
+  preload.
+
+### Client UI
+
+Phase 1 has no chat widget on the home page. Each tool owns its own UI:
+
+- `ml_practice`: reuse the existing Ask panel, pointed at these endpoints
+  (phase 2a).
+- `static` tools: phase 2b may add a small floating chat that POSTs to
+  `/api/chat/<tool_id>` and GETs history. If you add it, inject it from the
+  hub (similar to `storage_shim.js`) so individual static apps stay untouched.
+
+History is per `(user, tool)`. Opening `study_app` must not show
+`ml_practice` transcripts and vice versa.
+
+---
+
+## HTTP routes (phase 1)
+
+| method | path | auth | notes |
+|---|---|---|---|
+| GET | `/` | redirect if anonymous | home page, tool cards |
+| GET | `/login` | no | login / create-account form |
+| GET | `/health` | no | `{"ok": true, "service": "study-hub"}` |
+| POST | `/api/signup` `/signup` | no | JSON `{username, pin}` or form |
+| POST | `/api/login` `/login` | no | same |
+| POST | `/api/logout` `/logout` | cookie optional | ends session |
+| GET | `/api/me` | yes | `{id, username, is_admin}` |
+| GET | `/api/tools` | yes | `{tools: [{id, name, description, kind, chat_enabled}]}` |
+| GET/PUT | `/api/tools/{id}/store` | yes | per-user KV for static tools |
+| POST | `/api/chat/{id}` | yes | stub 501 |
+| GET | `/api/chat/{id}/history` | yes | `{messages: []}` |
+| DELETE | `/api/chat/{id}/history` | yes | stub 501 |
+| GET | `/t/{id}/...` | redirect if anonymous | static files or app/placeholder |
+| GET | `/static/...` | no | hub CSS/JS/shim |
+
+---
+
+## Adding a tool
+
+### A static HTML/JS study tool (e.g. sci_exam_3)
+
+1. Put the files somewhere outside this repo, or under
+   `tools/sci_exam_3/www/`. Do not commit large private data if you can
+   avoid it; a path reference is enough.
+2. Create `tools/sci_exam_3/tool.toml`:
+
+   ```toml
+   id = "sci_exam_3"
+   name = "SCI Exam 3"
+   description = "Study tool for exam 3."
+   kind = "static"
+   root = "/home/user/code/sci_exam_3"   # or "www"
+   sort = 3
+
+   [chat]
+   enabled = true
+   system_prompt = """You are a tutor for this exam. ..."""
+   ```
+
+3. `systemctl --user restart study-hub`
+4. The card appears on `/`. Progress is isolated automatically if the tool
+   uses `localStorage` (the shim namespaces and syncs it). If it uses
+   `sessionStorage` or IndexedDB only, say so — those are not synced yet.
+
+### An app tool (like ml_practice)
+
+1. `tools/<id>/tool.toml` with `kind = "app"` and `adapter = "adapter:mount"`.
+2. Write `tools/<id>/adapter.py` implementing `mount` (and optionally
+   `chat_context`) as specified above.
+3. Restart the service. If mount fails, the placeholder page is shown and
+   the reason is in the log.
+
+---
+
+## Admin CLI
+
+```
+uv run study-hub-admin list
+uv run study-hub-admin reset-pin USERNAME [--pin 1234]
+uv run study-hub-admin delete USERNAME
+uv run study-hub-admin make-admin USERNAME
+uv run study-hub-admin make-admin USERNAME --revoke
+```
+
+`delete` removes the user row (sessions, KV, chat cascade) and the directory
+`~/.local/share/study_hub/users/<id>/`.
+
+---
+
+## Phase 1 vs later
+
+**Done in phase 1**
+
+- This spec, the aiohttp hub, tests, systemd unit.
+- Auth, lockout, sessions, host/origin checks.
+- Home + login UI.
+- `static` kind + shim + store, with `study_app` registered
+  (`root = /home/user/code/study_app`, files not copied, repo untouched).
+- `ml_practice` registered as `kind = app` with no adapter yet (placeholder).
+- Chat routes present as stubs; they do not touch the GPU.
+- `study-hub-admin`.
+
+**Phase 2a (ml_practice adapter)**
+
+- `tools/ml_practice/adapter.py`
+- URL prefix support in the studio (see table above)
+- Per-request `DRILL_HOME` via `contextvars`
+- Ask panel pointed at hub chat endpoints + `chat_context`
+- Terminal disabled or sandboxed
+
+**Phase 2b (chat)**
+
+- Real handlers for POST/GET/DELETE `/api/chat/{tool_id}`
+- Streaming against `homebox_llm_api` (`osgilai`) with the rules above
+- Optional floating chat for static tools
+- No preload of any kind
+
+---
+
+## Security notes
+
+- Tailnet bind is the outer guard. The hub is HTTP, not HTTPS.
+- 4-digit PINs are weak against an offline attack on `hub.db`. scrypt +
+  lockout are what we can do without changing Jak's requested PIN scheme.
+  File permissions on `~/.local/share/study_hub` should stay `0700`.
+- Everyone runs as `user`. Adapters that expose a shell or arbitrary
+  file read are a cross-user data leak. See the Terminal warning above.
+- `study_app` / other static roots are served read-only; `.git` and `*.py`
+  are blocked, but do not point `root` at a directory that contains secrets.
+
+---
+
+## Running and testing
+
+```bash
+cd ~/code/study_hub
+uv sync --group dev
+uv run pytest
+uv run study-hub          # foreground; systemd uses `python -m study_hub`
+```
+
+Tests use a temp data dir and a tiny static fixture tool; they do not
+need Tailscale, GPU, or the real `study_app` files.

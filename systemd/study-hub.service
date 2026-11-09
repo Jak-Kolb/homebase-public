@@ -1,0 +1,15 @@
+[Unit]
+Description=Study Hub: tailnet study tools (login, per-user progress)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/home/user/code/study_hub
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/user/code/study_hub/.venv/bin/python -m study_hub
+StandardOutput=append:/home/user/.local/share/study_hub/logs/study-hub.log
+StandardError=inherit
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,11 @@
+id = "study_app"
+name = "Before the Encoder — defense prep"
+description = "Spaced-repetition study app for the BrainBERT normalization and electrode-selection manuscript."
+kind = "static"
+root = "/home/user/code/study_app"
+sort = 2
+
+[chat]
+enabled = true
+system_prompt = """You are a study assistant for Jak's "Before the Encoder" defense-prep cards: normalization scope and test-ranked electrode selection in BrainBERT evaluation. Help the learner recall figures, claim boundaries, and likely oral-defense questions. Keep answers short and precise. Do not invent numbers that are not on the cards or in the conversation."""
+history_limit = 40

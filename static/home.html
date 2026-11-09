@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Study Hub</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">Study Hub</div>
+  <div class="who">
+    <span>{{username}}</span>{{admin}}
+    <form method="post" action="/logout" class="inline">
+      <button type="submit" class="text">Log out</button>
+    </form>
+  </div>
+</header>
+<main class="wrap">
+  <h1>Your tools</h1>
+  <p class="lede">Each account has its own progress, history, and chat for every tool.</p>
+  <div class="cards">
+    {{cards}}
+  </div>
+</main>
+</body>
+</html>

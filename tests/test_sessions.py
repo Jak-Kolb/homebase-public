@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+from study_hub.config import COOKIE_NAME
+from tests.conftest import login, signup
+
+
+async def test_session_cookie_is_httponly(client):
+    resp = await signup(client, "sess", "1234")
+    morsel = resp.cookies[COOKIE_NAME]
+    assert morsel.value
+    assert morsel["httponly"]
+    assert morsel["samesite"].lower() == "strict"
+    assert morsel["path"] == "/"
+
+
+async def test_logout_ends_session(client):
+    await signup(client, "sess2", "1234")
+    assert (await client.get("/api/me")).status == 200
+    out = await client.post(
+        "/api/logout",
+        headers={"Origin": str(client.make_url("/")).rstrip("/"), "Content-Type": "application/json"},
+        json={},
+    )
+    assert out.status == 200
+    assert (await client.get("/api/me")).status == 401
+
+
+async def test_unknown_session_token_is_ignored(client):
+    client.session.cookie_jar.update_cookies({COOKIE_NAME: "not-a-real-token"})
+    assert (await client.get("/api/me")).status == 401
+
+
+async def test_home_redirects_to_login_when_anonymous(client):
+    resp = await client.get("/", allow_redirects=False)
+    assert resp.status == 302
+    assert resp.headers["Location"].startswith("/login")
+
+
+async def test_login_page_loads(client):
+    resp = await client.get("/login")
+    assert resp.status == 200
+    text = await resp.text()
+    assert "Study Hub" in text
+    assert "PIN" in text
