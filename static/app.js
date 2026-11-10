@@ -42,3 +42,10 @@ const StudyHub = {
     });
   },
 };
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", () => StudyHub.loginPage());
+} else {
+  StudyHub.loginPage();
+}
+

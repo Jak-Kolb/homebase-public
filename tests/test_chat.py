@@ -135,6 +135,7 @@ async def test_streaming_persistence_and_reasoning_stripped(config, aiohttp_serv
     assert captured["requests"][0]["model"] == "osgilai"
     assert captured["requests"][0]["stream"] is True
     assert captured["requests"][0]["reasoning_effort"] == "low"
+    assert captured["requests"][0]["docs"] is False
 
 
 async def test_history_isolated_across_users_and_tools(config, aiohttp_server, aiohttp_client):

@@ -42,3 +42,16 @@ async def test_login_page_loads(client):
     text = await resp.text()
     assert "Study Hub" in text
     assert "PIN" in text
+
+
+async def test_login_page_has_no_inline_script(client):
+    resp = await client.get("/login")
+    assert resp.status == 200
+    html = await resp.text()
+    assert "<script src=\"/static/app.js\"></script>" in html
+    assert "StudyHub.loginPage()" not in html
+    assert 'formaction="/signup?next=' in html
+    assert "content-security-policy" in {k.lower() for k in resp.headers}
+    csp = resp.headers["Content-Security-Policy"]
+    assert "script-src 'self'" in csp
+    assert "unsafe-inline" not in csp.split("script-src")[1].split(";")[0]

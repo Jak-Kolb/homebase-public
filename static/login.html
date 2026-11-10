@@ -21,12 +21,11 @@
     </label>
     <div class="row">
       <button type="submit" name="mode" value="login">Sign in</button>
-      <button type="submit" name="mode" value="signup" class="secondary" form="form" id="signupBtn">Create account</button>
+      <button type="submit" name="mode" value="signup" class="secondary" formaction="/signup?next={{next}}" id="signupBtn">Create account</button>
     </div>
   </form>
   <p class="fine">Anyone on the tailnet can create an account. The first account becomes the admin.</p>
 </main>
 <script src="/static/app.js"></script>
-<script>StudyHub.loginPage();</script>
 </body>
 </html>

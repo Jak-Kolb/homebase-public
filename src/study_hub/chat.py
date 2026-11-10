@@ -430,6 +430,9 @@ async def post_chat(
             "stream": True,
             "reasoning_effort": effort,
             "messages": messages,
+            # Disable the gateway's built-in docs-library tools so answers come
+            # from hub context only. Other gateway clients are unchanged.
+            "docs": False,
         }
 
         session = await _http(request.app, cfg)
