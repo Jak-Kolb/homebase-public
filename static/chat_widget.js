@@ -1,4 +1,5 @@
-/* Reusable Ask panel. No inline handlers (CSP script-src 'self'). */
+/* Reusable Ask panel. No inline handlers (CSP script-src 'self').
+   Assistant answers are rendered with marked (GFM), with raw HTML escaped. */
 (function () {
   "use strict";
 
@@ -7,6 +8,8 @@
   var toolId = script.getAttribute("data-tool-id") || "";
   var toolName = script.getAttribute("data-tool-name") || "Ask";
   if (!toolId) return;
+
+  var OPEN_KEY = "sh-chat-open:" + toolId;
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -37,7 +40,28 @@
     return "";
   }
 
-  function renderMarkdown(src) {
+  // The model's Markdown, without running anything it writes: raw HTML is
+  // shown as text, images are dropped, and links must be http(s).
+  var md = null;
+  if (typeof marked !== "undefined" && marked.Marked) {
+    md = new marked.Marked({ gfm: true });
+    md.use({
+      renderer: {
+        html: function (token) {
+          return escapeHtml(token && token.text ? token.text : "");
+        },
+        image: function (token) {
+          return escapeHtml(token && token.text ? token.text : "");
+        },
+        link: function (token) {
+          if (token && /^https?:\/\//i.test(token.href)) return false;
+          return this.parser.parseInline(token && token.tokens ? token.tokens : []);
+        },
+      },
+    });
+  }
+
+  function fallbackMarkdown(src) {
     var fences = [];
     var escaped = escapeHtml(src);
     var text = escaped.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (_, _lang, code) {
@@ -88,11 +112,47 @@
     });
   }
 
+  function sanitizeRendered(root) {
+    Array.prototype.slice.call(root.querySelectorAll("script,iframe,object,embed,link,meta")).forEach(function (node) {
+      node.remove();
+    });
+    Array.prototype.slice.call(root.querySelectorAll("a")).forEach(function (a) {
+      var href = a.getAttribute("href") || "";
+      if (!safeUrl(href)) {
+        a.removeAttribute("href");
+      } else {
+        a.setAttribute("href", safeUrl(href));
+        a.setAttribute("target", "_blank");
+        a.setAttribute("rel", "noopener noreferrer");
+      }
+    });
+    Array.prototype.slice.call(root.querySelectorAll("*")).forEach(function (node) {
+      Array.prototype.slice.call(node.attributes).forEach(function (attr) {
+        var name = attr.name.toLowerCase();
+        if (name.indexOf("on") === 0 || name === "srcdoc") {
+          node.removeAttribute(attr.name);
+        }
+        if ((name === "href" || name === "src" || name === "xlink:href") && /^\s*javascript:/i.test(attr.value)) {
+          node.removeAttribute(attr.name);
+        }
+      });
+    });
+  }
+
+  function renderMarkdown(src) {
+    var html = md ? md.parse(String(src || "")) : fallbackMarkdown(src || "");
+    var wrap = el("div", { class: "sh-chat-prose" });
+    wrap.innerHTML = html;
+    sanitizeRendered(wrap);
+    return wrap;
+  }
+
   var button = el("button", {
     type: "button",
     class: "sh-chat-btn",
     "aria-haspopup": "dialog",
-    text: "Ask",
+    "aria-expanded": "false",
+    "aria-controls": "sh-chat-panel",
   });
   button.textContent = "Ask";
 
@@ -111,22 +171,28 @@
   logEl.appendChild(empty);
 
   var input = el("textarea", {
-    rows: "2",
+    rows: "1",
     maxlength: "16000",
     placeholder: "Ask a question…",
   });
   var sendBtn = el("button", { type: "submit" });
   sendBtn.textContent = "Send";
-  var form = el("form", { class: "sh-chat-form" }, [input, sendBtn]);
+  var box = el("div", { class: "sh-chat-box" }, [input, sendBtn]);
+  var foot = el("div", { class: "sh-chat-foot" });
+  foot.appendChild(el("span", { text: "Shift+Enter for a new line" }));
+  var form = el("form", { class: "sh-chat-form" }, [box, foot]);
 
-  var panel = el("div", { class: "sh-chat-panel", hidden: "hidden", role: "dialog", "aria-label": "Ask" }, [
-    header,
-    logEl,
-    form,
-  ]);
+  var panel = el("div", {
+    id: "sh-chat-panel",
+    class: "sh-chat-panel",
+    hidden: "hidden",
+    role: "dialog",
+    "aria-label": "Ask",
+  }, [header, logEl, form]);
 
   var abortCtl = null;
   var loaded = false;
+  var painting = null;
 
   function setEmptyVisible() {
     var has = logEl.querySelector(".sh-chat-msg");
@@ -134,10 +200,15 @@
     if (!has && empty.parentNode !== logEl) logEl.appendChild(empty);
   }
 
+  function thinkingEl() {
+    return el("div", { class: "sh-chat-thinking", text: "Thinking…" });
+  }
+
   function addMessage(role, text, asMarkdown) {
     var msg = el("div", { class: "sh-chat-msg " + role });
     if (role === "assistant" && asMarkdown) {
-      msg.innerHTML = renderMarkdown(text);
+      if (text) msg.appendChild(renderMarkdown(text));
+      else msg.appendChild(thinkingEl());
     } else {
       msg.textContent = text;
     }
@@ -145,6 +216,27 @@
     setEmptyVisible();
     logEl.scrollTop = logEl.scrollHeight;
     return msg;
+  }
+
+  function paintAssistant(bubble, text) {
+    if (painting) return;
+    painting = requestAnimationFrame(function () {
+      painting = null;
+      if (!bubble.isConnected) return;
+      var pinned = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+      bubble.replaceChildren(renderMarkdown(text));
+      if (pinned) logEl.scrollTop = logEl.scrollHeight;
+    });
+  }
+
+  function flushAssistant(bubble, text) {
+    if (painting) {
+      cancelAnimationFrame(painting);
+      painting = null;
+    }
+    if (!bubble.isConnected) return;
+    bubble.replaceChildren(renderMarkdown(text));
+    logEl.scrollTop = logEl.scrollHeight;
   }
 
   function setBusy(busy) {
@@ -161,6 +253,11 @@
     }
   }
 
+  function autosize() {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 160) + "px";
+  }
+
   async function loadHistory() {
     var resp = await fetch("/api/chat/" + encodeURIComponent(toolId) + "/history", {
       credentials: "same-origin",
@@ -174,9 +271,26 @@
     setEmptyVisible();
   }
 
+  function isSavedOpen() {
+    try {
+      return sessionStorage.getItem(OPEN_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function rememberOpen(open) {
+    try {
+      if (open) sessionStorage.setItem(OPEN_KEY, "1");
+      else sessionStorage.removeItem(OPEN_KEY);
+    } catch (_) { /* not remembered */ }
+  }
+
   function openPanel() {
     panel.hidden = false;
     button.hidden = true;
+    button.setAttribute("aria-expanded", "true");
+    rememberOpen(true);
     if (!loaded) {
       loaded = true;
       loadHistory().catch(function () {
@@ -189,6 +303,8 @@
   function closePanel() {
     panel.hidden = true;
     button.hidden = false;
+    button.setAttribute("aria-expanded", "false");
+    rememberOpen(false);
   }
 
   async function clearHistory() {
@@ -296,8 +412,7 @@
           }
           if (ev.t === "text" && typeof ev.d === "string") {
             assembled += ev.d;
-            bubble.innerHTML = renderMarkdown(assembled);
-            logEl.scrollTop = logEl.scrollHeight;
+            paintAssistant(bubble, assembled);
           } else if (ev.t === "error") {
             bubble.className = "sh-chat-msg error";
             bubble.textContent = ev.d || "The tutor ran into a problem.";
@@ -307,12 +422,16 @@
       if (!assembled && bubble.className.indexOf("error") === -1) {
         bubble.className = "sh-chat-msg error";
         bubble.textContent = "No reply came back. Please try again.";
+      } else if (assembled && bubble.className.indexOf("error") === -1) {
+        flushAssistant(bubble, assembled);
       }
     } catch (err) {
       if (err && err.name === "AbortError") {
         if (!assembled) {
           bubble.className = "sh-chat-msg error";
           bubble.textContent = "Stopped.";
+        } else {
+          flushAssistant(bubble, assembled);
         }
       } else {
         bubble.className = "sh-chat-msg error";
@@ -343,6 +462,7 @@
     var text = input.value.trim();
     if (!text) return;
     input.value = "";
+    autosize();
     sendMessage(text);
   });
   input.addEventListener("keydown", function (ev) {
@@ -351,10 +471,12 @@
       form.requestSubmit();
     }
   });
+  input.addEventListener("input", autosize);
 
   function attach() {
     document.body.appendChild(button);
     document.body.appendChild(panel);
+    if (isSavedOpen()) openPanel();
   }
   if (document.body) attach();
   else document.addEventListener("DOMContentLoaded", attach);

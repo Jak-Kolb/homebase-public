@@ -85,6 +85,7 @@ def inject_shim(html: str, tool_id: str, user: User, store: dict[str, str], tool
     if tool is not None and tool.kind == "static" and tool.chat.enabled and tool.chat.widget:
         snippet += (
             f'<link rel="stylesheet" href="/static/chat_widget.css">\n'
+            f'<script src="/static/vendor/marked.min.js"></script>\n'
             f'<script src="/static/chat_widget.js" data-tool-id="{_esc(tool.id)}" '
             f'data-tool-name="{_esc(tool.name)}"></script>\n'
         )

@@ -363,6 +363,7 @@ async def test_widget_injected_into_static_not_app(client):
     html = await page.text()
     assert "chat_widget.js" in html
     assert "chat_widget.css" in html
+    assert "vendor/marked.min.js" in html
     assert 'data-tool-id="demo"' in html
     app_page = await (await client.get("/t/future_app/")).text()
     assert "chat_widget.js" not in app_page
@@ -394,3 +395,18 @@ async def test_disabled_chat_is_not_found(config, tools_dir: Path, aiohttp_clien
     assert posted.status == 404
     html = await (await client.get("/t/silent/")).text()
     assert "chat_widget.js" not in html
+
+
+def test_widget_uses_sanitized_marked():
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "static" / "chat_widget.js").read_text()
+    css = (root / "static" / "chat_widget.css").read_text()
+    assert "new marked.Marked" in js
+    assert "html:" in js
+    assert "image:" in js
+    assert "function visiblePageText" in js
+    assert "text: visiblePageText()" in js
+    assert "100dvh" in css or "100vh" in css
+    marked = root / "static" / "vendor" / "marked.min.js"
+    assert marked.is_file()
+    assert "marked@18" in marked.read_text(encoding="utf-8", errors="ignore")
