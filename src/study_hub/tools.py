@@ -45,7 +45,7 @@ class Tool:
     sort: int = 100
     enabled: bool = True
     # Static pages built as one self-contained HTML file often use inline
-    # <script> and onclick= handlers. Opt in per tool to allow them.
+    # <script>, onclick= handlers, and eval(). Opt in per tool to allow them.
     allow_inline_scripts: bool = False
     chat: ChatConfig = field(default_factory=ChatConfig)
     raw: dict[str, Any] = field(default_factory=dict)

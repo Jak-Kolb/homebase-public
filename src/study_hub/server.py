@@ -340,7 +340,7 @@ def mount_app_tools(app: web.Application) -> None:
 
 
 def security_headers(inline_scripts: bool = False) -> dict[str, str]:
-    script_src = "script-src 'self' 'unsafe-inline'; " if inline_scripts else "script-src 'self'; "
+    script_src = "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " if inline_scripts else "script-src 'self'; "
     csp = (
         "default-src 'self'; "
         + script_src
