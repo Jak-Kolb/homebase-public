@@ -9,3 +9,13 @@ dist/
 build/
 .coverage
 htmlcov/
+
+# Runtime data and private exam content must never be committed,
+# even if someone copies them into this working tree.
+data/
+tool_content/
+hub.db
+hub.db-wal
+hub.db-shm
+.env
+.env.*

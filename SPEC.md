@@ -8,7 +8,8 @@ Phase 2a (another worker, branch `mlp-adapter`) mounts `ml_practice` as an
 `app` tool.
 Phase 2b (branch `chat`) implements the shared chat service described below.
 
-Do not push this repo to GitHub. User data must never enter any git repo.
+The canonical remote is a private GitHub repository (`Jak-Kolb/study_hub`).
+User data, exam content, course PDFs, and secrets must never enter git.
 
 ---
 
@@ -34,10 +35,11 @@ There is no OS-level isolation between users; see [Security notes](#security-not
 
 ```
 browser on the tailnet
-    │  http://100.64.0.10:8080/
+    │  http://studyhub.example.com/          (type http:// ; port 80)
+    │  http://100.64.0.10/  and  :8080/
     │  http://homebox.example.ts.net:8080/
     ▼
-study-hub (aiohttp)  binds ONLY 100.64.0.10:8080
+study-hub (aiohttp)  binds ONLY 100.64.0.10, ports 80 and 8080
     │
     ├─ SQLite  ~/.local/share/study_hub/hub.db
     ├─ per-user dirs  ~/.local/share/study_hub/users/<user_id>/<tool_id>/
@@ -48,13 +50,14 @@ study-hub (aiohttp)  binds ONLY 100.64.0.10:8080
                     ──► gateway ──► Ollama 127.0.0.1:11434 ──► GPU
 ```
 
-- Preferred port: **8080**. Override with `STUDY_HUB_PORT`.
+- Code default port: **8080** (`STUDY_HUB_PORT`). On homebox the systemd drop-in sets `STUDY_HUB_PORT=80` and `STUDY_HUB_EXTRA_PORTS=8080`, so both ports are served. Port 80 is allowed because `/etc/sysctl.d/99-studyhub.conf` sets `net.ipv4.ip_unprivileged_port_start=80`.
 - Allowed `Host` values (port stripped): `100.64.0.10`,
-  `homebox.example.ts.net`, `homebox`. Override with `STUDY_HUB_ALLOWED_HOSTS`
+  `homebox.example.ts.net`, `homebox`, `studyhub.example.com`. Override with `STUDY_HUB_ALLOWED_HOSTS`
   (comma-separated). Anything else → 403.
 - Bind address: `STUDY_HUB_BIND` (default `100.64.0.10`). Never bind
   `0.0.0.0` or the LAN address.
 - systemd user unit: `~/.config/systemd/user/study-hub.service`
+  plus drop-in `study-hub.service.d/ports.conf`.
   (`Restart=always`, `RestartSec=10`, logs appended to
   `~/.local/share/study_hub/logs/study-hub.log`). The restart loop covers
   boot-before-Tailscale, same pattern as `homebox-llm-api.service`.
@@ -66,8 +69,9 @@ Environment:
 | variable | default | purpose |
 |---|---|---|
 | `STUDY_HUB_BIND` | `100.64.0.10` | listen address |
-| `STUDY_HUB_PORT` | `8080` | listen port |
-| `STUDY_HUB_ALLOWED_HOSTS` | `100.64.0.10,homebox.example.ts.net,homebox` | Host allowlist |
+| `STUDY_HUB_PORT` | `8080` | listen port (80 on homebox via the drop-in) |
+| `STUDY_HUB_EXTRA_PORTS` | empty | comma-separated extra listen ports (8080 on homebox) |
+| `STUDY_HUB_ALLOWED_HOSTS` | `100.64.0.10,homebox.example.ts.net,homebox,studyhub.example.com` | Host allowlist |
 | `STUDY_HUB_DATA_DIR` | `~/.local/share/study_hub` | SQLite + user dirs + logs |
 | `STUDY_HUB_TOOLS_DIR` | `<repo>/tools` | tool registry (in git) |
 | `STUDY_HUB_TOOLS_EXTRA_DIR` | `<data>/tool_content` | extra tool dirs outside git, comma-separated |
@@ -85,6 +89,7 @@ Environment:
   hub.db                           # users, sessions, lockouts, tool_kv, chat_messages
   hub.db-wal / hub.db-shm
   logs/study-hub.log
+  tool_content/<id>/               # private exam tools (loaded via STUDY_HUB_TOOLS_EXTRA_DIR)
   users/
     <user_id>/                     # integer primary key, not the username
       <tool_id>/                   # adapter-owned files (workspace, logs, …)
@@ -226,6 +231,7 @@ root = "/home/user/code/study_app"  # static only; absolute or relative to this 
 adapter = "adapter:mount"                # app only; see below
 sort = 2                                 # lower first; ml_practice is 1
 enabled = true
+allow_inline_scripts = false         # static only; if true, CSP on /t/<id>/ allows inline scripts and eval
 
 [chat]
 enabled = true
@@ -236,7 +242,7 @@ context_hook = "adapter:chat_context"     # optional; app tools only
 retrieval_files = ["content.js"]          # optional; BM25 over parsed chunks, no GPU
 retrieval_budget_tokens = 9000            # how much retrieved text to add each turn
 reasoning_effort = "low"                  # "low" | "medium" | "high"; sent to the gateway
-widget = true                             # static tools: inject the floating Ask panel
+widget = true                             # static tools: inject the docking Ask panel
 ```
 
 `kind = "static"`: the hub serves `root` read-only under `/t/<id>/`.
@@ -244,8 +250,7 @@ Phase 1 does this end-to-end, including a localStorage shim (next section).
 
 `kind = "app"`: the hub imports `adapter` at startup and calls `mount(...)`.
 If the import or mount fails, the hub logs a warning and serves a placeholder
-page so the home-page card still exists. That is how `ml_practice` is
-registered in phase 1.
+page so the home-page card still exists.
 
 `adapter` and `context_hook` are `module:attribute`:
 
@@ -408,10 +413,9 @@ hub that means any logged-in person could read:
 - `~/.config/homebox_llm_api/api_key`
 
 There is no docker, no bubblewrap, and no sudo to create extra uids.
-Phase 2a should **disable the Terminal tab** in the hub-mounted studio, or
-replace it with a tightly wrapped `python` runner that can only see
-`ctx.data_dir` plus the read-only repo. Do not ship an unrestricted shell
-to tailnet users.
+In hub mode the Terminal tab is **admin-only**, and Run/Submit for everyone
+else goes through the unshare sandbox in `~/code/ml_practice` (branch `hub`).
+Do not ship an unrestricted shell to tailnet users.
 
 ### Optional chat context hook
 
@@ -520,12 +524,14 @@ DELETE /api/chat/{tool_id}/history
        {"role": "system", "content": "<built prompt>"},
        ...history...,
        {"role": "user", "content": "<this message>"}
-     ]
+     ],
+     "docs": false
    }
    ```
 
    The key file is mode 0600; never send it to the browser or write it into
-   logs, HTML, or this git repo.
+   logs, HTML, or this git repo. `"docs": false` turns off the gateway's
+   docs-library tools so answers come from hub context only.
 
 7. Stream only the visible answer text (`delta.content`) out as
    `{"t":"text","d":"..."}` lines, then `{"t":"done"}`. Reasoning /
@@ -558,14 +564,14 @@ There is no chat widget on the home page. Each tool owns its own UI:
   these endpoints (phase 2a). The hub does **not** inject a widget into app
   tools.
 - `static` tools: the hub injects `/static/chat_widget.css` and
-  `/static/chat_widget.js` (a floating Ask button + panel) into HTML
-  responses, the same way it injects `storage_shim.js`. Set
-  `[chat] widget = false` to opt out. The widget is CSP-friendly (no inline
-  scripts) and renders Markdown safely with no raw HTML. Opening the panel
-  only GETs history — that does not touch the GPU. The first GPU contact is
-  sending a real message. The widget also sends the currently visible page
-  text (`page.text`, trimmed) so the tutor can see the question or card on
-  screen.
+  `/static/chat_widget.js` (a full-height Ask panel on the right; the host
+  page shrinks to sit beside it on wide windows) into HTML responses, the
+  same way it injects `storage_shim.js`. Set `[chat] widget = false` to opt
+  out. The widget is CSP-friendly (no inline scripts) and renders Markdown
+  safely with no raw HTML. Opening the panel only GETs history — that does
+  not touch the GPU. The first GPU contact is sending a real message. The
+  widget also sends the currently visible page text (`page.text`, trimmed)
+  so the tutor can see the question or card on screen.
 
 History is per `(user, tool)`. Opening `study_app` must not show
 `ml_practice` transcripts and vice versa.
@@ -624,7 +630,7 @@ exam banks or course PDFs.
    # context_files = ["outline.md"]     # small notes; not a 300 KB question bank
    # retrieval_files = ["content.js"]   # BM25 over parsed cards/questions
    reasoning_effort = "low"
-   widget = true                     # floating Ask panel; set false to hide it
+   widget = true                     # docking Ask panel; set false to hide it
    ```
 
 3. `systemctl --user restart study-hub`
@@ -657,45 +663,38 @@ uv run study-hub-admin make-admin USERNAME --revoke
 
 ---
 
-## Phase 1 vs later
+## Current status
 
-**Done in phase 1**
+Implemented and running on homebox:
 
-- This spec, the aiohttp hub, tests, systemd unit.
-- Auth, lockout, sessions, host/origin checks.
-- Home + login UI.
-- `static` kind + shim + store, with `study_app` registered
-  (`root = /home/user/code/study_app`, files not copied, repo untouched).
-- `ml_practice` registered as `kind = app` with no adapter yet (placeholder).
-- Chat routes present as stubs; they do not touch the GPU.
-- `study-hub-admin`.
+- Auth, lockout, sessions, host/origin checks, CSP (with per-tool
+  `allow_inline_scripts`).
+- Home + login UI, `study-hub-admin`, systemd user unit (ports 80 and 8080).
+- `static` kind + shim + store, including `study_app` and extra-dir exam tools.
+- `ml_practice` mounted via `tools/ml_practice/adapter.py` (per-user
+  `DRILL_HOME`, unshare sandbox, admin-only terminal). Studio changes live in
+  `~/code/ml_practice` on branch `hub`.
+- Real chat (`chat.py`): streaming against `homebox_llm_api` (`osgilai` /
+  `gpt-oss:20b`), docking Ask widget for static tools, BM25 retrieval,
+  `"docs": false`. No preload. Tests stub the gateway so pytest cannot load
+  the GPU.
 
-**Phase 2b (chat) — implemented on branch `chat`**
-
-- Real handlers for POST/GET/DELETE `/api/chat/{tool_id}` in `chat.py`.
-- Streaming against `homebox_llm_api` (`osgilai`) with the rules above.
-- Floating Ask widget for static tools (`widget = true`).
-- No preload of any kind. Tests stub the gateway and point at a closed port
-  by default so pytest cannot load the GPU.
-
-**Phase 2a (ml_practice adapter)**
-
-- `tools/ml_practice/adapter.py`
-- URL prefix support in the studio (see table above)
-- Per-request `DRILL_HOME` via `contextvars`
-- Ask panel pointed at hub chat endpoints + `chat_context`
-- Terminal disabled or sandboxed
-
-**Phase 2b (chat)** — see above (implemented).
+Historical labels: phase 1 was the hub core, phase 2a the ml_practice adapter,
+phase 2b chat. Local branch names `mlp-adapter` and `chat` still point at
+those ancestor commits.
 
 ---
 
 ## Security notes
 
-- Tailnet bind is the outer guard. The hub is HTTP, not HTTPS.
+- Tailnet bind is the outer guard. The hub is HTTP, not HTTPS; type
+  `http://` explicitly. The session cookie correctly omits `Secure`.
 - 4-digit PINs are weak against an offline attack on `hub.db`. scrypt +
   lockout are what we can do without changing Jak's requested PIN scheme.
   File permissions on `~/.local/share/study_hub` should stay `0700`.
+- Sign-up is open to anyone who can reach the tailnet address.
+- There is no cap on stored chat history, disk under `users/`, or the log
+  file. (`history_limit` only caps what is loaded into a prompt.)
 - Everyone runs as `user`. Adapters that expose a shell or arbitrary
   file read are a cross-user data leak. See the Terminal warning above.
 - `study_app` / other static roots are served read-only; `.git` and `*.py`

@@ -43,6 +43,7 @@ description = "One or two sentences for the home-page card."
 kind = "static"
 root = "www"
 sort = 3
+allow_inline_scripts = true
 
 [chat]
 enabled = true
@@ -67,7 +68,7 @@ Restart:
 ssh homebox 'systemctl --user restart study-hub'
 ```
 
-The card appears at http://100.64.0.10:8080/ after login. Chat context is
+The card appears at http://studyhub.example.com/ after login (http://100.64.0.10:8080/ still works). Chat context is
 per user and per tool. The Ask widget sends the visible question/card text
 with each message. `content.js` is parsed into cards, quiz items, studies,
 and similar chunks; BM25 picks the top matches under `retrieval_budget_tokens`
@@ -79,7 +80,7 @@ Same idea: put the files in `~/.local/share/study_hub/tool_content/<id>/` with
 a `tool.toml`, or under `<repo>/tools/<id>/` if nothing in them is private.
 Small notes can use `context_files`. Large banks should use `retrieval_files`
 (`.js` study_tool banks, `.json` chunk lists, or plain text). Set
-`widget = false` to hide the floating Ask panel.
+`widget = false` to hide the docking Ask panel.
 
 `STUDY_HUB_TOOLS_EXTRA_DIR` defaults to `~/.local/share/study_hub/tool_content`.
 It can be a comma-separated list of directories. Each immediate subdirectory
