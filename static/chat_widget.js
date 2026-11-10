@@ -170,6 +170,12 @@
   empty.textContent = "Ask a question about this study tool. Your chat stays private to your account.";
   logEl.appendChild(empty);
 
+  var notice = el("div", {
+    class: "sh-chat-notice",
+    hidden: "hidden",
+    role: "status",
+  });
+
   var input = el("textarea", {
     rows: "1",
     maxlength: "16000",
@@ -188,11 +194,25 @@
     hidden: "hidden",
     role: "dialog",
     "aria-label": "Ask",
-  }, [header, logEl, form]);
+  }, [header, logEl, notice, form]);
 
   var abortCtl = null;
   var loaded = false;
   var painting = null;
+  var chatOff = false;
+
+  function setChatOff(message) {
+    chatOff = true;
+    notice.hidden = false;
+    notice.textContent = message || "Chat is turned off right now while Jak uses the PC.";
+    input.disabled = true;
+    input.placeholder = "Chat is turned off right now.";
+    sendBtn.disabled = true;
+    sendBtn.classList.remove("stop");
+    sendBtn.textContent = "Send";
+    sendBtn.type = "submit";
+    abortCtl = null;
+  }
 
   function setEmptyVisible() {
     var has = logEl.querySelector(".sh-chat-msg");
@@ -240,6 +260,11 @@
   }
 
   function setBusy(busy) {
+    if (chatOff) {
+      input.disabled = true;
+      sendBtn.disabled = true;
+      return;
+    }
     input.disabled = busy;
     if (busy) {
       sendBtn.textContent = "Stop";
@@ -269,6 +294,9 @@
       else if (item.role === "assistant") addMessage("assistant", item.content, true);
     });
     setEmptyVisible();
+    if (data.disabled) {
+      setChatOff(data.disabled_message || data.error);
+    }
   }
 
   function isSavedOpen() {
@@ -327,6 +355,9 @@
     if (ctype.indexOf("application/json") !== -1) {
       try {
         var data = await resp.json();
+        if (data && data.disabled) {
+          setChatOff(data.error || data.disabled_message);
+        }
         return data.error || "Something went wrong.";
       } catch (_) {
         return "Something went wrong.";

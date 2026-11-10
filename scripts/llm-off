@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# llm-off / llm-on / llm-status
+# Free the GPU: turn off Study Hub chat and the osgilai CLI, and unload any loaded model.
+# The rest of the Study Hub (login, tools, progress) stays up. No sudo, no service restart.
+set -euo pipefail
+
+HUB_FLAG="${XDG_DATA_HOME:-$HOME/.local/share}/study_hub/chat_disabled"
+GW_FLAG="${XDG_CONFIG_HOME:-$HOME/.config}/homebox_llm_api/disabled"
+UNLOAD="${HOME}/.local/bin/osgilai_unload"
+OLLAMA="${HOME}/.local/ollama/bin/ollama"
+
+cmd="${1:-}"
+if [ -z "$cmd" ]; then
+  case "$(basename -- "$0")" in
+    llm-on) cmd=on ;;
+    llm-status) cmd=status ;;
+    *) cmd=off ;;
+  esac
+fi
+
+gpu_line() {
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    used="$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null || true)"
+    if [ -n "${used:-}" ]; then
+      echo "GPU memory:        ${used/, / of }"
+    fi
+  fi
+  if [ -x "$OLLAMA" ]; then
+    listing="$("$OLLAMA" ps 2>/dev/null || true)"
+    models="$(awk 'NR > 1 { print $1 }' <<<"$listing")"
+    if [ -n "${models:-}" ]; then
+      echo "Loaded model(s):   $models"
+    else
+      echo "Loaded model(s):   none"
+    fi
+  fi
+}
+
+hub_state() {
+  if [ -f "$HUB_FLAG" ]; then echo "off"; else echo "on"; fi
+}
+
+gw_flag_state() {
+  if [ -f "$GW_FLAG" ]; then echo "disabled (rejecting requests)"; else echo "enabled"; fi
+}
+
+gw_service_state() {
+  systemctl --user is-active homebox-llm-api.service 2>/dev/null || echo "inactive"
+}
+
+status() {
+  echo "Study Hub chat:    $(hub_state)"
+  echo "  flag:            $HUB_FLAG"
+  echo "LLM gateway:       $(gw_flag_state)"
+  echo "  flag:            $GW_FLAG"
+  echo "  service:         $(gw_service_state)"
+  gpu_line
+}
+
+off() {
+  mkdir -p "$(dirname "$HUB_FLAG")" "$(dirname "$GW_FLAG")"
+  printf 'disabled %s\n' "$(date -Iseconds)" > "$HUB_FLAG"
+  printf 'disabled %s\n' "$(date -Iseconds)" > "$GW_FLAG"
+  echo "Study Hub chat:    off"
+  echo "LLM gateway:       disabled (rejecting requests)"
+  if [ -x "$UNLOAD" ]; then
+    "$UNLOAD"
+  elif [ -x "$OLLAMA" ]; then
+    listing="$("$OLLAMA" ps 2>/dev/null || true)"
+    models="$(awk 'NR > 1 { print $1 }' <<<"$listing")"
+    if [ -z "${models:-}" ]; then
+      echo "Nothing is loaded; the GPU is already free."
+    else
+      for model in $models; do
+        "$OLLAMA" stop "$model" >/dev/null
+        echo "Unloaded $model"
+      done
+    fi
+    gpu_line
+  else
+    echo "Could not find osgilai_unload or ollama; GPU was not explicitly unloaded." >&2
+  fi
+}
+
+on() {
+  rm -f "$HUB_FLAG" "$GW_FLAG"
+  echo "Study Hub chat:    on"
+  echo "LLM gateway:       enabled"
+  echo "The model will load on the next chat or osgilai request."
+}
+
+case "$cmd" in
+  off) off ;;
+  on) on ;;
+  status) status ;;
+  *)
+    echo "Usage: $(basename -- "$0") [off|on|status]" >&2
+    echo "Or run as llm-off, llm-on, or llm-status." >&2
+    exit 2
+    ;;
+esac

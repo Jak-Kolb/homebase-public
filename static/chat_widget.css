@@ -184,6 +184,16 @@
   margin: 12px 0;
 }
 
+.sh-chat-notice {
+  flex: none;
+  padding: 10px 14px;
+  background: #2a2417;
+  color: #f5d67b;
+  border-top: 1px solid #5a4a20;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.sh-chat-notice[hidden] { display: none; }
 .sh-chat-form {
   flex: none;
   padding: 10px 12px;

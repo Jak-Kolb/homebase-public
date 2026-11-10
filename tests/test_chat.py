@@ -406,7 +406,60 @@ def test_widget_uses_sanitized_marked():
     assert "image:" in js
     assert "function visiblePageText" in js
     assert "text: visiblePageText()" in js
+    assert "function setChatOff" in js
+    assert "disabled_message" in js
     assert "100dvh" in css or "100vh" in css
+    assert ".sh-chat-notice" in css
     marked = root / "static" / "vendor" / "marked.min.js"
     assert marked.is_file()
     assert "marked@18" in marked.read_text(encoding="utf-8", errors="ignore")
+
+
+async def test_runtime_flag_turns_chat_off_without_touching_llm(
+    config, aiohttp_server, aiohttp_client
+):
+    server, captured = await _stub_server(aiohttp_server)
+    config.data_dir.mkdir(parents=True, exist_ok=True)
+    flag = config.data_dir / "chat_disabled"
+    flag.write_text("disabled\n", encoding="utf-8")
+    client = await aiohttp_client(_app_with_llm(config, server))
+    await _as(client, "alice", "1111")
+
+    history = await client.get("/api/chat/demo/history")
+    assert history.status == 200
+    data = await history.json()
+    assert data["messages"] == []
+    assert data["disabled"] is True
+    assert "turned off" in data["disabled_message"]
+
+    posted = await client.post(
+        "/api/chat/demo",
+        json={"message": "please answer this"},
+        headers=_origin(client),
+    )
+    assert posted.status == 503
+    body = await posted.json()
+    assert body["disabled"] is True
+    assert body["error"] == "Chat is turned off right now while Jak uses the PC."
+    assert captured["requests"] == []
+
+    # The rest of the site keeps working.
+    assert (await client.get("/health")).status == 200
+    assert (await client.get("/")).status == 200
+    assert (await client.get("/api/tools")).status == 200
+    page = await client.get("/t/demo/")
+    assert page.status == 200
+    html = await page.text()
+    assert "Demo tool" in html
+    cleared = await client.delete("/api/chat/demo/history", headers=_origin(client))
+    assert cleared.status == 200
+
+    # Removing the flag restores chat without a restart (same process).
+    flag.unlink()
+    posted = await client.post(
+        "/api/chat/demo",
+        json={"message": "please answer this"},
+        headers=_origin(client),
+    )
+    assert posted.status == 200
+    assert captured["requests"]

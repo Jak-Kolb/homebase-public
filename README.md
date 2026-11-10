@@ -107,6 +107,7 @@ study_hub/
     ml_practice/     kind=app: adapter.py + tool.toml
     study_app/       kind=static: tool.toml (files stay in ~/code/study_app)
   tests/             pytest; uses a temp data dir, does not touch the GPU
+  scripts/llm-off    also llm-on, llm-status (symlinks); linked from ~/.local/bin
   systemd/study-hub.service
   ADDING_TOOLS.md    SPEC.md
 ```
@@ -124,6 +125,7 @@ All of it lives outside git, in `~/.local/share/study_hub/` (created mode `0700`
   hub.db                 # users, sessions, lockouts, tool_kv, chat_messages
   hub.db-wal / hub.db-shm
   logs/study-hub.log
+  chat_disabled          # present when llm-off has turned chat off (runtime flag)
   tool_content/<id>/     # private exam tools (not in this repo)
   users/<user_id>/<tool_id>/   # app-tool files (ml_practice DRILL_HOME, etc.)
 ```
@@ -147,6 +149,18 @@ For Exam 3 specifically: the trainer writes a `localStorage` key (`sci101_exam_3
 - The GPU is touched only when someone sends a real chat message. Opening a tool or the Ask panel only GETs history. There is no warmup or preload. Requests include `"docs": false` so the gateway's docs-library tools stay off.
 - Prompt context, in order: generic tutor rules, `tool.toml` `system_prompt`, `context_files` (read from the tool directory), BM25 hits from `retrieval_files` (budget `retrieval_budget_tokens`, default 9000), optional `context_hook` (app tools), and the client-sent `page` (title, URL, `page.text`).
 - Static tools with `[chat] widget = true` get a full-height Ask panel on the right (420px). On wide windows the host page shrinks to sit beside it; on narrow windows the panel covers the page. Answers are Markdown (headings, lists, tables, code). `ml_practice` uses its own Ask UI (`widget = false`) pointed at the same hub endpoints.
+
+## Turning the chatbot off (to free the GPU)
+
+When you need the PC for training or anything else that needs the GPU, run these on homebox (they are on `PATH` as `~/.local/bin/llm-*`):
+
+    llm-off      # disable Study Hub chat and the osgilai CLI; unload the model
+    llm-on       # turn everything back on (the model loads on the next real request)
+    llm-status   # hub chat flag, gateway flag, service state, and GPU memory
+
+`llm-off` does not take the site down. Login, tools, and saved progress keep working. The Ask panel shows “Chat is turned off right now while Jak uses the PC.” instead of erroring. The `osgilai` CLI — and anything else talking to `homebox_llm_api` on port 8800 — gets a 503 with a similar message, so nothing will load the model while chat is off.
+
+The hub checks `~/.local/share/study_hub/chat_disabled` on every chat request (no service restart). The gateway checks `~/.config/homebox_llm_api/disabled` the same way. Both commands are idempotent. The scripts live in `scripts/` in this repo and are symlinked into `~/.local/bin`.
 
 ## ML Practice
 

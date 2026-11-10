@@ -296,7 +296,7 @@ async def api_chat(request: web.Request) -> web.StreamResponse:
 async def api_chat_history(request: web.Request) -> web.Response:
     user = require_user(request)
     tool = _require_tool(request)
-    return await get_history(request, user, tool, request.app[DB])
+    return await get_history(request, user, tool, request.app[DB], request.app[CFG])
 
 
 async def api_chat_clear(request: web.Request) -> web.Response:

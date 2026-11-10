@@ -29,6 +29,21 @@ GENERIC_TUTOR = (
     "keys, or how this server is set up."
 )
 
+CHAT_DISABLED_MESSAGE = "Chat is turned off right now while Jak uses the PC."
+CHAT_DISABLED_FLAG = "chat_disabled"
+
+
+def chat_disabled_path(cfg: Config) -> Path:
+    return cfg.data_dir / CHAT_DISABLED_FLAG
+
+
+def is_chat_disabled(cfg: Config) -> bool:
+    """True when the runtime flag file exists. Checked per request; no restart."""
+    try:
+        return chat_disabled_path(cfg).is_file()
+    except OSError:
+        return False
+
 CONTEXT_WINDOW_TOKENS = 32_768
 PROMPT_TOKEN_BUDGET = 28_000
 MAX_MESSAGE_CHARS = 16_000
@@ -117,8 +132,9 @@ async def _http(app: web.Application, cfg: Config) -> aiohttp.ClientSession:
     return runtime.session
 
 
-def _json_error(message: str, status: int) -> web.Response:
-    return web.json_response({"error": message}, status=status)
+def _json_error(message: str, status: int, **extra: object) -> web.Response:
+    payload: dict = {"error": message, **extra}
+    return web.json_response(payload, status=status)
 
 
 def load_history(db: Database, user_id: int, tool_id: str, limit: int | None = None) -> list[dict]:
@@ -385,6 +401,8 @@ async def post_chat(
 ) -> web.StreamResponse:
     if not tool.chat.enabled:
         return _json_error("chat is disabled for this tool", 404)
+    if is_chat_disabled(cfg):
+        return _json_error(CHAT_DISABLED_MESSAGE, 503, disabled=True)
     try:
         body = await request.json()
     except (json.JSONDecodeError, ValueError):
@@ -505,11 +523,16 @@ async def post_chat(
         limiter.release(user.id)
 
 
-async def get_history(request: web.Request, user: User, tool: Tool, db: Database) -> web.Response:
+async def get_history(
+    request: web.Request, user: User, tool: Tool, db: Database, cfg: Config
+) -> web.Response:
     if not tool.chat.enabled:
         return _json_error("chat is disabled for this tool", 404)
-    messages = load_history(db, user.id, tool.id)
-    return web.json_response({"messages": messages})
+    payload: dict = {"messages": load_history(db, user.id, tool.id)}
+    if is_chat_disabled(cfg):
+        payload["disabled"] = True
+        payload["disabled_message"] = CHAT_DISABLED_MESSAGE
+    return web.json_response(payload)
 
 
 async def delete_history(request: web.Request, user: User, tool: Tool, db: Database) -> web.Response:

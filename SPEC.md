@@ -469,6 +469,15 @@ Response: 200 text/plain (JSON lines), streamed:
 A disabled `[chat] enabled = false` tool returns 404
 `{"error":"chat is disabled for this tool"}`.
 
+If the runtime flag file `<data_dir>/chat_disabled` exists (default
+`~/.local/share/study_hub/chat_disabled`), POST returns 503
+`{"error":"Chat is turned off right now while Jak uses the PC.","disabled":true}`
+and does not contact the LLM gateway. GET history still returns this user's
+messages and adds `"disabled": true` plus `"disabled_message"`. DELETE history
+is unchanged. The rest of the site is unaffected. No service restart is
+needed; `llm-off` / `llm-on` on PATH write or remove this file (and the
+gateway's matching flag) and unload the GPU.
+
 
 GET /api/chat/{tool_id}/history
 → { "messages": [
@@ -592,7 +601,7 @@ History is per `(user, tool)`. Opening `study_app` must not show
 | GET | `/api/tools` | yes | `{tools: [{id, name, description, kind, chat_enabled}]}` |
 | GET/PUT | `/api/tools/{id}/store` | yes | per-user KV for static tools |
 | POST | `/api/chat/{id}` | yes | streamed JSON lines; see Chat |
-| GET | `/api/chat/{id}/history` | yes | `{messages: [...]}` for this user+tool |
+| GET | `/api/chat/{id}/history` | yes | `{messages: [...]}` for this user+tool; adds `disabled` when the runtime flag is set |
 | DELETE | `/api/chat/{id}/history` | yes | `{ok: true}` |
 | GET | `/t/{id}/...` | redirect if anonymous | static files or app/placeholder |
 | GET | `/static/...` | no | hub CSS/JS/shim |
