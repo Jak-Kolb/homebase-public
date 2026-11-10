@@ -8,7 +8,7 @@ from pathlib import Path
 
 DEFAULT_BIND_HOST = "100.64.0.10"
 DEFAULT_BIND_PORT = 8080
-DEFAULT_ALLOWED_HOSTS = "100.64.0.10,homebox.example.ts.net,homebox"
+DEFAULT_ALLOWED_HOSTS = "100.64.0.10,homebox.example.ts.net,homebox,studyhub.example.com"
 COOKIE_NAME = "study_hub_session"
 SESSION_TTL_SEC = 14 * 24 * 3600
 
