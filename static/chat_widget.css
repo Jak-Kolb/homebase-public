@@ -234,3 +234,9 @@
   color: #9aa0a6;
   font-size: 11.5px;
 }
+
+/* Dock: shrink the host page so the open panel sits beside it, not over it.
+   On narrow screens the panel is full width and overlays instead. */
+@media (min-width: 721px) {
+  html.sh-chat-docked body { margin-right: 420px !important; }
+}

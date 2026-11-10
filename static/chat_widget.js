@@ -289,6 +289,7 @@
   function openPanel() {
     panel.hidden = false;
     button.hidden = true;
+    document.documentElement.classList.add("sh-chat-docked");
     button.setAttribute("aria-expanded", "true");
     rememberOpen(true);
     if (!loaded) {
@@ -303,6 +304,7 @@
   function closePanel() {
     panel.hidden = true;
     button.hidden = false;
+    document.documentElement.classList.remove("sh-chat-docked");
     button.setAttribute("aria-expanded", "false");
     rememberOpen(false);
   }
