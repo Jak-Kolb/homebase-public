@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import asyncio
-import os
 import logging
+import os
+import signal
+import ssl
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -54,6 +56,53 @@ def origin_ok(request: web.Request) -> bool:
     return origin == f"{request.scheme}://{request.host}"
 
 
+def host_header_port(request: web.Request) -> int | None:
+    host = request.host
+    if host.startswith("[") and "]" in host:
+        rest = host[host.index("]") + 1 :]
+        if rest.startswith(":"):
+            try:
+                return int(rest[1:])
+            except ValueError:
+                return None
+        return None
+    if host.count(":") == 1:
+        _, maybe_port = host.rsplit(":", 1)
+        if maybe_port.isdigit():
+            return int(maybe_port)
+    return None
+
+
+def https_redirect_location(request: web.Request, cfg: Config) -> str | None:
+    """Return a 308 Location if this plain-HTTP request should move to HTTPS.
+
+    Redirects are opt-in (cert and key must be configured) and apply only to
+    hostnames in cfg.tls_hostnames on the default HTTP port (missing or 80).
+    Requests by IP, homebox names, or extra ports such as 8080 stay on HTTP.
+    """
+    if not cfg.tls_enabled:
+        return None
+    if request.secure or request.scheme == "https":
+        return None
+    host = hostname_of(request)
+    if host not in cfg.tls_hostnames:
+        return None
+    port = host_header_port(request)
+    if port is not None and port != 80:
+        return None
+    path = request.rel_url.path_qs
+    if not path.startswith("/"):
+        path = "/" + path
+    return f"https://{host}{path}"
+
+
+def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    return ctx
+
+
 def safe_next(value: str | None) -> str:
     if not value:
         return "/"
@@ -65,7 +114,7 @@ def safe_next(value: str | None) -> str:
     return value
 
 
-def set_session_cookie(response: web.StreamResponse, token: str, cfg: Config) -> None:
+def set_session_cookie(response: web.StreamResponse, token: str, cfg: Config, request: web.Request) -> None:
     response.set_cookie(
         COOKIE_NAME,
         token,
@@ -73,11 +122,12 @@ def set_session_cookie(response: web.StreamResponse, token: str, cfg: Config) ->
         samesite="Strict",
         path="/",
         max_age=cfg.session_ttl_sec,
+        secure=request.secure,
     )
 
 
-def clear_session_cookie(response: web.StreamResponse) -> None:
-    response.del_cookie(COOKIE_NAME, path="/")
+def clear_session_cookie(response: web.StreamResponse, request: web.Request) -> None:
+    response.del_cookie(COOKIE_NAME, path="/", secure=request.secure)
 
 
 def html_page(template: str) -> str:
@@ -174,11 +224,11 @@ def _auth_ok(request: web.Request, user: User, token: str, created: bool) -> web
         nxt = safe_next((request.query.get("next")))
         # form posts put next in the body; re-read is already consumed, so also check referer query later
         response = web.HTTPFound(nxt)
-        set_session_cookie(response, token, request.app[CFG])
+        set_session_cookie(response, token, request.app[CFG], request)
         raise response
     payload = {"ok": True, "created": created, "user": {"username": user.username, "is_admin": user.is_admin}}
     response = web.json_response(payload, status=201 if created else 200)
-    set_session_cookie(response, token, request.app[CFG])
+    set_session_cookie(response, token, request.app[CFG], request)
     return response
 
 
@@ -200,7 +250,7 @@ async def api_logout(request: web.Request) -> web.StreamResponse:
         response = web.json_response({"ok": True})
     else:
         response = web.HTTPFound("/login")
-    clear_session_cookie(response)
+    clear_session_cookie(response, request)
     if isinstance(response, web.HTTPFound):
         raise response
     return response
@@ -378,6 +428,9 @@ def make_app(config: Config | None = None) -> web.Application:
     ) -> web.StreamResponse:
         if hostname_of(request) not in cfg.allowed_hosts:
             raise web.HTTPForbidden(text="unknown host")
+        redirect_to = https_redirect_location(request, cfg)
+        if redirect_to is not None:
+            raise web.HTTPPermanentRedirect(location=redirect_to)
         method = request.method.upper()
         upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
         if method not in ("GET", "HEAD", "OPTIONS") or upgrade:
@@ -454,34 +507,21 @@ def main(argv: list[str] | None = None) -> None:
     host = args.host or cfg.bind_host
     port = args.port or cfg.bind_port
     # Rebuild so bind_* match what we actually listen on (for logs / cookie docs).
-    cfg = Config(
-        bind_host=host,
-        bind_port=port,
-        allowed_hosts=cfg.allowed_hosts,
-        data_dir=cfg.data_dir,
-        tools_dir=cfg.tools_dir,
-        repo_root=cfg.repo_root,
-        session_ttl_sec=cfg.session_ttl_sec,
-        max_user_failures=cfg.max_user_failures,
-        user_backoff_base_sec=cfg.user_backoff_base_sec,
-        user_backoff_cap_sec=cfg.user_backoff_cap_sec,
-        max_ip_failures=cfg.max_ip_failures,
-        ip_window_sec=cfg.ip_window_sec,
-        ip_lock_sec=cfg.ip_lock_sec,
-        llm_url=cfg.llm_url,
-        llm_key_file=cfg.llm_key_file,
-        llm_model=cfg.llm_model,
-        llm_timeout_sec=cfg.llm_timeout_sec,
-        tools_extra_dirs=cfg.tools_extra_dirs,
-    )
+    from dataclasses import replace
+
+    cfg = replace(cfg, bind_host=host, bind_port=port)
     app = make_app(cfg)
     # STUDY_HUB_EXTRA_PORTS: comma-separated ports also served on the same host,
     # e.g. keep 8080 alive while moving the main port to 80.
     extra = [int(p) for p in os.environ.get("STUDY_HUB_EXTRA_PORTS", "").split(",") if p.strip()]
     ports = [port, *(p for p in extra if p != port)]
     urls = [f"http://{host}:{p}/" for p in ports]
+    ssl_ctx = None
+    if cfg.tls_enabled:
+        ssl_ctx = make_ssl_context(cfg.tls_cert, cfg.tls_key)
+        urls.append(f"https://{host}:{cfg.tls_port}/")
     log.info("study-hub listening on %s (data=%s)", ", ".join(urls), cfg.data_dir)
-    if len(ports) == 1:
+    if ssl_ctx is None and len(ports) == 1:
         web.run_app(app, host=host, port=port, print=None)
         return
 
@@ -490,6 +530,21 @@ def main(argv: list[str] | None = None) -> None:
         await runner.setup()
         for p in ports:
             await web.TCPSite(runner, host, p).start()
+        if ssl_ctx is not None:
+            await web.TCPSite(runner, host, cfg.tls_port, ssl_context=ssl_ctx).start()
+            loop = asyncio.get_running_loop()
+
+            def _reload_cert() -> None:
+                try:
+                    ssl_ctx.load_cert_chain(certfile=str(cfg.tls_cert), keyfile=str(cfg.tls_key))
+                    log.info("reloaded TLS certificate from %s", cfg.tls_cert)
+                except Exception:
+                    log.exception("failed to reload TLS certificate")
+
+            try:
+                loop.add_signal_handler(signal.SIGHUP, _reload_cert)
+            except (NotImplementedError, RuntimeError):
+                log.warning("SIGHUP cert reload is not available on this platform")
         try:
             await asyncio.Event().wait()
         finally:

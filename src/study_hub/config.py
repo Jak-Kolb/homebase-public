@@ -39,6 +39,13 @@ def _path_from_env(name: str, default: Path) -> Path:
     return Path(raw).expanduser().resolve() if raw else default
 
 
+def _optional_path_from_env(name: str) -> Path | None:
+    raw = os.environ.get(name)
+    if not raw or not raw.strip():
+        return None
+    return Path(raw).expanduser().resolve()
+
+
 @dataclass(frozen=True)
 class Config:
     bind_host: str
@@ -59,6 +66,10 @@ class Config:
     llm_model: str = DEFAULT_LLM_MODEL
     llm_timeout_sec: float = DEFAULT_LLM_TIMEOUT_SEC
     tools_extra_dirs: tuple[Path, ...] = ()
+    tls_cert: Path | None = None
+    tls_key: Path | None = None
+    tls_port: int = 443
+    tls_hostnames: frozenset[str] = frozenset({"studyhub.example.com"})
 
     @classmethod
     def from_env(cls) -> Config:
@@ -71,6 +82,7 @@ class Config:
             extra_dirs = tuple(Path(part).expanduser().resolve() for part in extra_raw.split(",") if part.strip())
         else:
             extra_dirs = (default_data / "tool_content",)
+        tls_hosts = os.environ.get("STUDY_HUB_TLS_HOSTNAMES", "studyhub.example.com")
         return cls(
             bind_host=os.environ.get("STUDY_HUB_BIND", DEFAULT_BIND_HOST),
             bind_port=int(os.environ.get("STUDY_HUB_PORT", str(DEFAULT_BIND_PORT))),
@@ -83,6 +95,10 @@ class Config:
             llm_model=os.environ.get("STUDY_HUB_LLM_MODEL", DEFAULT_LLM_MODEL),
             llm_timeout_sec=float(os.environ.get("STUDY_HUB_LLM_TIMEOUT_SEC", str(DEFAULT_LLM_TIMEOUT_SEC))),
             tools_extra_dirs=extra_dirs,
+            tls_cert=_optional_path_from_env("STUDY_HUB_TLS_CERT"),
+            tls_key=_optional_path_from_env("STUDY_HUB_TLS_KEY"),
+            tls_port=int(os.environ.get("STUDY_HUB_TLS_PORT", "443")),
+            tls_hostnames=frozenset(h.strip() for h in tls_hosts.split(",") if h.strip()),
         )
 
     @property
@@ -95,3 +111,7 @@ class Config:
 
     def user_tool_dir(self, user_id: int, tool_id: str) -> Path:
         return self.data_dir / "users" / str(user_id) / tool_id
+
+    @property
+    def tls_enabled(self) -> bool:
+        return self.tls_cert is not None and self.tls_key is not None
