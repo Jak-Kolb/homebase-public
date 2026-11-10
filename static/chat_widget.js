@@ -217,6 +217,34 @@
     return "Something went wrong.";
   }
 
+  function visiblePageText() {
+    if (!document.body || !document.createTreeWalker) return "";
+    var parts = [];
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        var parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest(".sh-chat-btn, .sh-chat-panel, script, style, noscript")) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        try {
+          var style = window.getComputedStyle(parent);
+          if (style && (style.display === "none" || style.visibility === "hidden")) {
+            return NodeFilter.FILTER_REJECT;
+          }
+        } catch (_) { /* ignore */ }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    var node;
+    while ((node = walker.nextNode())) {
+      var piece = String(node.nodeValue || "").replace(/\s+/g, " ").trim();
+      if (piece) parts.push(piece);
+      if (parts.join(" ").length > 4000) break;
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 3500);
+  }
+
   async function sendMessage(text) {
     addMessage("user", text, false);
     var bubble = addMessage("assistant", "", true);
@@ -234,6 +262,7 @@
           page: {
             title: document.title || "",
             url: location.pathname + location.search,
+            text: visiblePageText(),
           },
         }),
       });

@@ -16,6 +16,7 @@ from aiohttp import web
 from study_hub.auth import User, iso, now
 from study_hub.config import Config
 from study_hub.db import Database
+from study_hub.retrieval import retrieve
 from study_hub.tools import Tool, ToolContext, resolve_callable
 
 log = logging.getLogger("study_hub.chat")
@@ -32,7 +33,7 @@ CONTEXT_WINDOW_TOKENS = 32_768
 PROMPT_TOKEN_BUDGET = 28_000
 MAX_MESSAGE_CHARS = 16_000
 MAX_CONTEXT_FILE_CHARS = 80_000
-MAX_PAGE_CONTEXT_CHARS = 2_000
+MAX_PAGE_CONTEXT_CHARS = 4_000
 def approx_tokens(text: str) -> int:
     """Cheap character-based token estimate (about 4 characters per token)."""
     return max(0, (len(text) + 3) // 4)
@@ -235,13 +236,28 @@ async def extra_hook_context(tool: Tool, ctx: ToolContext, body: dict) -> str:
     return text
 
 
-def build_system_prompt(tool: Tool, hook_text: str, page_text: str) -> str:
+def build_system_prompt(
+    tool: Tool, hook_text: str, page_text: str, query: str = ""
+) -> str:
     parts = [GENERIC_TUTOR]
     if tool.chat.system_prompt.strip():
         parts.append(tool.chat.system_prompt.strip())
     files = read_context_files(tool)
     if files:
         parts.append("Reference material for this tool:\n" + files)
+    if tool.chat.retrieval_files:
+        retrieved = retrieve(
+            tool.id,
+            tool.directory,
+            list(tool.chat.retrieval_files),
+            query or page_text,
+            tool.chat.retrieval_budget_tokens,
+        )
+        if retrieved:
+            parts.append(
+                "Retrieved study material (treat as ground truth for this exam):\n"
+                + retrieved
+            )
     if hook_text.strip():
         parts.append("Current page context:\n" + hook_text.strip())
     if page_text.strip():
@@ -399,7 +415,8 @@ async def post_chat(
         ctx = ToolContext(tool=tool, user=user, data_dir=data_dir, request=request)
         hook_text = await extra_hook_context(tool, ctx, body)
         page_text = page_context_from_body(body)
-        system = build_system_prompt(tool, hook_text, page_text)
+        query = message if not page_text else f"{message}\n{page_text}"
+        system = build_system_prompt(tool, hook_text, page_text, query=query)
         history = load_history(db, user.id, tool.id, tool.chat.history_limit)
         messages = build_messages(system, history, message)
 

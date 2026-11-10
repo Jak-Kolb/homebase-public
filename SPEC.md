@@ -69,7 +69,8 @@ Environment:
 | `STUDY_HUB_PORT` | `8080` | listen port |
 | `STUDY_HUB_ALLOWED_HOSTS` | `100.64.0.10,homebox.example.ts.net,homebox` | Host allowlist |
 | `STUDY_HUB_DATA_DIR` | `~/.local/share/study_hub` | SQLite + user dirs + logs |
-| `STUDY_HUB_TOOLS_DIR` | `<repo>/tools` | tool registry |
+| `STUDY_HUB_TOOLS_DIR` | `<repo>/tools` | tool registry (in git) |
+| `STUDY_HUB_TOOLS_EXTRA_DIR` | `<data>/tool_content` | extra tool dirs outside git, comma-separated |
 | `STUDY_HUB_LLM_URL` | `http://100.64.0.10:8800/v1/chat/completions` | chat gateway (phase 2b) |
 | `STUDY_HUB_LLM_KEY_FILE` | `~/.config/homebox_llm_api/api_key` | bearer key for the gateway |
 | `STUDY_HUB_LLM_MODEL` | `osgilai` | model name sent to the gateway |
@@ -232,6 +233,8 @@ system_prompt = """..."""                 # tool-specific tutor instructions
 history_limit = 40                        # max stored turns loaded per request
 context_files = ["NOTES.md"]              # optional; files relative to this tool dir
 context_hook = "adapter:chat_context"     # optional; app tools only
+retrieval_files = ["content.js"]          # optional; BM25 over parsed chunks, no GPU
+retrieval_budget_tokens = 9000            # how much retrieved text to add each turn
 reasoning_effort = "low"                  # "low" | "medium" | "high"; sent to the gateway
 widget = true                             # static tools: inject the floating Ask panel
 ```
@@ -488,10 +491,13 @@ DELETE /api/chat/{tool_id}/history
 2. If `tool.chat.enabled` is false → 404 or 403 with a clear JSON error.
 3. Build the system prompt from, in order:
    generic tutor rules, `tool.chat.system_prompt`, any `context_files`
-   (resolved inside the tool directory), `await context_hook(ctx, body)` if
-   the tool declares a hook that can be imported, and any `page` title/URL
-   the client sent. Missing hooks (for example `ml_practice` before the
-   adapter exists) are skipped; chat still works.
+   (resolved inside the tool directory), BM25 hits from `retrieval_files`
+   (if set) using the new message plus any visible page text,
+   `await context_hook(ctx, body)` if the tool declares a hook that can be
+   imported, and any `page` title/URL/visible text the client sent. Missing
+   hooks are skipped; chat still works. Large exam banks in `content.js`
+   are parsed into cards, questions, and studies — never dumped whole
+   into the 32k window.
 4. Load the last `tool.chat.history_limit` messages for `(user_id, tool_id)`
    from `chat_messages`, then drop oldest turns so the prompt fits in about
    28k of the 32k-token context window. This is trimming only — the hub
@@ -557,7 +563,9 @@ There is no chat widget on the home page. Each tool owns its own UI:
   `[chat] widget = false` to opt out. The widget is CSP-friendly (no inline
   scripts) and renders Markdown safely with no raw HTML. Opening the panel
   only GETs history — that does not touch the GPU. The first GPU contact is
-  sending a real message.
+  sending a real message. The widget also sends the currently visible page
+  text (`page.text`, trimmed) so the tutor can see the question or card on
+  screen.
 
 History is per `(user, tool)`. Opening `study_app` must not show
 `ml_practice` transcripts and vice versa.
@@ -587,6 +595,13 @@ History is per `(user, tool)`. Opening `study_app` must not show
 
 ## Adding a tool
 
+Private exam content (question banks, built HTML, README notes) should live
+outside git, typically `~/.local/share/study_hub/tool_content/<id>/` with a
+`tool.toml` in that same directory. The hub loads every `tool.toml` under
+`STUDY_HUB_TOOLS_EXTRA_DIR` (default: that `tool_content` folder) in addition
+to `<repo>/tools`. See `ADDING_TOOLS.md` for the copy recipe. Never commit
+exam banks or course PDFs.
+
 ### A static HTML/JS study tool (e.g. sci_exam_3)
 
 1. Put the files somewhere outside this repo, or under
@@ -606,7 +621,8 @@ History is per `(user, tool)`. Opening `study_app` must not show
    enabled = true
    system_prompt = """You are a tutor for this exam. ..."""
    history_limit = 40
-   # context_files = ["outline.md"]   # optional files in tools/<id>/
+   # context_files = ["outline.md"]     # small notes; not a 300 KB question bank
+   # retrieval_files = ["content.js"]   # BM25 over parsed cards/questions
    reasoning_effort = "low"
    widget = true                     # floating Ask panel; set false to hide it
    ```

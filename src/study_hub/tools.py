@@ -29,6 +29,8 @@ class ChatConfig:
     context_files: tuple[str, ...] = ()
     reasoning_effort: str = "low"
     widget: bool = True
+    retrieval_files: tuple[str, ...] = ()
+    retrieval_budget_tokens: int = 9000
 
 
 @dataclass(frozen=True)
@@ -78,17 +80,26 @@ CtxFactory = Callable[[web.Request], ToolContext]
 MountFn = Callable[[web.Application, str, CtxFactory], None]
 
 
-def load_tools(tools_dir: Path) -> list[Tool]:
-    if not tools_dir.is_dir():
-        return []
-    tools: list[Tool] = []
-    for entry in sorted(tools_dir.iterdir()):
-        toml_path = entry / "tool.toml"
-        if not entry.is_dir() or not toml_path.is_file():
+def load_tools(tools_dir: Path, extra_dirs: tuple[Path, ...] | list[Path] | None = None) -> list[Tool]:
+    """Load tools from ``tools_dir``, then from any extra directories.
+
+    Extra directories let private exam content live outside git
+    (see STUDY_HUB_TOOLS_EXTRA_DIR). A later directory overrides an earlier
+    tool with the same id.
+    """
+    found: dict[str, Tool] = {}
+    for directory in [tools_dir, *(extra_dirs or ())]:
+        if not directory or not Path(directory).is_dir():
             continue
-        tools.append(_parse_tool(entry, toml_path))
+        for entry in sorted(Path(directory).iterdir()):
+            toml_path = entry / "tool.toml"
+            if not entry.is_dir() or not toml_path.is_file():
+                continue
+            tool = _parse_tool(entry, toml_path)
+            found[tool.id] = tool
+    tools = [t for t in found.values() if t.enabled]
     tools.sort(key=lambda t: (t.sort, t.id))
-    return [t for t in tools if t.enabled]
+    return tools
 
 
 def get_tool(tools: list[Tool], tool_id: str) -> Tool | None:
@@ -123,6 +134,9 @@ def _parse_tool(directory: Path, toml_path: Path) -> Tool:
     raw_files = chat_raw.get("context_files") or []
     if isinstance(raw_files, str):
         raw_files = [raw_files]
+    raw_retrieval = chat_raw.get("retrieval_files") or []
+    if isinstance(raw_retrieval, str):
+        raw_retrieval = [raw_retrieval]
     effort = str(chat_raw.get("reasoning_effort") or "low").strip().lower()
     if effort not in {"low", "medium", "high"}:
         effort = "low"
@@ -135,6 +149,8 @@ def _parse_tool(directory: Path, toml_path: Path) -> Tool:
         context_files=tuple(str(x) for x in raw_files),
         reasoning_effort=effort,
         widget=bool(chat_raw.get("widget", True)),
+        retrieval_files=tuple(str(x) for x in raw_retrieval),
+        retrieval_budget_tokens=int(chat_raw.get("retrieval_budget_tokens") or 9000),
     )
     return Tool(
         id=tool_id,

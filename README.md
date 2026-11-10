@@ -43,8 +43,9 @@ The first account created on a fresh database is the admin.
 
 | id | kind | status |
 |---|---|---|
-| `ml_practice` | app | registered; adapter comes in a later change |
+| `ml_practice` | app | live; per-user studio via the hub adapter |
 | `study_app` | static | live; files served from `~/code/study_app` |
+| `sci101-exam-3` | static | live; files outside git in `tool_content/` |
 
-To add another static study tool, drop a `tools/<id>/tool.toml` (see SPEC.md
-"Adding a tool") and restart the service.
+To add another static study tool, see [ADDING_TOOLS.md](ADDING_TOOLS.md).
+Private exam files go in `~/.local/share/study_hub/tool_content/`, not in git.

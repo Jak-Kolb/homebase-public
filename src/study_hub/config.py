@@ -58,6 +58,7 @@ class Config:
     llm_key_file: Path = DEFAULT_LLM_KEY_FILE
     llm_model: str = DEFAULT_LLM_MODEL
     llm_timeout_sec: float = DEFAULT_LLM_TIMEOUT_SEC
+    tools_extra_dirs: tuple[Path, ...] = ()
 
     @classmethod
     def from_env(cls) -> Config:
@@ -65,6 +66,11 @@ class Config:
         xdg = os.environ.get("XDG_DATA_HOME")
         default_data = (Path(xdg) if xdg else Path.home() / ".local" / "share") / "study_hub"
         hosts = os.environ.get("STUDY_HUB_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS)
+        extra_raw = os.environ.get("STUDY_HUB_TOOLS_EXTRA_DIR")
+        if extra_raw:
+            extra_dirs = tuple(Path(part).expanduser().resolve() for part in extra_raw.split(",") if part.strip())
+        else:
+            extra_dirs = (default_data / "tool_content",)
         return cls(
             bind_host=os.environ.get("STUDY_HUB_BIND", DEFAULT_BIND_HOST),
             bind_port=int(os.environ.get("STUDY_HUB_PORT", str(DEFAULT_BIND_PORT))),
@@ -76,6 +82,7 @@ class Config:
             llm_key_file=_path_from_env("STUDY_HUB_LLM_KEY_FILE", DEFAULT_LLM_KEY_FILE),
             llm_model=os.environ.get("STUDY_HUB_LLM_MODEL", DEFAULT_LLM_MODEL),
             llm_timeout_sec=float(os.environ.get("STUDY_HUB_LLM_TIMEOUT_SEC", str(DEFAULT_LLM_TIMEOUT_SEC))),
+            tools_extra_dirs=extra_dirs,
         )
 
     @property

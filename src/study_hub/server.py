@@ -367,7 +367,7 @@ def make_app(config: Config | None = None) -> web.Application:
 
     db = Database(cfg.db_path)
     auth = Auth(db, cfg)
-    tools = load_tools(cfg.tools_dir)
+    tools = load_tools(cfg.tools_dir, extra_dirs=cfg.tools_extra_dirs)
 
     @web.middleware
     async def guard(
@@ -461,6 +461,11 @@ def main(argv: list[str] | None = None) -> None:
         max_ip_failures=cfg.max_ip_failures,
         ip_window_sec=cfg.ip_window_sec,
         ip_lock_sec=cfg.ip_lock_sec,
+        llm_url=cfg.llm_url,
+        llm_key_file=cfg.llm_key_file,
+        llm_model=cfg.llm_model,
+        llm_timeout_sec=cfg.llm_timeout_sec,
+        tools_extra_dirs=cfg.tools_extra_dirs,
     )
     app = make_app(cfg)
     urls = [
