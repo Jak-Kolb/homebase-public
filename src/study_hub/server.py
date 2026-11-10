@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import asyncio
+import os
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -473,12 +475,27 @@ def main(argv: list[str] | None = None) -> None:
         tools_extra_dirs=cfg.tools_extra_dirs,
     )
     app = make_app(cfg)
-    urls = [
-        f"http://{host}:{port}/",
-        f"http://homebox.example.ts.net:{port}/",
-    ]
+    # STUDY_HUB_EXTRA_PORTS: comma-separated ports also served on the same host,
+    # e.g. keep 8080 alive while moving the main port to 80.
+    extra = [int(p) for p in os.environ.get("STUDY_HUB_EXTRA_PORTS", "").split(",") if p.strip()]
+    ports = [port, *(p for p in extra if p != port)]
+    urls = [f"http://{host}:{p}/" for p in ports]
     log.info("study-hub listening on %s (data=%s)", ", ".join(urls), cfg.data_dir)
-    web.run_app(app, host=host, port=port, print=None)
+    if len(ports) == 1:
+        web.run_app(app, host=host, port=port, print=None)
+        return
+
+    async def serve() -> None:
+        runner = web.AppRunner(app)
+        await runner.setup()
+        for p in ports:
+            await web.TCPSite(runner, host, p).start()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(serve())
 
 
 if __name__ == "__main__":
