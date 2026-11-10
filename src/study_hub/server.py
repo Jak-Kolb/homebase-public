@@ -339,11 +339,12 @@ def mount_app_tools(app: web.Application) -> None:
             log.warning("adapter for %s failed to mount (%s); serving placeholder", tool.id, exc)
 
 
-def security_headers() -> dict[str, str]:
+def security_headers(inline_scripts: bool = False) -> dict[str, str]:
+    script_src = "script-src 'self' 'unsafe-inline'; " if inline_scripts else "script-src 'self'; "
     csp = (
         "default-src 'self'; "
-        "script-src 'self'; "
-        "style-src 'self' 'unsafe-inline'; "
+        + script_src
+        + "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
         "connect-src 'self'; "
         "object-src 'none'; "
@@ -384,7 +385,11 @@ def make_app(config: Config | None = None) -> web.Application:
         response = await handler(request)
         if not (upgrade or response.prepared):
             response.headers.setdefault("Cache-Control", "no-store")
-            for key, value in security_headers().items():
+            inline = any(
+                t.allow_inline_scripts and request.path.startswith(f"/t/{t.id}/")
+                for t in tools
+            )
+            for key, value in security_headers(inline).items():
                 response.headers.setdefault(key, value)
         return response
 

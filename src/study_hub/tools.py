@@ -44,6 +44,9 @@ class Tool:
     adapter: str | None = None
     sort: int = 100
     enabled: bool = True
+    # Static pages built as one self-contained HTML file often use inline
+    # <script> and onclick= handlers. Opt in per tool to allow them.
+    allow_inline_scripts: bool = False
     chat: ChatConfig = field(default_factory=ChatConfig)
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -162,6 +165,7 @@ def _parse_tool(directory: Path, toml_path: Path) -> Tool:
         adapter=str(adapter) if adapter else None,
         sort=int(data.get("sort") or 100),
         enabled=bool(data.get("enabled", True)),
+        allow_inline_scripts=kind == "static" and bool(data.get("allow_inline_scripts", False)),
         chat=chat,
         raw=data,
     )
