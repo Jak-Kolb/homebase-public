@@ -22,10 +22,10 @@ SRC="$HOME/Desktop/Coding/GitHub/study_tool/exams/sci101-exam-3"
 ID="sci101-exam-3"
 DEST="~/.local/share/study_hub/tool_content/$ID"
 
-ssh homebox "mkdir -p $DEST && chmod 700 ~/.local/share/study_hub $DEST"
-scp "$SRC/${ID}.html" "$SRC/README.md" "homebox:$DEST/"
-scp "$SRC/workspace/content.js" "homebox:$DEST/"
-ssh homebox "cd $DEST && ln -sfn ${ID}.html index.html && chmod 600 ${ID}.html content.js README.md"
+ssh homebox "mkdir -p $DEST/www && chmod 700 ~/.local/share/study_hub $DEST"
+scp "$SRC/${ID}.html" "homebox:$DEST/www/"
+scp "$SRC/README.md" "$SRC/workspace/content.js" "homebox:$DEST/"
+ssh homebox "cd $DEST && ln -sfn ${ID}.html www/index.html && chmod 600 www/${ID}.html content.js README.md"
 ```
 
 Copy only:
@@ -41,7 +41,7 @@ id = "sci101-exam-3"
 name = "SCI 101 · Exam 3"
 description = "One or two sentences for the home-page card."
 kind = "static"
-root = "."
+root = "www"
 sort = 3
 
 [chat]
@@ -57,8 +57,8 @@ reasoning_effort = "low"
 widget = true
 ```
 
-`root = "."` plus the `index.html` symlink makes `/t/<id>/` serve the built
-page. The hub's localStorage shim namespaces each user's keys (the SCI 101
+`root = "www"` serves only the built page. Keep `content.js` and `README.md`
+beside `tool.toml` (not inside `www/`) so the question bank is not a static URL. The hub's localStorage shim namespaces each user's keys (the SCI 101
 Exam 3 trainer uses `sci101_exam_3_v1`) and syncs them to the server.
 
 Restart:
