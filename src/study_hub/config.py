@@ -70,6 +70,7 @@ class Config:
     tls_key: Path | None = None
     tls_port: int = 443
     tls_hostnames: frozenset[str] = frozenset({"studyhub.example.com"})
+    tls_bind: str | None = None
 
     @classmethod
     def from_env(cls) -> Config:
@@ -83,6 +84,7 @@ class Config:
         else:
             extra_dirs = (default_data / "tool_content",)
         tls_hosts = os.environ.get("STUDY_HUB_TLS_HOSTNAMES", "studyhub.example.com")
+        tls_bind_raw = os.environ.get("STUDY_HUB_TLS_BIND", "").strip()
         return cls(
             bind_host=os.environ.get("STUDY_HUB_BIND", DEFAULT_BIND_HOST),
             bind_port=int(os.environ.get("STUDY_HUB_PORT", str(DEFAULT_BIND_PORT))),
@@ -99,6 +101,7 @@ class Config:
             tls_key=_optional_path_from_env("STUDY_HUB_TLS_KEY"),
             tls_port=int(os.environ.get("STUDY_HUB_TLS_PORT", "443")),
             tls_hostnames=frozenset(h.strip() for h in tls_hosts.split(",") if h.strip()),
+            tls_bind=tls_bind_raw or None,
         )
 
     @property

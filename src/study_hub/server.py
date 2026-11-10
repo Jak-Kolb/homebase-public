@@ -103,6 +103,11 @@ def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:
     return ctx
 
 
+def tls_listen_host(cfg: Config, http_host: str) -> str:
+    """Address for the HTTPS listener; defaults to the HTTP bind host."""
+    return cfg.tls_bind or http_host
+
+
 def safe_next(value: str | None) -> str:
     if not value:
         return "/"
@@ -519,7 +524,8 @@ def main(argv: list[str] | None = None) -> None:
     ssl_ctx = None
     if cfg.tls_enabled:
         ssl_ctx = make_ssl_context(cfg.tls_cert, cfg.tls_key)
-        urls.append(f"https://{host}:{cfg.tls_port}/")
+        tls_host = tls_listen_host(cfg, host)
+        urls.append(f"https://{tls_host}:{cfg.tls_port}/")
     log.info("study-hub listening on %s (data=%s)", ", ".join(urls), cfg.data_dir)
     if ssl_ctx is None and len(ports) == 1:
         web.run_app(app, host=host, port=port, print=None)
@@ -531,7 +537,7 @@ def main(argv: list[str] | None = None) -> None:
         for p in ports:
             await web.TCPSite(runner, host, p).start()
         if ssl_ctx is not None:
-            await web.TCPSite(runner, host, cfg.tls_port, ssl_context=ssl_ctx).start()
+            await web.TCPSite(runner, tls_host, cfg.tls_port, ssl_context=ssl_ctx).start()
             loop = asyncio.get_running_loop()
 
             def _reload_cert() -> None:

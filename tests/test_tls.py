@@ -14,6 +14,7 @@ from study_hub.server import (
     make_ssl_context,
     origin_ok,
     set_session_cookie,
+    tls_listen_host,
 )
 
 
@@ -59,6 +60,7 @@ def test_tls_disabled_by_default(monkeypatch, tmp_path):
     monkeypatch.delenv("STUDY_HUB_TLS_KEY", raising=False)
     monkeypatch.delenv("STUDY_HUB_TLS_PORT", raising=False)
     monkeypatch.delenv("STUDY_HUB_TLS_HOSTNAMES", raising=False)
+    monkeypatch.delenv("STUDY_HUB_TLS_BIND", raising=False)
     monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
     cfg = Config.from_env()
     assert cfg.tls_cert is None
@@ -66,6 +68,8 @@ def test_tls_disabled_by_default(monkeypatch, tmp_path):
     assert cfg.tls_enabled is False
     assert cfg.tls_port == 443
     assert cfg.tls_hostnames == frozenset({"studyhub.example.com"})
+    assert cfg.tls_bind is None
+    assert tls_listen_host(cfg, "100.64.0.10") == "100.64.0.10"
 
 
 def test_tls_from_env(monkeypatch, tmp_path):
@@ -84,6 +88,23 @@ def test_tls_from_env(monkeypatch, tmp_path):
     assert cfg.tls_enabled is True
     assert cfg.tls_port == 8443
     assert cfg.tls_hostnames == frozenset({"studyhub.example.com", "extra.example"})
+    assert cfg.tls_bind is None
+
+
+def test_tls_bind_from_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("STUDY_HUB_TLS_BIND", "127.0.0.1")
+    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    cfg = Config.from_env()
+    assert cfg.tls_bind == "127.0.0.1"
+    assert tls_listen_host(cfg, "100.64.0.10") == "127.0.0.1"
+
+
+def test_tls_bind_blank_env_is_unset(monkeypatch, tmp_path):
+    monkeypatch.setenv("STUDY_HUB_TLS_BIND", "  ")
+    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    cfg = Config.from_env()
+    assert cfg.tls_bind is None
+    assert tls_listen_host(cfg, "100.64.0.10") == "100.64.0.10"
 
 
 def test_tls_requires_both_cert_and_key(data_dir, tools_dir):
