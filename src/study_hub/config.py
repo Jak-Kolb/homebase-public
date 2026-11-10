@@ -46,6 +46,13 @@ def _optional_path_from_env(name: str) -> Path | None:
     return Path(raw).expanduser().resolve()
 
 
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Config:
     bind_host: str
@@ -71,6 +78,7 @@ class Config:
     tls_port: int = 443
     tls_hostnames: frozenset[str] = frozenset({"studyhub.example.com"})
     tls_bind: str | None = None
+    tls_proxy_protocol: bool = False
 
     @classmethod
     def from_env(cls) -> Config:
@@ -102,6 +110,7 @@ class Config:
             tls_port=int(os.environ.get("STUDY_HUB_TLS_PORT", "443")),
             tls_hostnames=frozenset(h.strip() for h in tls_hosts.split(",") if h.strip()),
             tls_bind=tls_bind_raw or None,
+            tls_proxy_protocol=_env_flag("STUDY_HUB_TLS_PROXY_PROTOCOL"),
         )
 
     @property

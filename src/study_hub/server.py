@@ -17,6 +17,7 @@ from aiohttp import web
 from study_hub.auth import Auth, AuthError, User
 from study_hub.chat import close_chat, delete_history, get_history, post_chat, setup_chat
 from study_hub.config import COOKIE_NAME, Config
+from study_hub.proxy_protocol import ProxyProtocolTLSSite
 from study_hub.db import Database
 from study_hub.static_tool import get_store, put_store, send_static_file
 from study_hub.tools import Tool, ToolContext, get_tool, load_tools, resolve_callable
@@ -537,7 +538,10 @@ def main(argv: list[str] | None = None) -> None:
         for p in ports:
             await web.TCPSite(runner, host, p).start()
         if ssl_ctx is not None:
-            await web.TCPSite(runner, tls_host, cfg.tls_port, ssl_context=ssl_ctx).start()
+            if cfg.tls_proxy_protocol:
+                await ProxyProtocolTLSSite(runner, tls_host, cfg.tls_port, ssl_ctx).start()
+            else:
+                await web.TCPSite(runner, tls_host, cfg.tls_port, ssl_context=ssl_ctx).start()
             loop = asyncio.get_running_loop()
 
             def _reload_cert() -> None:

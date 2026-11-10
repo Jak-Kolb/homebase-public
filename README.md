@@ -57,6 +57,7 @@ systemctl --user restart study-hub
 | `STUDY_HUB_TLS_PORT` | `443` | HTTPS listen port |
 | `STUDY_HUB_TLS_BIND` | same as `STUDY_HUB_BIND` | HTTPS listen address; set to `127.0.0.1` when an SNI router owns `:443` |
 | `STUDY_HUB_TLS_HOSTNAMES` | `studyhub.example.com` | hostnames whose HTTP `:80` requests redirect to HTTPS |
+| `STUDY_HUB_TLS_PROXY_PROTOCOL` | unset | if `1`, the TLS listener accepts PROXY v1 from loopback so `request.remote` is the real client IP |
 | `STUDY_HUB_ALLOWED_HOSTS` | `100.64.0.10,homebox.example.ts.net,homebox,studyhub.example.com` | `Host` allowlist (port stripped) |
 | `STUDY_HUB_DATA_DIR` | `~/.local/share/study_hub` (or `$XDG_DATA_HOME/study_hub`) | SQLite, user dirs, logs, default `tool_content` |
 | `STUDY_HUB_TOOLS_DIR` | `<repo>/tools` | in-git tool registry |
