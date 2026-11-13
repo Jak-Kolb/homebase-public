@@ -188,13 +188,113 @@
   foot.appendChild(el("span", { text: "Shift+Enter for a new line" }));
   var form = el("form", { class: "sh-chat-form" }, [box, foot]);
 
+  var DEFAULT_WIDTH = 420;
+  var MIN_WIDTH = 300;
+  var WIDTH_KEY = "sh-chat-width";
+  var NARROW = 720;
+
+  var handle = el("div", {
+    class: "sh-chat-resize",
+    role: "separator",
+    "aria-orientation": "vertical",
+    "aria-label": "Resize chat panel",
+    title: "Drag to resize",
+  });
   var panel = el("div", {
     id: "sh-chat-panel",
     class: "sh-chat-panel",
     hidden: "hidden",
     role: "dialog",
     "aria-label": "Ask",
-  }, [header, logEl, notice, form]);
+  }, [handle, header, logEl, notice, form]);
+  var resizeMask = el("div", { class: "sh-chat-resize-mask" });
+
+  function isNarrow() {
+    return window.innerWidth <= NARROW;
+  }
+
+  function maxWidth() {
+    return Math.min(900, Math.max(MIN_WIDTH, window.innerWidth - 320));
+  }
+
+  function clampWidth(px) {
+    var n = Number(px);
+    if (!isFinite(n)) n = DEFAULT_WIDTH;
+    return Math.round(Math.min(maxWidth(), Math.max(MIN_WIDTH, n)));
+  }
+
+  function readSavedWidth() {
+    try {
+      var raw = localStorage.getItem(WIDTH_KEY);
+      if (raw == null || raw === "") return DEFAULT_WIDTH;
+      var n = parseInt(raw, 10);
+      if (!isFinite(n)) return DEFAULT_WIDTH;
+      return n;
+    } catch (_) {
+      return DEFAULT_WIDTH;
+    }
+  }
+
+  function saveWidth(px) {
+    try {
+      localStorage.setItem(WIDTH_KEY, String(px));
+    } catch (_) { /* not remembered */ }
+  }
+
+  function applyWidth(px, persist) {
+    var w = clampWidth(px);
+    document.documentElement.style.setProperty("--sh-chat-width", w + "px");
+    if (persist) saveWidth(w);
+    return w;
+  }
+
+  function currentPanelWidth() {
+    var raw = getComputedStyle(document.documentElement).getPropertyValue("--sh-chat-width");
+    var n = parseInt(raw, 10);
+    if (isFinite(n)) return n;
+    var w = panel.getBoundingClientRect().width;
+    return w || clampWidth(readSavedWidth());
+  }
+
+  applyWidth(readSavedWidth(), false);
+
+  var dragging = false;
+  var startX = 0;
+  var startW = 0;
+
+  function onResizePointerDown(ev) {
+    if (isNarrow()) return;
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    dragging = true;
+    startX = ev.clientX;
+    startW = currentPanelWidth();
+    document.documentElement.classList.add("sh-chat-resizing");
+    if (!resizeMask.parentNode && document.body) document.body.appendChild(resizeMask);
+    try {
+      handle.setPointerCapture(ev.pointerId);
+    } catch (_) { /* capture is best-effort */ }
+  }
+
+  function onResizePointerMove(ev) {
+    if (!dragging) return;
+    ev.preventDefault();
+    applyWidth(startW + (startX - ev.clientX), false);
+  }
+
+  function onResizePointerUp(ev) {
+    if (!dragging) return;
+    dragging = false;
+    document.documentElement.classList.remove("sh-chat-resizing");
+    if (resizeMask.parentNode) resizeMask.parentNode.removeChild(resizeMask);
+    if (ev && ev.pointerId != null) {
+      try {
+        handle.releasePointerCapture(ev.pointerId);
+      } catch (_) { /* already released */ }
+    }
+    applyWidth(currentPanelWidth(), true);
+  }
 
   var abortCtl = null;
   var loaded = false;
@@ -475,6 +575,24 @@
       input.focus();
     }
   }
+
+  handle.addEventListener("pointerdown", onResizePointerDown);
+  handle.addEventListener("pointermove", onResizePointerMove);
+  handle.addEventListener("pointerup", onResizePointerUp);
+  handle.addEventListener("pointercancel", onResizePointerUp);
+  handle.addEventListener("dblclick", function (ev) {
+    if (isNarrow()) return;
+    ev.preventDefault();
+    applyWidth(DEFAULT_WIDTH, true);
+  });
+  handle.addEventListener("dragstart", function (ev) { ev.preventDefault(); });
+  window.addEventListener("pointermove", onResizePointerMove);
+  window.addEventListener("pointerup", onResizePointerUp);
+  window.addEventListener("pointercancel", onResizePointerUp);
+  window.addEventListener("resize", function () {
+    if (isNarrow()) return;
+    applyWidth(readSavedWidth(), false);
+  });
 
   button.addEventListener("click", openPanel);
   closeBtn.addEventListener("click", closePanel);

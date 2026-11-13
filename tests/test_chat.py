@@ -410,6 +410,13 @@ def test_widget_uses_sanitized_marked():
     assert "disabled_message" in js
     assert "100dvh" in css or "100vh" in css
     assert ".sh-chat-notice" in css
+    assert "--sh-chat-width" in css
+    assert "margin-right: var(--sh-chat-width)" in css
+    assert ".sh-chat-resize" in css
+    assert "pointerdown" in js
+    assert "dblclick" in js
+    assert 'localStorage.getItem(WIDTH_KEY)' in js
+    assert 'WIDTH_KEY = "sh-chat-width"' in js
     marked = root / "static" / "vendor" / "marked.min.js"
     assert marked.is_file()
     assert "marked@18" in marked.read_text(encoding="utf-8", errors="ignore")
