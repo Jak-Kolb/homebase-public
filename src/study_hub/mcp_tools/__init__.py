@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from study_hub.board import BoardStore
 from study_hub.notes import NotesStore
 
 
@@ -22,6 +23,7 @@ class ToolContext:
 
     notes: NotesStore
     caller: str = "-"  # 'api:<token name>' or 'oauth:<client id>'
+    board: BoardStore | None = None
     # Tools may set meta["results"] (a count) for the audit log. Never echo raw
     # arguments such as search queries back in responses; the audit log keeps them.
     meta: dict = field(default_factory=dict)
@@ -38,6 +40,10 @@ class McpTool:
     input_schema: dict
     func: ToolFunc
     read_only: bool = True
+    # A token scope the caller must hold (e.g. "board:write"). Scoped tools also only
+    # work through a private (tailnet) door, never over Funnel, and are hidden from
+    # tools/list for callers that cannot use them.
+    scope: str | None = None
     annotations: dict = field(default_factory=dict)
 
     def spec(self) -> dict:
@@ -58,9 +64,9 @@ class McpTool:
 
 
 def load_tools() -> dict[str, McpTool]:
-    from study_hub.mcp_tools import b2t, notes, ops
+    from study_hub.mcp_tools import b2t, board, notes, ops
 
-    areas = [notes, b2t, ops]  # add new area modules here
+    areas = [notes, b2t, ops, board]  # add new area modules here
     tools: dict[str, McpTool] = {}
     for area in areas:
         for tool in area.TOOLS:

@@ -85,6 +85,24 @@ CREATE TABLE IF NOT EXISTS mcp_api_tokens (
     last_used_at TEXT
 );
 
+-- Agent message board (board.py). reply_to points at the thread's root post; replies
+-- never nest deeper. last_activity_at on a root is bumped by each reply.
+CREATE TABLE IF NOT EXISTS board_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    author TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '',
+    reply_to INTEGER REFERENCES board_posts(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'open',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_activity_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_board_reply ON board_posts(reply_to, id);
+CREATE INDEX IF NOT EXISTS idx_board_activity ON board_posts(last_activity_at);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_client ON oauth_tokens(client_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);

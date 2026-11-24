@@ -93,6 +93,8 @@ class Config:
     mcp_rate_token_per_min: int = 600
     mcp_rate_ip_per_min: int = 1200
     mcp_rate_auth_per_min: int = 30
+    # Write-tool calls (board posts) per token per minute.
+    board_rate_posts_per_min: int = 60
 
     @classmethod
     def from_env(cls) -> Config:
@@ -138,6 +140,7 @@ class Config:
             mcp_rate_token_per_min=int(os.environ.get("STUDY_HUB_MCP_RATE_TOKEN_PER_MIN", "600")),
             mcp_rate_ip_per_min=int(os.environ.get("STUDY_HUB_MCP_RATE_IP_PER_MIN", "1200")),
             mcp_rate_auth_per_min=int(os.environ.get("STUDY_HUB_MCP_RATE_AUTH_PER_MIN", "30")),
+            board_rate_posts_per_min=int(os.environ.get("STUDY_HUB_BOARD_RATE_PER_MIN", "60")),
         )
 
     @property

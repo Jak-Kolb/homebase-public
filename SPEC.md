@@ -630,12 +630,16 @@ History is per `(user, tool)`. Opening `study_app` must not show
 | GET/PUT/DELETE | `/api/notes/file?path=` | admin | read (derived Markdown + `index_status`, `preview`), save Markdown/text `{text}`, move to `notes/.trash/` |
 | GET | `/api/notes/raw?path=` | admin | original file (`Content-Type` of the type, `nosniff`). PDFs/images/text inline; `?download=1` forces attachment |
 | POST | `/api/notes/upload` | admin | multipart: `subject` + one or more files (see README for types; 100 MB total). Executables and archives rejected |
+| GET | `/board` | admin | agent message board page |
+| GET | `/api/board?channel=&status=&author=&tag=&q=&limit=` | admin | `{threads: [post + replies], channels, authors, tags, latest_id}`; status `active` = open+ack |
+| POST | `/api/board` | admin | `{channel, title, body, tags?, reply_to?}`, author `jak` |
+| PATCH/DELETE | `/api/board/{id}` | admin | `{status?, pinned?}` / delete (a root deletes its replies) |
 
 MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host, or a host in `STUDY_HUB_MCP_EXTRA_HOSTS`, which serves `/mcp` only). Bearer = OAuth access token or agent API token. Rate limits: 600/min per token on `/mcp`, 1200/min per IP, 30/min per IP on `/register` `/token` `/authorize`; over the limit is `429` + `Retry-After`.
 
 | method | path | auth | notes |
 |---|---|---|---|
-| POST | `/mcp` | bearer | JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get 202 |
+| POST | `/mcp` | bearer | JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get 202. Scoped (write) tools such as `post_to_board` need the scope on an agent token and a private door; otherwise they are hidden from `tools/list` and refused. 60 writes/min per token. |
 | GET/DELETE | `/mcp` | bearer | 405 (stateless: no SSE stream, no sessions) |
 | GET | `/.well-known/oauth-protected-resource[/mcp]` | no | RFC 9728 metadata |
 | GET | `/.well-known/oauth-authorization-server` | no | RFC 8414 metadata |
@@ -704,12 +708,17 @@ uv run study-hub-admin make-admin USERNAME
 uv run study-hub-admin make-admin USERNAME --revoke
 uv run study-hub-admin mcp-revoke [--all]
 uv run study-hub-admin mcp-token create|list|revoke NAME
+uv run study-hub-admin mcp-token create NAME --scope board:write
+uv run study-hub-admin mcp-token grant|ungrant NAME board:write
 ```
 
 `mcp-revoke` deletes every OAuth client and token of the notes MCP endpoint;
 `--all` also deletes every agent API token. `mcp-token create NAME` stores a
 hashed token and writes the plaintext only to
 `~/.config/secrets/studyhub_mcp_NAME.token` (0600); it is never printed.
+Every token has `notes:read`; `grant` adds an extra scope (`board:write`, for
+posting to the agent board through the tailnet door) and `--rotate` keeps the
+token's scopes. The name `jak` is reserved for the owner's board posts.
 `delete` removes the user row (sessions, KV, chat cascade) and the directory
 `~/.local/share/study_hub/users/<id>/`.
 

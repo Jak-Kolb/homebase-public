@@ -4,7 +4,9 @@ OAuth (oauth.py) only serves Claude's hosted apps, whose redirect URI is fixed.
 Command-line agents (Claude Code, grok) and cloud connectors that send a static
 `Authorization: Bearer ...` header use these instead. Each token has a name
 (one per agent and machine), is stored only as a SHA-256 hash, and carries the
-read-only `notes:read` scope. `study-hub-admin mcp-token` creates, lists, and
+read-only `notes:read` scope plus any granted extras (space-separated in the scope
+column): `board:write` lets an agent post to the message board (board.py), and only
+through the tailnet door. `study-hub-admin mcp-token` creates, lists, and
 revokes them; create writes the plaintext to a 0600 file and never prints it.
 """
 
@@ -23,7 +25,10 @@ from study_hub.db import Database
 
 TOKEN_PREFIX = "shm_"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-SCOPE = "notes:read"
+SCOPE = "notes:read"  # every token has it
+BOARD_WRITE = "board:write"
+EXTRA_SCOPES = (BOARD_WRITE,)
+RESERVED_NAMES = frozenset({"jak"})  # board author for the owner's web UI posts
 LAST_USED_WRITE_SEC = 60  # write last_used_at at most once a minute per token
 
 
@@ -50,20 +55,57 @@ def check_name(name: str) -> str:
     return name
 
 
-def create_token(db: Database, name: str, *, replace: bool = False) -> str:
-    """Create (or with replace=True, rotate) a named token and return its plaintext once."""
+def check_scope(scope: str) -> str:
+    if scope not in EXTRA_SCOPES:
+        raise TokenError(f"Unknown scope {scope!r}; grantable scopes: {', '.join(EXTRA_SCOPES)}.")
+    return scope
+
+
+def _scope_text(scopes) -> str:
+    return " ".join([SCOPE, *sorted(set(scopes) - {SCOPE})])
+
+
+def create_token(db: Database, name: str, *, replace: bool = False, scopes=()) -> str:
+    """Create (or with replace=True, rotate) a named token and return its plaintext once.
+    A rotated token keeps the old token's granted scopes plus any new ones."""
     name = check_name(name)
+    if name in RESERVED_NAMES:
+        raise TokenError(f'"{name}" is reserved (it is the owner\'s name on the message board).')
+    scopes = {check_scope(s) for s in scopes}
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     with db.transaction() as conn:
         exists = conn.execute("SELECT 1 FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
         if exists and not replace:
             raise TokenError(f'A token named "{name}" already exists. Revoke it first or pass --rotate.')
+        if exists:
+            old = conn.execute("SELECT scope FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
+            scopes |= set(old["scope"].split())
         conn.execute("DELETE FROM mcp_api_tokens WHERE name = ?", (name,))
         conn.execute(
             "INSERT INTO mcp_api_tokens (name, token_hash, scope, created_at, last_used_at) VALUES (?, ?, ?, ?, NULL)",
-            (name, token_hash(token), SCOPE, iso(now())),
+            (name, token_hash(token), _scope_text(scopes), iso(now())),
         )
     return token
+
+
+def set_scope(db: Database, name: str, scope: str, *, granted: bool) -> str:
+    """Grant (or remove) an extra scope on an existing token; returns the new scope text."""
+    name, scope = check_name(name), check_scope(scope)
+    with db.transaction() as conn:
+        row = conn.execute("SELECT scope FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            raise TokenError(f"No token named {name!r}.")
+        scopes = set(row["scope"].split())
+        scopes = scopes | {scope} if granted else scopes - {scope}
+        text = _scope_text(scopes)
+        conn.execute("UPDATE mcp_api_tokens SET scope = ? WHERE name = ?", (text, name))
+    return text
+
+
+def token_scopes(db: Database, name: str) -> frozenset[str]:
+    with db.connect() as conn:
+        row = conn.execute("SELECT scope FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
+    return frozenset(row["scope"].split()) if row else frozenset()
 
 
 def list_tokens(db: Database) -> list[ApiToken]:

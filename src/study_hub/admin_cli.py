@@ -8,7 +8,17 @@ import shutil
 import sys
 from pathlib import Path
 
-from study_hub.api_tokens import TokenError, check_name, create_token, list_tokens, revoke_all_api, revoke_token, write_secret_file
+from study_hub.api_tokens import (
+    EXTRA_SCOPES,
+    TokenError,
+    check_name,
+    create_token,
+    list_tokens,
+    revoke_all_api,
+    revoke_token,
+    set_scope,
+    write_secret_file,
+)
 from study_hub.auth import Auth, AuthError
 from study_hub.config import Config
 from study_hub.db import Database
@@ -119,7 +129,7 @@ def cmd_mcp_token_create(args: argparse.Namespace) -> int:
         path = token_file(args)
         if path.exists() and not args.rotate:
             raise TokenError(f"{path} already exists; pass --rotate to replace it.")
-        token = create_token(db, args.name, replace=args.rotate)
+        token = create_token(db, args.name, replace=args.rotate, scopes=args.scope or ())
         try:
             write_secret_file(path, token, overwrite=args.rotate)
         except Exception:
@@ -144,9 +154,22 @@ def cmd_mcp_token_list(_: argparse.Namespace) -> int:
     if not tokens:
         print("No agent API tokens.")
         return 0
-    print(f"{'name':<24} {'scope':<12} {'created':<27} last used")
+    print(f"{'name':<24} {'scope':<24} {'created':<27} last used")
     for t in tokens:
-        print(f"{t.name:<24} {t.scope:<12} {t.created_at:<27} {t.last_used_at or 'never'}")
+        print(f"{t.name:<24} {t.scope:<24} {t.created_at:<27} {t.last_used_at or 'never'}")
+    return 0
+
+
+def cmd_mcp_token_scope(args: argparse.Namespace) -> int:
+    _, _, db = _auth()
+    try:
+        text = set_scope(db, args.name, args.scope, granted=args.token_cmd == "grant")
+    except TokenError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+    print(f"MCP token {args.name!r} now has scope: {text}")
     return 0
 
 
@@ -196,7 +219,13 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument("name", help="agent and machine, e.g. claude-mac")
     t.add_argument("--out", help="token file (default ~/.config/secrets/studyhub_mcp_<name>.token)")
     t.add_argument("--rotate", action="store_true", help="replace an existing token and file")
+    t.add_argument("--scope", action="append", choices=EXTRA_SCOPES, help="extra scope (repeatable), e.g. board:write")
     t.set_defaults(func=cmd_mcp_token_create)
+    for verb, what in (("grant", "add"), ("ungrant", "remove")):
+        t = tok.add_parser(verb, help=f"{what} an extra scope (e.g. board:write) on an existing token")
+        t.add_argument("name")
+        t.add_argument("scope", choices=EXTRA_SCOPES)
+        t.set_defaults(func=cmd_mcp_token_scope)
     tok.add_parser("list", help="names, scope, created, last used").set_defaults(func=cmd_mcp_token_list)
     t = tok.add_parser("revoke", help="delete one token")
     t.add_argument("name")

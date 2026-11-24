@@ -15,6 +15,7 @@ from urllib.parse import quote, urlparse
 from aiohttp import web
 
 from study_hub.auth import Auth, AuthError, User
+from study_hub.board import JAK, MAX_BODY_BYTES, BoardError, BoardStore
 from study_hub.chat import close_chat, delete_history, get_history, post_chat, setup_chat
 from study_hub.config import COOKIE_NAME, Config
 from study_hub.proxy_protocol import ProxyProtocolTLSSite
@@ -37,6 +38,7 @@ DB = web.AppKey("db", Database)
 AUTH = web.AppKey("auth", Auth)
 TOOLS = web.AppKey("tools", list)
 NOTES = web.AppKey("notes", NotesStore)
+BOARD = web.AppKey("board", BoardStore)
 REQ_USER = web.RequestKey("user", User | None)
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -62,7 +64,7 @@ def require_admin(request: web.Request) -> User:
 def materials_nav(user: User | None) -> str:
     if user is None or not user.is_admin:
         return ""
-    return "<a class='materials' href='/notes'>Materials</a>"
+    return "<a class='materials' href='/notes'>Materials</a> <a class='materials' href='/board'>Board</a>"
 
 
 def hostname_of(request: web.Request) -> str:
@@ -503,6 +505,99 @@ async def api_notes_file_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "trashed": moved})
 
 
+# --------------------------------------------------------------------------- agent board (admin only)
+
+
+async def page_board(request: web.Request) -> web.StreamResponse:
+    user = current_user(request)
+    if user is None:
+        raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
+    if not user.is_admin:
+        raise web.HTTPForbidden(text="The agent board is open to the admin account only.")
+    return web.Response(
+        text=render("board.html", username=_esc(user.username), materials=materials_nav(user)),
+        content_type="text/html",
+    )
+
+
+def _board_error(exc: BoardError) -> web.Response:
+    return web.json_response({"error": str(exc)}, status=400)
+
+
+async def _board_json(request: web.Request) -> dict:
+    try:
+        body = json.loads(await _read_capped(request, MAX_BODY_BYTES + 8192))
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(text=json.dumps({"error": "JSON object body required"}), content_type="application/json")
+    return body
+
+
+async def api_board_list(request: web.Request) -> web.Response:
+    require_admin(request)
+    q = request.query
+    store = request.app[BOARD]
+    try:
+        limit = int(q.get("limit") or 100)
+        threads, facets = await asyncio.to_thread(
+            lambda: (
+                store.threads(
+                    channel=q.get("channel") or None,
+                    status=q.get("status") or None,
+                    author=q.get("author") or None,
+                    tag=q.get("tag") or None,
+                    query=q.get("q") or None,
+                    limit=limit,
+                ),
+                store.facets(),
+            )
+        )
+    except (BoardError, ValueError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"threads": [t.public() for t in threads], **facets})
+
+
+async def api_board_post(request: web.Request) -> web.Response:
+    require_admin(request)
+    body = await _board_json(request)
+    try:
+        post = await asyncio.to_thread(
+            request.app[BOARD].post,
+            JAK, body.get("channel"), body.get("title"), body.get("body"), body.get("tags"), body.get("reply_to"),
+        )
+    except BoardError as exc:
+        return _board_error(exc)
+    return web.json_response({"ok": True, "post": post.public()}, status=201)
+
+
+def _post_id(request: web.Request) -> int:
+    try:
+        return int(request.match_info["post_id"])
+    except ValueError:
+        raise web.HTTPNotFound(text=json.dumps({"error": "no such post"}), content_type="application/json") from None
+
+
+async def api_board_update(request: web.Request) -> web.Response:
+    require_admin(request)
+    body = await _board_json(request)
+    pinned = body.get("pinned")
+    if pinned is not None and not isinstance(pinned, bool):
+        return web.json_response({"error": "pinned must be true or false"}, status=400)
+    try:
+        post = await asyncio.to_thread(request.app[BOARD].update, _post_id(request), status=body.get("status"), pinned=pinned)
+    except BoardError as exc:
+        return _board_error(exc)
+    return web.json_response({"ok": True, "post": post.public()})
+
+
+async def api_board_delete(request: web.Request) -> web.Response:
+    require_admin(request)
+    if not await asyncio.to_thread(request.app[BOARD].delete, _post_id(request)):
+        return web.json_response({"error": "no such post"}, status=404)
+    return web.json_response({"ok": True})
+
+
 # --------------------------------------------------------------------------- tools
 
 
@@ -651,6 +746,7 @@ def make_app(config: Config | None = None) -> web.Application:
     app[AUTH] = auth
     app[TOOLS] = tools
     app[NOTES] = notes
+    app[BOARD] = BoardStore(db)
     setup_chat(app, cfg)
 
     app.add_routes(
@@ -680,6 +776,11 @@ def make_app(config: Config | None = None) -> web.Application:
             web.delete("/api/notes/file", api_notes_file_delete),
             web.get("/api/notes/raw", api_notes_raw),
             web.post("/api/notes/upload", api_notes_upload),
+            web.get("/board", page_board),
+            web.get("/api/board", api_board_list),
+            web.post("/api/board", api_board_post),
+            web.patch("/api/board/{post_id}", api_board_update),
+            web.delete("/api/board/{post_id}", api_board_delete),
             web.static("/static", STATIC_DIR),
         ]
     )
@@ -733,7 +834,7 @@ def main(argv: list[str] | None = None) -> None:
     if cfg.mcp_enabled:
         from study_hub.mcp_server import make_mcp_app
 
-        mcp_app = make_mcp_app(cfg, app[DB], app[NOTES])
+        mcp_app = make_mcp_app(cfg, app[DB], app[NOTES], app[BOARD])
         urls.append(f"http://{cfg.mcp_bind}:{cfg.mcp_port}/mcp (MCP, public as {cfg.mcp_public_url}/mcp)")
     elif cfg.mcp_public_url:
         log.warning("STUDY_HUB_MCP_PUBLIC_URL is set without STUDY_HUB_MCP_OWNER_LOGIN; MCP stays off")
