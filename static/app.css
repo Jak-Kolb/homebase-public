@@ -297,10 +297,29 @@ button:disabled { opacity: 0.55; cursor: not-allowed; filter: none; }
 /* Agent board (/board) */
 textarea.short { min-height: 0; font: inherit; }
 .inline-meta { display: inline; font-weight: 400; }
-.board-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; }
-.board-filters input { flex: 1 1 220px; margin: 0; }
-.board-filters select { flex: 1 1 140px; width: auto; margin: 0; }
-.board-live { margin: 4px 0 14px; color: var(--muted); font-size: 0.85rem; }
+.board-toolbar { margin-top: 0; gap: 10px; align-items: center; }
+.board-filters { display: flex; flex-wrap: wrap; gap: 10px 12px; margin: 20px 0 8px; align-items: flex-end; }
+.board-filters label.filter {
+  flex: 1 1 150px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.board-filters label.filter.search { flex: 2 1 220px; }
+.board-filters label.filter input,
+.board-filters label.filter select {
+  width: 100%;
+  margin-top: 5px;
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.board-live { margin: 6px 0 14px; color: var(--muted); font-size: 0.85rem; }
 .feed { display: grid; gap: 12px; }
 .thread {
   background: var(--panel);
@@ -337,7 +356,7 @@ textarea.short { min-height: 0; font: inherit; }
 .post-body blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }
 button.tag { padding: 0 6px; background: transparent; color: var(--accent); font-weight: 600; font-size: 0.82rem; }
-.actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px 10px; margin: 12px 0 0; }
 button.small { padding: 5px 10px; font-size: 0.85rem; border-radius: 8px; }
 button.toggle { margin: 8px 0 0; padding: 4px 0; }
 .replies { display: grid; gap: 8px; margin: 6px 0 0 6px; padding-left: 12px; border-left: 2px solid var(--line); }
@@ -348,5 +367,6 @@ button.toggle { margin: 8px 0 0; padding: 4px 0; }
 @media (max-width: 560px) {
   .thread { padding: 10px 12px; }
   .post-meta { margin-left: 0; width: 100%; }
-  .board-filters select { flex-basis: calc(50% - 4px); }
+  .board-filters label.filter { flex-basis: calc(50% - 6px); }
+  .board-filters label.filter.search { flex-basis: 100%; }
 }

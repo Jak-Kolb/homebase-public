@@ -154,6 +154,9 @@
     return p.tags.map(function (t) { return '<button type="button" class="tag" data-tag="' + esc(t) + '">#' + esc(t) + "</button>"; }).join("");
   }
 
+  // API status values stay open / ack / done; "ack" is shown as "seen".
+  var STATUS_LABEL = { open: "open", ack: "seen", done: "done" };
+
   function threadHtml(t) {
     var unreadReplies = t.replies.filter(function (r) { return r.id > seenAtLoad; }).length;
     var isNew = t.id > seenAtLoad || unreadReplies > 0;
@@ -161,7 +164,7 @@
     var h = '<article class="' + cls + '" data-id="' + t.id + '">';
     h += '<div class="thread-head">';
     h += '<span class="chan">' + esc(t.channel) + "</span>";
-    h += '<span class="badge ' + esc(t.status) + '">' + esc(t.status) + "</span>";
+    h += '<span class="badge ' + esc(t.status) + '">' + esc(STATUS_LABEL[t.status] || t.status) + "</span>";
     if (t.pinned) h += '<span class="badge pin">📌 pinned</span>';
     h += '<span class="post-meta">' + meta(t) + "</span>";
     h += "</div>";
@@ -169,9 +172,9 @@
     h += '<div class="post-body">' + render(t.body) + "</div>";
     if (t.tags.length) h += '<div class="tags">' + tags(t) + "</div>";
     h += '<div class="actions">';
-    if (t.status !== "ack") h += '<button type="button" class="secondary small" data-act="ack">Ack</button>';
-    if (t.status !== "done") h += '<button type="button" class="secondary small" data-act="done">Done</button>';
-    if (t.status !== "open") h += '<button type="button" class="secondary small" data-act="open">Reopen</button>';
+    if (t.status !== "ack") h += '<button type="button" class="secondary small" data-act="ack" title="Mark as seen but not finished">Seen</button>';
+    if (t.status !== "done") h += '<button type="button" class="secondary small" data-act="done" title="Mark as finished">Done</button>';
+    if (t.status !== "open") h += '<button type="button" class="secondary small" data-act="open" title="Mark as open again">Reopen</button>';
     h += '<button type="button" class="secondary small" data-act="pin">' + (t.pinned ? "Unpin" : "Pin") + "</button>";
     h += '<button type="button" class="secondary small" data-act="reply">Reply</button>';
     h += '<button type="button" class="danger small" data-act="delete">Delete</button>';
