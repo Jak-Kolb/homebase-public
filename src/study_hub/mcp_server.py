@@ -42,6 +42,7 @@ AUDIT = web.AppKey("mcp_audit", object)  # AuditLog or None
 TOKEN_LIMITER = web.AppKey("mcp_token_limiter", SlidingWindowLimiter)
 IP_LIMITER = web.AppKey("mcp_ip_limiter", SlidingWindowLimiter)
 AUTH_LIMITER = web.AppKey("mcp_auth_limiter", SlidingWindowLimiter)
+MCP_CFG = web.AppKey("mcp_cfg", Config)
 AUTH_PATHS = frozenset({"/register", "/token", "/authorize"})
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "study-hub-notes", "title": "Study Hub notes", "version": "0.1.0"}
@@ -95,6 +96,7 @@ def write_denied(app: web.Application, tool: McpTool, who: str, private: bool) -
 
 
 async def dispatch(app: web.Application, method: str, params: dict, who: str = "-", private: bool = False) -> dict:
+    door = "private" if private else "public"  # ToolContext.door, for private_only tools
     if method == "initialize":
         requested = params.get("protocolVersion")
         version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
@@ -107,12 +109,12 @@ async def dispatch(app: web.Application, method: str, params: dict, who: str = "
     if method == "ping":
         return {}
     if method == "tools/list":
-        tools = app[MCP_TOOLS].values()
+        tools = [t for t in app[MCP_TOOLS].values() if private or not t.private_only]
         return {"tools": [t.spec() for t in tools if write_denied(app, t, who, private) is None]}
     if method == "tools/call":
         name = params.get("name")
         tool: McpTool | None = app[MCP_TOOLS].get(name)
-        if tool is None:
+        if tool is None or (tool.private_only and door != "private"):
             raise RpcError(-32602, f"Unknown tool: {name}")
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
@@ -129,7 +131,7 @@ async def dispatch(app: web.Application, method: str, params: dict, who: str = "
         # The main log gets the tool, caller, outcome and duration only. Arguments (search
         # terms, note paths) go to the opt-in audit file, never to this log.
         started = time.monotonic()
-        ctx = ToolContext(notes=app[NOTES_STORE], caller=who, board=app[BOARD_STORE])
+        ctx = ToolContext(notes=app[NOTES_STORE], caller=who, board=app[BOARD_STORE], door=door, cfg=app[MCP_CFG])
         try:
             text, is_error = await asyncio.to_thread(tool.func, ctx, args)
         except Exception as exc:
@@ -250,6 +252,7 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
     app[BOARD_STORE] = board or BoardStore(db)
     app[PRIVATE_HOSTS] = private_hosts
     app[WRITE_LIMITER] = SlidingWindowLimiter(cfg.board_rate_posts_per_min)
+    app[MCP_CFG] = cfg
     app[MCP_TOOLS] = load_tools()
     app[AUDIT] = AuditLog(cfg.mcp_audit_log, cfg.mcp_audit_max_bytes) if cfg.mcp_audit_log else None
     app[TOKEN_LIMITER] = SlidingWindowLimiter(cfg.mcp_rate_token_per_min)

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from study_hub.board import BoardStore
+from study_hub.config import Config
 from study_hub.notes import NotesStore
 
 
@@ -24,6 +25,9 @@ class ToolContext:
     notes: NotesStore
     caller: str = "-"  # 'api:<token name>' or 'oauth:<client id>'
     board: BoardStore | None = None
+    # 'private' on the tailnet door (an extra host, never Funnel traffic), else 'public'.
+    door: str = "public"
+    cfg: Config | None = None
     # Tools may set meta["results"] (a count) for the audit log. Never echo raw
     # arguments such as search queries back in responses; the audit log keeps them.
     meta: dict = field(default_factory=dict)
@@ -45,6 +49,8 @@ class McpTool:
     # tools/list for callers that cannot use them.
     scope: str | None = None
     annotations: dict = field(default_factory=dict)
+    # Hidden from tools/list and refused on the public (Funnel) host; tailnet door only.
+    private_only: bool = False
 
     def spec(self) -> dict:
         hints = {
@@ -64,9 +70,9 @@ class McpTool:
 
 
 def load_tools() -> dict[str, McpTool]:
-    from study_hub.mcp_tools import b2t, board, notes, ops
+    from study_hub.mcp_tools import b2t, board, llm, notes, ops
 
-    areas = [notes, b2t, ops, board]  # add new area modules here
+    areas = [notes, b2t, ops, board, llm]  # add new area modules here
     tools: dict[str, McpTool] = {}
     for area in areas:
         for tool in area.TOOLS:
