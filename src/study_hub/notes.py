@@ -370,6 +370,14 @@ class NotesStore:
             self._index = (signature, sections, bm25, bm25_stem)
         return sections, bm25, bm25_stem
 
+    def sections(self, subject: str | None = None) -> list[Section]:
+        """Every indexed section (heading/paragraph chunk), optionally in one subject."""
+        sections, _, _ = self._current_index()
+        if not subject:
+            return list(sections)
+        want = subject.strip().lower()
+        return [s for s in sections if s.subject.lower() == want]
+
     def search(self, query: str, subject: str | None = None, limit: int = 8) -> list[Hit]:
         """BM25 over exact words plus a half-weight BM25 over Porter stems, so "neurons"
         finds "neuron". Sections with any exact-word match rank above stem-only matches."""

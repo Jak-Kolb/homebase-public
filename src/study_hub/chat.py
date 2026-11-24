@@ -16,6 +16,8 @@ from aiohttp import web
 from study_hub.auth import User, iso, now
 from study_hub.config import Config
 from study_hub.db import Database
+from study_hub.notes import NotesStore
+from study_hub.notes_grounding import Grounding, build_grounding, resolve_subject
 from study_hub.retrieval import retrieve
 from study_hub.tools import Tool, ToolContext, resolve_callable
 
@@ -112,16 +114,18 @@ class ChatRuntime:
     user message to the gateway).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, notes: NotesStore | None = None) -> None:
         self.limiter = ChatLimiter()
         self.session: aiohttp.ClientSession | None = None
+        # The notes library, for grounding the admin's chats (notes_grounding.py).
+        self.notes = notes
 
 
 CHAT_RUNTIME = web.AppKey("chat_runtime", ChatRuntime)
 
 
-def setup_chat(app: web.Application, cfg: Config) -> None:
-    app[CHAT_RUNTIME] = ChatRuntime()
+def setup_chat(app: web.Application, cfg: Config, notes: NotesStore | None = None) -> None:
+    app[CHAT_RUNTIME] = ChatRuntime(notes)
 
 
 async def close_chat(app: web.Application) -> None:
@@ -163,15 +167,28 @@ def load_history(db: Database, user_id: int, tool_id: str, limit: int | None = N
 def clear_history(db: Database, user_id: int, tool_id: str) -> None:
     with db.transaction() as conn:
         conn.execute(
+            "DELETE FROM chat_sources WHERE message_id IN "
+            "(SELECT id FROM chat_messages WHERE user_id = ? AND tool_id = ?)",
+            (user_id, tool_id),
+        )
+        conn.execute(
             "DELETE FROM chat_messages WHERE user_id = ? AND tool_id = ?",
             (user_id, tool_id),
         )
 
 
 def save_exchange(
-    db: Database, user_id: int, tool_id: str, user_text: str, assistant_text: str | None
-) -> None:
+    db: Database,
+    user_id: int,
+    tool_id: str,
+    user_text: str,
+    assistant_text: str | None,
+    sources: dict | None = None,
+) -> int | None:
+    """Store one question and answer. `sources` (the notes event) is kept beside the answer
+    so citations come back with the history. Returns the assistant message id."""
     ts = iso(now())
+    assistant_id: int | None = None
     with db.transaction() as conn:
         conn.execute(
             "INSERT INTO chat_messages (user_id, tool_id, role, content, created_at) "
@@ -179,11 +196,40 @@ def save_exchange(
             (user_id, tool_id, user_text, ts),
         )
         if assistant_text:
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO chat_messages (user_id, tool_id, role, content, created_at) "
                 "VALUES (?, ?, 'assistant', ?, ?)",
                 (user_id, tool_id, assistant_text, ts),
             )
+            assistant_id = cur.lastrowid
+            if sources is not None and assistant_id is not None:
+                conn.execute(
+                    "INSERT INTO chat_sources (message_id, sources) VALUES (?, ?)",
+                    (assistant_id, json.dumps(sources, ensure_ascii=False)),
+                )
+    return assistant_id
+
+
+def load_history_for_view(db: Database, user_id: int, tool_id: str) -> list[dict]:
+    """History for the chat panel: like load_history, plus each answer's notes citations."""
+    sql = (
+        "SELECT m.role, m.content, m.created_at, s.sources FROM chat_messages m "
+        "LEFT JOIN chat_sources s ON s.message_id = m.id "
+        "WHERE m.user_id = ? AND m.tool_id = ? AND m.role IN ('user', 'assistant') "
+        "ORDER BY m.id ASC"
+    )
+    with db.connect() as conn:
+        rows = conn.execute(sql, (user_id, tool_id)).fetchall()
+    out: list[dict] = []
+    for row in rows:
+        item = {"role": row["role"], "content": row["content"], "created_at": row["created_at"]}
+        if row["sources"]:
+            try:
+                item["notes"] = json.loads(row["sources"])
+            except ValueError:
+                pass
+        out.append(item)
+    return out
 
 
 def read_context_files(tool: Tool) -> str:
@@ -259,7 +305,7 @@ async def extra_hook_context(tool: Tool, ctx: ToolContext, body: dict) -> str:
 
 
 def build_system_prompt(
-    tool: Tool, hook_text: str, page_text: str, query: str = ""
+    tool: Tool, hook_text: str, page_text: str, query: str = "", notes_prompt: str = ""
 ) -> str:
     parts = [GENERIC_TUTOR]
     if tool.chat.system_prompt.strip():
@@ -284,7 +330,40 @@ def build_system_prompt(
         parts.append("Current page context:\n" + hook_text.strip())
     if page_text.strip():
         parts.append("The learner is currently here:\n" + page_text.strip())
+    if notes_prompt.strip():
+        parts.append(notes_prompt.strip())
     return "\n\n".join(parts)
+
+
+def notes_enabled_for(user: User, tool: Tool, runtime: ChatRuntime) -> bool:
+    """Notes grounding is for the admin account only, like the notes library itself."""
+    return bool(user.is_admin and tool.chat.notes and runtime.notes is not None)
+
+
+async def grounding_for(
+    runtime: ChatRuntime, user: User, tool: Tool, body: dict, message: str, history: list[dict]
+) -> Grounding:
+    tutor = body.get("mode") == "tutor"
+    if not notes_enabled_for(user, tool, runtime):
+        return Grounding()
+    store = runtime.notes
+    assert store is not None
+    if "notes_subject" in body:
+        # The panel always sends its subject picker; "" means all subjects.
+        subject = resolve_subject(store, body.get("notes_subject"))
+    else:
+        subject = resolve_subject(store, tool.chat.notes_subject)
+    query = message
+    if tutor:
+        # Grading needs the passage the last question came from, so search with it too.
+        last = next((m["content"] for m in reversed(history) if m.get("role") == "assistant"), "")
+        if last:
+            query = f"{message}\n{last[:1500]}"
+    try:
+        return await asyncio.to_thread(build_grounding, store, query, subject, tutor)
+    except Exception:
+        log.warning("notes grounding failed for tool %s", tool.id, exc_info=True)
+        return Grounding()
 
 
 def trim_history(
@@ -440,9 +519,18 @@ async def post_chat(
         hook_text = await extra_hook_context(tool, ctx, body)
         page_text = page_context_from_body(body)
         query = message if not page_text else f"{message}\n{page_text}"
-        system = build_system_prompt(tool, hook_text, page_text, query=query)
         history = load_history(db, user.id, tool.id, tool.chat.history_limit)
+        grounding = await grounding_for(
+            request.app[CHAT_RUNTIME], user, tool, body, message, history
+        )
+        system = build_system_prompt(
+            tool, hook_text, page_text, query=query, notes_prompt=grounding.prompt
+        )
         messages = build_messages(system, history, message)
+        notes_event = grounding.event() if grounding.active else None
+
+        def _save(text: str) -> None:
+            save_exchange(db, user.id, tool.id, message, text, notes_event)
 
         key = _read_api_key(cfg.llm_key_file)
         if not key:
@@ -497,19 +585,23 @@ async def post_chat(
             )
             await response.prepare(request)
             try:
+                if notes_event is not None:
+                    await response.write(
+                        (json.dumps({"t": "notes", "d": notes_event}, ensure_ascii=False) + "\n").encode("utf-8")
+                    )
                 async for delta in iter_answer_deltas(upstream):
                     answer += delta
                     await response.write(_encode_event("text", delta))
                 await response.write(_encode_event("done"))
                 if answer:
-                    save_exchange(db, user.id, tool.id, message, answer)
+                    _save(answer)
                 else:
                     # Completed with no visible text; still record the turn so history
                     # reflects what the learner asked, with an empty assistant note omitted.
-                    save_exchange(db, user.id, tool.id, message, "(no reply)")
+                    _save("(no reply)")
             except (ConnectionResetError, ConnectionError, asyncio.CancelledError):
                 if answer:
-                    save_exchange(db, user.id, tool.id, message, answer)
+                    _save(answer)
                 raise
             except Exception:
                 log.warning("chat stream failed for tool %s", tool.id, exc_info=True)
@@ -523,7 +615,7 @@ async def post_chat(
                 except (ConnectionResetError, ConnectionError):
                     pass
                 if answer:
-                    save_exchange(db, user.id, tool.id, message, answer)
+                    _save(answer)
             return response
     finally:
         limiter.release(user.id)
@@ -534,7 +626,17 @@ async def get_history(
 ) -> web.Response:
     if not tool.chat.enabled:
         return _json_error("chat is disabled for this tool", 404)
-    payload: dict = {"messages": load_history(db, user.id, tool.id)}
+    payload: dict = {"messages": load_history_for_view(db, user.id, tool.id)}
+    runtime = request.app[CHAT_RUNTIME]
+    if notes_enabled_for(user, tool, runtime):
+        store = runtime.notes
+        assert store is not None
+        subjects, count = await asyncio.to_thread(lambda: (store.subjects(), len(store.notes())))
+        payload["notes"] = {
+            "available": count > 0,
+            "subjects": subjects,
+            "default_subject": resolve_subject(store, tool.chat.notes_subject) or "",
+        }
     if is_chat_disabled(cfg):
         payload["disabled"] = True
         payload["disabled_message"] = CHAT_DISABLED_MESSAGE

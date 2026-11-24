@@ -31,6 +31,10 @@ class ChatConfig:
     widget: bool = True
     retrieval_files: tuple[str, ...] = ()
     retrieval_budget_tokens: int = 9000
+    # Ground answers in the notes library (admin account only) and offer tutor mode.
+    notes: bool = True
+    # Default notes subject for this tool's chat; empty means all subjects.
+    notes_subject: str = ""
 
 
 @dataclass(frozen=True)
@@ -154,6 +158,8 @@ def _parse_tool(directory: Path, toml_path: Path) -> Tool:
         widget=bool(chat_raw.get("widget", True)),
         retrieval_files=tuple(str(x) for x in raw_retrieval),
         retrieval_budget_tokens=int(chat_raw.get("retrieval_budget_tokens") or 9000),
+        notes=bool(chat_raw.get("notes", True)),
+        notes_subject=str(chat_raw.get("notes_subject") or "").strip(),
     )
     return Tool(
         id=tool_id,

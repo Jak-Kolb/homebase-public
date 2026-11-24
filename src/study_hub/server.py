@@ -29,7 +29,7 @@ from study_hub.notes import (
     kind_of,
 )
 from study_hub.static_tool import get_store, put_store, send_static_file
-from study_hub.tools import Tool, ToolContext, get_tool, load_tools, resolve_callable
+from study_hub.tools import ChatConfig, Tool, ToolContext, get_tool, load_tools, resolve_callable
 
 log = logging.getLogger("study_hub")
 
@@ -318,21 +318,54 @@ async def api_tool_store_put(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+# The Ask/Tutor panel on the Materials (/notes) page. It is not a tool on the home page;
+# it exists only for the admin account, which owns the notes library.
+NOTES_CHAT_ID = "notes"
+NOTES_CHAT_PROMPT = (
+    "You are the study assistant on Jak's Materials page, where his notes library lives. Help "
+    "him understand, review, and connect what is in his notes, and quiz him when he asks."
+)
+
+
+def notes_chat_tool(cfg: Config) -> Tool:
+    return Tool(
+        id=NOTES_CHAT_ID,
+        name="Materials",
+        description="Ask about or get quizzed on your notes.",
+        kind="builtin",
+        directory=cfg.notes_root,
+        chat=ChatConfig(
+            system_prompt=NOTES_CHAT_PROMPT,
+            history_limit=40,
+            reasoning_effort="medium",
+            widget=True,
+        ),
+    )
+
+
+def _require_chat_tool(request: web.Request, user: User) -> Tool:
+    if request.match_info["tool_id"] == NOTES_CHAT_ID and get_tool(request.app[TOOLS], NOTES_CHAT_ID) is None:
+        if not user.is_admin:
+            raise web.HTTPNotFound(text=json.dumps({"error": "unknown tool"}), content_type="application/json")
+        return notes_chat_tool(request.app[CFG])
+    return _require_tool(request)
+
+
 async def api_chat(request: web.Request) -> web.StreamResponse:
     user = require_user(request)
-    tool = _require_tool(request)
+    tool = _require_chat_tool(request, user)
     return await post_chat(request, user, tool, request.app[DB], request.app[CFG])
 
 
 async def api_chat_history(request: web.Request) -> web.Response:
     user = require_user(request)
-    tool = _require_tool(request)
+    tool = _require_chat_tool(request, user)
     return await get_history(request, user, tool, request.app[DB], request.app[CFG])
 
 
 async def api_chat_clear(request: web.Request) -> web.Response:
     user = require_user(request)
-    tool = _require_tool(request)
+    tool = _require_chat_tool(request, user)
     return await delete_history(request, user, tool, request.app[DB])
 
 
@@ -747,7 +780,7 @@ def make_app(config: Config | None = None) -> web.Application:
     app[TOOLS] = tools
     app[NOTES] = notes
     app[BOARD] = BoardStore(db)
-    setup_chat(app, cfg)
+    setup_chat(app, cfg, notes)
 
     app.add_routes(
         [

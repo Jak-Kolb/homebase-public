@@ -10,6 +10,10 @@
   if (!toolId) return;
 
   var OPEN_KEY = "sh-chat-open:" + toolId;
+  var TUTOR_KEY = "sh-chat-tutor:" + toolId;
+  var SUBJECT_KEY = "sh-chat-subject:" + toolId;
+  var ASK_EMPTY = "Ask a question about this study tool. Your chat stays private to your account.";
+  var TUTOR_EMPTY = "Tutor mode: say \u201cquiz me\u201d or name a topic, and you'll get one question at a time from your notes. Answer it and you'll be graded against the note.";
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -159,15 +163,25 @@
   var title = el("strong");
   title.textContent = "Ask · " + toolName;
 
+  // Tutor mode and the notes subject picker appear only when the server says notes are
+  // available (the admin account with notes in the library).
+  var tutorBtn = el("button", {
+    type: "button",
+    class: "sh-chat-tutor",
+    "aria-pressed": "false",
+    title: "Tutor mode: get quizzed on your notes",
+    hidden: "hidden",
+  });
+  tutorBtn.textContent = "Tutor";
   var newBtn = el("button", { type: "button" });
   newBtn.textContent = "New";
   var closeBtn = el("button", { type: "button" });
   closeBtn.textContent = "Close";
 
-  var header = el("div", { class: "sh-chat-header" }, [title, newBtn, closeBtn]);
+  var header = el("div", { class: "sh-chat-header" }, [title, tutorBtn, newBtn, closeBtn]);
   var logEl = el("div", { class: "sh-chat-log", role: "log" });
   var empty = el("div", { class: "sh-chat-empty" });
-  empty.textContent = "Ask a question about this study tool. Your chat stays private to your account.";
+  empty.textContent = ASK_EMPTY;
   logEl.appendChild(empty);
 
   var notice = el("div", {
@@ -185,7 +199,14 @@
   sendBtn.textContent = "Send";
   var box = el("div", { class: "sh-chat-box" }, [input, sendBtn]);
   var foot = el("div", { class: "sh-chat-foot" });
+  var notesSel = el("select", {
+    class: "sh-chat-subject",
+    "aria-label": "Which notes to use",
+    title: "Which notes answers and quizzes use",
+    hidden: "hidden",
+  });
   foot.appendChild(el("span", { text: "Shift+Enter for a new line" }));
+  foot.appendChild(notesSel);
   var form = el("form", { class: "sh-chat-form" }, [box, foot]);
 
   var DEFAULT_WIDTH = 420;
@@ -296,6 +317,89 @@
     applyWidth(currentPanelWidth(), true);
   }
 
+  var notesInfo = null;
+  var tutorOn = false;
+
+  function readPref(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writePref(key, value) {
+    try {
+      if (value == null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch (_) { /* not remembered */ }
+  }
+
+  function notesReady() {
+    return Boolean(notesInfo && notesInfo.available);
+  }
+
+  function updateMode() {
+    var on = notesReady() && tutorOn;
+    tutorBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    tutorBtn.classList.toggle("on", on);
+    empty.textContent = on ? TUTOR_EMPTY : ASK_EMPTY;
+    if (!chatOff) {
+      input.placeholder = on ? "Say \u201cquiz me\u201d, a topic, or your answer\u2026" : "Ask a question\u2026";
+    }
+  }
+
+  function setupNotes(info) {
+    notesInfo = info && typeof info === "object" ? info : null;
+    if (!notesReady()) {
+      tutorBtn.hidden = true;
+      notesSel.hidden = true;
+      updateMode();
+      return;
+    }
+    tutorOn = readPref(TUTOR_KEY) === "1";
+    notesSel.replaceChildren(el("option", { value: "", text: "All notes" }));
+    (notesInfo.subjects || []).forEach(function (name) {
+      notesSel.appendChild(el("option", { value: name, text: name }));
+    });
+    var saved = readPref(SUBJECT_KEY);
+    var pick = saved != null ? saved : notesInfo.default_subject || "";
+    if ((notesInfo.subjects || []).indexOf(pick) === -1) pick = "";
+    notesSel.value = pick;
+    tutorBtn.hidden = false;
+    notesSel.hidden = false;
+    updateMode();
+  }
+
+  // Citations under an answer: links open the note on the Materials page.
+  function addSources(bubble, info) {
+    if (!info || typeof info !== "object" || !bubble.isConnected) return;
+    var next = bubble.nextSibling;
+    if (next && next.classList && next.classList.contains("sh-chat-sources")) next.remove();
+    var box = el("div", { class: "sh-chat-sources" });
+    var sources = Array.isArray(info.sources) ? info.sources : [];
+    var scope = info.subject ? " \u00b7 " + info.subject : "";
+    if (!sources.length) {
+      box.classList.add("miss");
+      box.appendChild(el("span", { text: "Not in your notes" + scope + ". Anything above is a general answer." }));
+    } else {
+      box.appendChild(el("div", { class: "sh-chat-sources-label", text: (info.tutor ? "Quizzing from your notes" : "From your notes") + scope }));
+      var list = el("ol");
+      sources.forEach(function (src) {
+        var url = String(src.url || "");
+        if (url.indexOf("/notes#view=") !== 0) return;
+        var link = el("a", { href: url, target: "_blank", rel: "noopener" });
+        link.textContent = "[" + src.n + "] " + (src.title || src.path || "note");
+        var item = el("li", {}, [link]);
+        var where = [src.where, src.path].filter(Boolean).join(" \u00b7 ");
+        if (where) item.appendChild(el("span", { text: " " + where }));
+        list.appendChild(item);
+      });
+      box.appendChild(list);
+    }
+    bubble.parentNode.insertBefore(box, bubble.nextSibling);
+  }
+
   var abortCtl = null;
   var loaded = false;
   var painting = null;
@@ -389,9 +493,13 @@
     });
     if (!resp.ok) return;
     var data = await resp.json();
+    setupNotes(data.notes);
     (data.messages || []).forEach(function (item) {
       if (item.role === "user") addMessage("user", item.content, false);
-      else if (item.role === "assistant") addMessage("assistant", item.content, true);
+      else if (item.role === "assistant") {
+        var msg = addMessage("assistant", item.content, true);
+        if (item.notes) addSources(msg, item.notes);
+      }
     });
     setEmptyVisible();
     if (data.disabled) {
@@ -444,7 +552,7 @@
       headers: { "Content-Type": "application/json" },
     });
     if (!resp.ok) return;
-    Array.prototype.slice.call(logEl.querySelectorAll(".sh-chat-msg")).forEach(function (node) {
+    Array.prototype.slice.call(logEl.querySelectorAll(".sh-chat-msg, .sh-chat-sources")).forEach(function (node) {
       node.remove();
     });
     setEmptyVisible();
@@ -498,22 +606,28 @@
     addMessage("user", text, false);
     var bubble = addMessage("assistant", "", true);
     var assembled = "";
+    var notesMeta = null;
     abortCtl = new AbortController();
     setBusy(true);
+    var payload = {
+      message: text,
+      page: {
+        title: document.title || "",
+        url: location.pathname + location.search,
+        text: visiblePageText(),
+      },
+    };
+    if (notesReady()) {
+      payload.mode = tutorOn ? "tutor" : "ask";
+      payload.notes_subject = notesSel.value || "";
+    }
     try {
       var resp = await fetch("/api/chat/" + encodeURIComponent(toolId), {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         signal: abortCtl.signal,
-        body: JSON.stringify({
-          message: text,
-          page: {
-            title: document.title || "",
-            url: location.pathname + location.search,
-            text: visiblePageText(),
-          },
-        }),
+        body: JSON.stringify(payload),
       });
       var ctype = resp.headers.get("content-type") || "";
       if (!resp.ok && ctype.indexOf("application/json") !== -1) {
@@ -546,11 +660,16 @@
           if (ev.t === "text" && typeof ev.d === "string") {
             assembled += ev.d;
             paintAssistant(bubble, assembled);
+          } else if (ev.t === "notes" && ev.d && typeof ev.d === "object") {
+            notesMeta = ev.d;
           } else if (ev.t === "error") {
             bubble.className = "sh-chat-msg error";
             bubble.textContent = ev.d || "The tutor ran into a problem.";
           }
         });
+      }
+      if (notesMeta && assembled && bubble.className.indexOf("error") === -1) {
+        addSources(bubble, notesMeta);
       }
       if (!assembled && bubble.className.indexOf("error") === -1) {
         bubble.className = "sh-chat-msg error";
@@ -594,6 +713,15 @@
     applyWidth(readSavedWidth(), false);
   });
 
+  tutorBtn.addEventListener("click", function () {
+    tutorOn = !tutorOn;
+    writePref(TUTOR_KEY, tutorOn ? "1" : null);
+    updateMode();
+    input.focus();
+  });
+  notesSel.addEventListener("change", function () {
+    writePref(SUBJECT_KEY, notesSel.value);
+  });
   button.addEventListener("click", openPanel);
   closeBtn.addEventListener("click", closePanel);
   newBtn.addEventListener("click", function () {

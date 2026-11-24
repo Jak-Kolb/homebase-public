@@ -296,3 +296,32 @@ html.sh-chat-resizing iframe { pointer-events: none; }
 @media (min-width: 721px) {
   html.sh-chat-docked body { margin-right: var(--sh-chat-width) !important; }
 }
+
+/* Notes grounding: tutor toggle, subject picker, and citations under answers. */
+.sh-chat-header button.sh-chat-tutor.on {
+  color: #0b1a2a;
+  background: #8ab4f8;
+  border-color: #8ab4f8;
+}
+.sh-chat-subject {
+  max-width: 55%;
+  background: #151a22;
+  color: #c4c9d0;
+  border: 1px solid #2a313c;
+  border-radius: 6px;
+  padding: 2px 4px;
+  font: 500 11.5px system-ui, sans-serif;
+}
+.sh-chat-sources {
+  margin-top: -6px;
+  padding: 6px 10px;
+  border-left: 2px solid #3a4a63;
+  color: #9aa0a6;
+  font-size: 12px;
+}
+.sh-chat-sources.miss { border-left-color: #6b5a2e; color: #c9b27a; }
+.sh-chat-sources-label { font-weight: 650; margin-bottom: 2px; }
+.sh-chat-sources ol { margin: 0; padding-left: 0; list-style: none; }
+.sh-chat-sources li { margin: 2px 0; overflow-wrap: anywhere; }
+.sh-chat-sources a { color: #8ab4f8; text-decoration: none; font-weight: 600; }
+.sh-chat-sources a:hover { text-decoration: underline; }
