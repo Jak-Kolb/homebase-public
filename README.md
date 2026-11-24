@@ -190,6 +190,16 @@ For Exam 3 specifically: the trainer writes a `localStorage` key (`sci101_exam_3
 - Prompt context, in order: generic tutor rules, `tool.toml` `system_prompt`, `context_files` (read from the tool directory), BM25 hits from `retrieval_files` (budget `retrieval_budget_tokens`, default 9000), optional `context_hook` (app tools), and the client-sent `page` (title, URL, `page.text`).
 - Static tools with `[chat] widget = true` get a full-height Ask panel on the right (420px). On wide windows the host page shrinks to sit beside it; on narrow windows the panel covers the page. Answers are Markdown (headings, lists, tables, code). `ml_practice` uses its own Ask UI (`widget = false`) pointed at the same hub endpoints.
 
+### Notes grounding and tutor mode
+
+For the admin account only (the notes library is admin-only), every chat is grounded in the notes library (`notes_grounding.py`). Other accounts get exactly the old behavior.
+
+- **Answers cite notes.** Each question runs the same stemmed BM25 search as `/notes` over heading/paragraph sections, keeps up to 5 passages (weak hits under 25% of the best are dropped, about 9,000 characters total), and adds them to the system prompt as numbered passages with an instruction to answer from them and cite `[n]`. Under the answer the panel lists **From your notes** with each passage as a link that opens the note on `/notes` (`/notes#view=<path>`). When nothing matches it says **Not in your notes**, and the model is told to start with "Your notes don't cover this." and label the rest "General answer:". With no notes in scope, nothing is added and nothing is shown.
+- **Subject.** The panel's footer has a picker (All notes or one subject), remembered per tool in the browser. A tool can set a default with `[chat] notes_subject = "SCI 101"`; `[chat] notes = false` turns grounding off for a tool.
+- **Tutor mode.** The **Tutor** button in the panel header turns on Socratic quizzing: say "quiz me" or a topic and it asks one question from your notes (citing the passage); answer and it grades you ("Correct." / "Partly correct." / "Not quite.") against that passage, explains, and asks the next one. Grading searches with your answer plus its last question, so the right passage is in the prompt. "quiz me" with no matching words quizzes from two random passages in the chosen subject.
+- **Where.** The **Materials** page (`/notes`) has its own Ask/Tutor panel (chat id `notes`, admin only, not a home-page tool), and every static tool's Ask panel gets the same controls. `ml_practice` uses its own Ask UI: its answers are grounded too, but it does not show the citation list.
+- Citations are stored beside the answer (`chat_sources` table) so they come back with the history; **New** deletes them with the chat.
+
 ## Turning the chatbot off (to free the GPU)
 
 When you need the PC for training or anything else that needs the GPU, run these on homebox (they are on `PATH` as `~/.local/bin/llm-*`):
@@ -210,7 +220,7 @@ The hub checks `~/.local/share/study_hub/chat_disabled` on every chat request (n
 
 **Search.** BM25 over sections of the derived Markdown (headings, plus `## page N` and `## Slide N` markers). A second, half-weight BM25 runs over Porter stems (`stemming.py`), so `neurons` finds `neuron` and `trained` finds `training`; sections with an exact-word match always rank above stem-only matches. Porter does not merge every pair (`tonotopy` / `tonotopic` stay distinct). The MCP `get_note` tool returns that Markdown and names the original file and type; optional `start` and `end` arguments limit a page or slide range.
 
-**MCP endpoint.** The hub process also serves a separate, minimal aiohttp app on `127.0.0.1:8811`. It has only `/mcp` (Streamable HTTP, stateless, JSON responses) and the OAuth endpoints; none of the hub's pages or APIs. Tools, all read-only: `list_subjects`, `search_notes(query, subject?, limit?)`, `get_note(path)`.
+**MCP endpoint.** The hub process also serves a separate, minimal aiohttp app on `127.0.0.1:8811`. It has only `/mcp` (Streamable HTTP, stateless, JSON responses) and the OAuth endpoints; none of the hub's pages or APIs. Tools: `list_subjects`, `search_notes(query, subject?, limit?)`, `get_note(path)` (read-only), and `ask_local_llm` on the tailnet door only (below).
 
 | piece | value |
 |---|---|
@@ -228,6 +238,8 @@ The hub checks `~/.local/share/study_hub/chat_disabled` on every chat request (n
 | tailnet only | `https://homebox.example.ts.net:8444/mcp` (`tailscale.exe serve --bg --https=8444 http://127.0.0.1:8811`, not funnelled) | Claude Code and grok on the Mac and homebox (agent tokens) |
 
 The tailnet host is listed in `STUDY_HUB_MCP_EXTRA_HOSTS`; on it only `/mcp` answers (no OAuth pages), and requests carrying Funnel's `Tailscale-Funnel-Request` header are refused, so the internet cannot reach it by forging `Host`. `/authorize` also refuses any Funnel-marked request outright.
+
+**ask_local_llm (tailnet door only).** `ask_local_llm(prompt, max_tokens?, model?)` sends one prompt to the `homebox_llm_api` gateway (`STUDY_HUB_LLM_URL`, non-streaming, `reasoning_effort: low`, `docs: false`) and returns the answer. `max_tokens` is 1–1024 (default 512, includes reasoning); `model` must be one the gateway lists at `/v1/models` (cached 5 minutes; default `osgilai`). Limits: 30 calls a minute per token, two at a time, 120 s timeout. It runs on Jak's GPU, so it is hidden from `tools/list` and refused as an unknown tool on the public Funnel host (claude.ai, Grok Bot) and on any Funnel-marked request; only the tailnet door at `:8444` offers it. While `llm-off` is in effect it answers "The local LLM is turned off right now while Jak uses the PC." Prompts and answers are never written to the main log; the opt-in audit file keeps the arguments like any other tool call.
 
 **Rate limits.** Sliding 60 s windows kept in memory (they reset on restart): 600 `/mcp` requests per token, 1200 requests per client IP, 30 per IP to `/register`, `/token` and `/authorize`. Over the limit: `429` with `Retry-After`. The client IP is the last `X-Forwarded-For` entry, which `tailscale serve`/Funnel appends.
 
@@ -295,6 +307,8 @@ retrieval_files = ["content.js"]       # large banks: BM25, not dumped whole
 retrieval_budget_tokens = 9000
 reasoning_effort = "low"               # low | medium | high
 widget = true                          # static tools: inject the Ask panel
+# notes = true                         # ground the admin's chats in the notes library (default on)
+# notes_subject = "SCI 101"           # default notes subject for this tool's chat
 # context_hook = "adapter:chat_context"  # app tools only
 ```
 

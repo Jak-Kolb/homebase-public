@@ -603,6 +603,32 @@ There is no chat widget on the home page. Each tool owns its own UI:
 History is per `(user, tool)`. Opening `study_app` must not show
 `ml_practice` transcripts and vice versa.
 
+### Notes grounding and tutor mode (`notes_grounding.py`)
+
+Admin account only, and only when the notes library has notes in scope;
+otherwise requests and responses are unchanged.
+
+- Request: `POST /api/chat/{tool_id}` also accepts `mode` (`"ask"` |
+  `"tutor"`) and `notes_subject` (a subject name, `""` for all subjects).
+  Without `notes_subject` the tool's `[chat] notes_subject` applies.
+- Retrieval: `NotesStore.search` (BM25 + half-weight Porter stems) over
+  sections, top 5 above 25% of the best score, ~9,000 characters. Tutor
+  mode searches with the message plus the last assistant message, and falls
+  back to two random sections of the subject when nothing matches.
+- Prompt: the numbered passages and the answer (or tutor) rules are appended
+  to the system prompt. With no hits, a short "notes don't cover this" rule
+  is appended instead.
+- Stream: before the first `text` event the hub sends
+  `{"t": "notes", "d": {"subject", "tutor", "covered", "sources": [{"n",
+  "path", "subject", "title", "where", "url"}]}}`. `url` is
+  `/notes#view=<quoted path>`. Clients that don't know the event ignore it.
+- Storage: `chat_sources(message_id, sources)` holds that object for the
+  saved assistant message; `GET .../history` returns it as `notes` on the
+  message, plus a top-level `notes: {available, subjects, default_subject}`
+  so the panel can show the Tutor button and subject picker.
+- `tool_id = "notes"` is a built-in chat for the Materials page (admin only,
+  404 for everyone else, not in the tool registry or on the home page).
+
 ---
 
 ## HTTP routes (phase 1)
