@@ -1,4 +1,4 @@
-"""Admin tasks: list users, reset a PIN, delete a user, grant admin, revoke MCP connector tokens."""
+"""Admin tasks: list users, reset a PIN, delete a user, grant admin, manage MCP connector and agent tokens."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import argparse
 import getpass
 import shutil
 import sys
+from pathlib import Path
 
+from study_hub.api_tokens import TokenError, check_name, create_token, list_tokens, revoke_all_api, revoke_token, write_secret_file
 from study_hub.auth import Auth, AuthError
 from study_hub.config import Config
 from study_hub.db import Database
@@ -87,13 +89,80 @@ def cmd_make_admin(args: argparse.Namespace) -> int:
         db.close()
 
 
-def cmd_mcp_revoke(_: argparse.Namespace) -> int:
+def cmd_mcp_revoke(args: argparse.Namespace) -> int:
     _, _, db = _auth()
     try:
         clients, tokens = revoke_all(db)
+        api = revoke_all_api(db) if args.all else 0
     finally:
         db.close()
     print(f"Removed {clients} OAuth clients and {tokens} tokens. Claude must reconnect the notes connector.")
+    if args.all:
+        print(f"Removed {api} agent API tokens. Create new ones with: study-hub-admin mcp-token create <name>")
+    else:
+        print("Agent API tokens were kept (see: study-hub-admin mcp-token list; --all removes them too).")
+    return 0
+
+
+DEFAULT_SECRETS_DIR = Path.home() / ".config" / "secrets"
+
+
+def token_file(args: argparse.Namespace) -> Path:
+    if args.out:
+        return Path(args.out).expanduser()
+    return DEFAULT_SECRETS_DIR / f"studyhub_mcp_{check_name(args.name)}.token"
+
+
+def cmd_mcp_token_create(args: argparse.Namespace) -> int:
+    _, _, db = _auth()
+    try:
+        path = token_file(args)
+        if path.exists() and not args.rotate:
+            raise TokenError(f"{path} already exists; pass --rotate to replace it.")
+        token = create_token(db, args.name, replace=args.rotate)
+        try:
+            write_secret_file(path, token, overwrite=args.rotate)
+        except Exception:
+            revoke_token(db, args.name)
+            raise
+    except TokenError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+    # The token itself is never printed; agents read it from the file.
+    print(f"{'Rotated' if args.rotate else 'Created'} MCP token {args.name!r}; saved to {path} (mode 600).")
+    return 0
+
+
+def cmd_mcp_token_list(_: argparse.Namespace) -> int:
+    _, _, db = _auth()
+    try:
+        tokens = list_tokens(db)
+    finally:
+        db.close()
+    if not tokens:
+        print("No agent API tokens.")
+        return 0
+    print(f"{'name':<24} {'scope':<12} {'created':<27} last used")
+    for t in tokens:
+        print(f"{t.name:<24} {t.scope:<12} {t.created_at:<27} {t.last_used_at or 'never'}")
+    return 0
+
+
+def cmd_mcp_token_revoke(args: argparse.Namespace) -> int:
+    _, _, db = _auth()
+    try:
+        removed = revoke_token(db, args.name)
+    except TokenError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+    if not removed:
+        print(f"No token named {args.name!r}.", file=sys.stderr)
+        return 1
+    print(f"Revoked MCP token {args.name!r}. Its token file (if any) is now useless; delete it at leisure.")
     return 0
 
 
@@ -117,9 +186,21 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--revoke", action="store_true", help="remove admin instead")
     p.set_defaults(func=cmd_make_admin)
 
-    sub.add_parser("mcp-revoke", help="sign out every notes-connector client (OAuth clients and tokens)").set_defaults(
-        func=cmd_mcp_revoke
-    )
+    p = sub.add_parser("mcp-revoke", help="sign out every notes-connector client (OAuth clients and tokens)")
+    p.add_argument("--all", action="store_true", help="also revoke every agent API token")
+    p.set_defaults(func=cmd_mcp_revoke)
+
+    p = sub.add_parser("mcp-token", help="per-agent API tokens for the notes MCP endpoint")
+    tok = p.add_subparsers(dest="token_cmd", required=True)
+    t = tok.add_parser("create", help="create a token and write it to a 0600 file (never printed)")
+    t.add_argument("name", help="agent and machine, e.g. claude-mac")
+    t.add_argument("--out", help="token file (default ~/.config/secrets/studyhub_mcp_<name>.token)")
+    t.add_argument("--rotate", action="store_true", help="replace an existing token and file")
+    t.set_defaults(func=cmd_mcp_token_create)
+    tok.add_parser("list", help="names, scope, created, last used").set_defaults(func=cmd_mcp_token_list)
+    t = tok.add_parser("revoke", help="delete one token")
+    t.add_argument("name")
+    t.set_defaults(func=cmd_mcp_token_revoke)
 
     args = parser.parse_args(argv)
     raise SystemExit(args.func(args))

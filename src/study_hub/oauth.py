@@ -26,6 +26,7 @@ from urllib.parse import urlencode, urlparse
 
 from aiohttp import web
 
+from study_hub.api_tokens import ApiTokenChecker
 from study_hub.auth import iso, now
 from study_hub.db import Database
 
@@ -67,7 +68,9 @@ def pkce_s256(verifier: str) -> str:
 
 
 def revoke_all(db: Database) -> tuple[int, int]:
-    """Delete every OAuth client and token. Claude must then reconnect."""
+    """Delete every OAuth client and token. Claude must then reconnect.
+
+    Static API tokens (api_tokens.py) are separate; `mcp-revoke --all` removes those too."""
     with db.transaction() as conn:
         tokens = conn.execute("DELETE FROM oauth_tokens").rowcount
         clients = conn.execute("DELETE FROM oauth_clients").rowcount
@@ -105,6 +108,7 @@ class OAuthServer:
         self.owner_login = owner_login.strip().lower()
         self._codes: dict[str, tuple[AuthRequest, float]] = {}
         self._secret = secrets.token_bytes(32)
+        self.api_tokens = ApiTokenChecker(db)
 
     # ------------------------------------------------------------- metadata
 
@@ -137,6 +141,10 @@ class OAuthServer:
     # ------------------------------------------------------------- identity
 
     def is_tailnet_owner(self, request: web.Request) -> bool:
+        # Funnel marks public-internet requests; they can never carry a trusted identity,
+        # whatever identity headers they claim (defense in depth: serve also strips them).
+        if request.headers.get("Tailscale-Funnel-Request"):
+            return False
         login = request.headers.get("Tailscale-User-Login", "").strip().lower()
         if not login or login != self.owner_login:
             return False
@@ -314,16 +322,27 @@ class OAuthServer:
             "scope": scope,
         }
 
-    def check_bearer(self, request: web.Request) -> bool:
+    def bearer_identity(self, request: web.Request) -> str | None:
+        """Who a valid bearer token belongs to: 'api:<name>' for a static API token,
+        'oauth:<client_id>' for an OAuth access token, or None."""
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
         token = token.strip()
         if scheme.lower() != "bearer" or not token:
-            return False
+            return None
+        name = self.api_tokens.check(token)
+        if name is not None:
+            return f"api:{name}"
         with self.db.connect() as conn:
             row = conn.execute(
-                "SELECT expires_at FROM oauth_tokens WHERE token_hash = ? AND kind = 'access'", (token_hash(token),)
+                "SELECT client_id, expires_at FROM oauth_tokens WHERE token_hash = ? AND kind = 'access'",
+                (token_hash(token),),
             ).fetchone()
-        return row is not None and row["expires_at"] >= iso(now())
+        if row is None or row["expires_at"] < iso(now()):
+            return None
+        return f"oauth:{row['client_id']}"
+
+    def check_bearer(self, request: web.Request) -> bool:
+        return self.bearer_identity(request) is not None
 
     def unauthorized(self, request: web.Request) -> web.Response:
         challenge = f'Bearer resource_metadata="{self.resource_metadata_url}", scope="{SCOPE}"'
@@ -385,7 +404,12 @@ async def register(request: web.Request) -> web.Response:
 async def _authorize_request(request: web.Request, params: Mapping[str, str]) -> AuthRequest | web.Response:
     server = request.app[OAUTH]
     if not server.is_tailnet_owner(request):
-        log.warning("refused /authorize without tailnet owner identity (from %s)", request.headers.get("X-Forwarded-For"))
+        log.warning(
+            "refused /authorize without tailnet owner identity (from %s; login header %s; funnel header %s)",
+            request.headers.get("X-Forwarded-For", "").split(",")[-1].strip() or "-",
+            "present" if request.headers.get("Tailscale-User-Login") else "absent",
+            "present" if request.headers.get("Tailscale-Funnel-Request") else "absent",
+        )
         return message_page("Approve from your tailnet", NOT_OWNER, 403)
     try:
         client_name, redirect_uri = server.check_client(params)

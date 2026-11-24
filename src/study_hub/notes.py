@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from study_hub.retrieval import BM25, tokenize
+from study_hub.stemming import stem_all
 
 log = logging.getLogger("study_hub.notes")
 
@@ -27,6 +28,7 @@ FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.,&()+-]{0,127}$")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 TRASH_DIR = ".trash"
 SECTION_CHARS = 1800
+STEM_WEIGHT = 0.5  # stem matches add to the score at half weight
 
 
 class NoteError(ValueError):
@@ -130,7 +132,7 @@ class NotesStore:
         self.root = root
         self.cache_dir = cache_dir
         self._lock = threading.Lock()
-        self._index: tuple[tuple, list[Section], BM25] | None = None
+        self._index: tuple[tuple, list[Section], BM25, BM25] | None = None
 
     # ------------------------------------------------------------------ reading
 
@@ -245,37 +247,45 @@ class NotesStore:
             for piece in windows(body)
         ]
 
-    def _current_index(self) -> tuple[list[Section], BM25]:
+    def _current_index(self) -> tuple[list[Section], BM25, BM25]:
         infos = self.notes()
         signature = tuple((i.path, i.mtime, i.size) for i in infos)
         with self._lock:
             if self._index and self._index[0] == signature:
-                return self._index[1], self._index[2]
+                return self._index[1], self._index[2], self._index[3]
         sections: list[Section] = []
         for info in infos:
             try:
                 sections.extend(self._sections(info))
             except OSError as exc:
                 log.warning("skipping note %s: %s", info.path, exc)
-        bm25 = BM25([tokenize(f"{s.title} {s.where} {s.text}") for s in sections])
+        docs = [tokenize(f"{s.title} {s.where} {s.text}") for s in sections]
+        bm25 = BM25(docs)
+        bm25_stem = BM25([stem_all(d) for d in docs])
         with self._lock:
-            self._index = (signature, sections, bm25)
-        return sections, bm25
+            self._index = (signature, sections, bm25, bm25_stem)
+        return sections, bm25, bm25_stem
 
     def search(self, query: str, subject: str | None = None, limit: int = 8) -> list[Hit]:
+        """BM25 over exact words plus a half-weight BM25 over Porter stems, so "neurons"
+        finds "neuron". Sections with any exact-word match rank above stem-only matches."""
         tokens = tokenize(query)
         if not tokens:
             return []
-        sections, bm25 = self._current_index()
+        stems = stem_all(tokens)
+        sections, bm25, bm25_stem = self._current_index()
         want = subject.strip().lower() if subject else None
-        hits: list[Hit] = []
-        for i, score in bm25.ranked(tokens):
-            if score <= 0 or len(hits) >= limit:
-                break
-            if want and sections[i].subject.lower() != want:
+        scored: list[tuple[bool, float, int]] = []
+        for i, section in enumerate(sections):
+            if want and section.subject.lower() != want:
                 continue
-            hits.append(Hit(sections[i], score))
-        return hits
+            exact = bm25.score(tokens, i)
+            stemmed = bm25_stem.score(stems, i)
+            if exact <= 0 and stemmed <= 0:
+                continue
+            scored.append((exact > 0, exact + STEM_WEIGHT * stemmed, i))
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [Hit(sections[i], score) for _, score, i in scored[:limit]]
 
     # ------------------------------------------------------------------ writing
 

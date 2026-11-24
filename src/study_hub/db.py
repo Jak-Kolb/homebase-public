@@ -76,6 +76,15 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     created_at TEXT NOT NULL
 );
 
+-- Static per-agent API tokens for the notes MCP endpoint (api_tokens.py), hashed.
+CREATE TABLE IF NOT EXISTS mcp_api_tokens (
+    name TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    scope TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_client ON oauth_tokens(client_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);

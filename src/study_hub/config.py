@@ -84,6 +84,15 @@ class Config:
     mcp_bind: str = "127.0.0.1"
     mcp_port: int = 8811
     mcp_owner_login: str | None = None
+    # Private hosts (host:port as clients send it) that may reach /mcp with a bearer token.
+    mcp_extra_hosts: tuple[str, ...] = ()
+    # Opt-in JSONL audit of tool calls with their arguments (mcp_audit.py); None = off.
+    mcp_audit_log: Path | None = None
+    mcp_audit_max_bytes: int = 5 * 1024 * 1024
+    # Sliding 60 s windows on the MCP listener; 0 turns a limit off.
+    mcp_rate_token_per_min: int = 600
+    mcp_rate_ip_per_min: int = 1200
+    mcp_rate_auth_per_min: int = 30
 
     @classmethod
     def from_env(cls) -> Config:
@@ -121,6 +130,14 @@ class Config:
             mcp_bind=os.environ.get("STUDY_HUB_MCP_BIND", "127.0.0.1"),
             mcp_port=int(os.environ.get("STUDY_HUB_MCP_PORT", "8811")),
             mcp_owner_login=os.environ.get("STUDY_HUB_MCP_OWNER_LOGIN", "").strip() or None,
+            mcp_extra_hosts=tuple(
+                h.strip() for h in os.environ.get("STUDY_HUB_MCP_EXTRA_HOSTS", "").split(",") if h.strip()
+            ),
+            mcp_audit_log=_optional_path_from_env("STUDY_HUB_MCP_AUDIT_LOG"),
+            mcp_audit_max_bytes=int(os.environ.get("STUDY_HUB_MCP_AUDIT_MAX_BYTES", str(5 * 1024 * 1024))),
+            mcp_rate_token_per_min=int(os.environ.get("STUDY_HUB_MCP_RATE_TOKEN_PER_MIN", "600")),
+            mcp_rate_ip_per_min=int(os.environ.get("STUDY_HUB_MCP_RATE_IP_PER_MIN", "1200")),
+            mcp_rate_auth_per_min=int(os.environ.get("STUDY_HUB_MCP_RATE_AUTH_PER_MIN", "30")),
         )
 
     @property

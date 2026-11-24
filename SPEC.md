@@ -67,7 +67,9 @@ study-hub (aiohttp)  binds ONLY 100.64.0.10, ports 80 and 8080
   are set (drop-in `mcp.conf`), the same process also runs a second, minimal
   aiohttp app (`mcp_server.make_mcp_app`) on `127.0.0.1:8811`. Tailscale
   Funnel publishes it as `https://homebox.example.ts.net:10000`. It is the
-  only thing on homebox reachable from the public internet.
+  only thing on homebox reachable from the public internet. A tailnet-only
+  `tailscale serve` on `:8444` is a second door for CLI agents
+  (`STUDY_HUB_MCP_EXTRA_HOSTS`; `/mcp` only).
 
 ```
 Claude (Anthropic servers) ──► Funnel relay ──► tailscaled :10000 ──► 127.0.0.1:8811
@@ -628,7 +630,7 @@ History is per `(user, tool)`. Opening `study_app` must not show
 | GET | `/api/notes/raw?path=` | admin | original file, inline (`text/plain` or `application/pdf`) |
 | POST | `/api/notes/upload` | admin | multipart: `subject` + one or more `files` (.md/.txt/.pdf, 100 MB total) |
 
-MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host):
+MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host, or a host in `STUDY_HUB_MCP_EXTRA_HOSTS`, which serves `/mcp` only). Bearer = OAuth access token or agent API token. Rate limits: 600/min per token on `/mcp`, 1200/min per IP, 30/min per IP on `/register` `/token` `/authorize`; over the limit is `429` + `Retry-After`.
 
 | method | path | auth | notes |
 |---|---|---|---|
@@ -699,10 +701,14 @@ uv run study-hub-admin reset-pin USERNAME [--pin 1234]
 uv run study-hub-admin delete USERNAME
 uv run study-hub-admin make-admin USERNAME
 uv run study-hub-admin make-admin USERNAME --revoke
-uv run study-hub-admin mcp-revoke
+uv run study-hub-admin mcp-revoke [--all]
+uv run study-hub-admin mcp-token create|list|revoke NAME
 ```
 
-`mcp-revoke` deletes every OAuth client and token of the notes MCP endpoint.
+`mcp-revoke` deletes every OAuth client and token of the notes MCP endpoint;
+`--all` also deletes every agent API token. `mcp-token create NAME` stores a
+hashed token and writes the plaintext only to
+`~/.config/secrets/studyhub_mcp_NAME.token` (0600); it is never printed.
 `delete` removes the user row (sessions, KV, chat cascade) and the directory
 `~/.local/share/study_hub/users/<id>/`.
 
@@ -750,9 +756,13 @@ those ancestor commits.
 - The notes MCP app is public. Approval requires the tailnet owner's
   identity headers from `tailscale serve`, which Funnel traffic never has;
   the `Host` check stops a DNS-rebound local browser from forging them.
-  Tokens are random 256-bit values stored hashed. Anything Claude reads
-  through it goes to Anthropic, so keep data-rule material out of the
-  notes library.
+  `/authorize` also refuses any request marked `Tailscale-Funnel-Request`
+  (tested from the public internet with forged `Tailscale-User-Login` and
+  `X-Forwarded-For`: 403). Tokens (OAuth and agent) are random 256-bit
+  values stored hashed. In-memory rate limits cap abuse. The main log keeps
+  tool names and timing only; arguments go to the opt-in 0600 audit file.
+  Anything Claude or Grok Bot reads through the public door goes to
+  Anthropic or xAI, so keep data-rule material out of the notes library.
 
 ---
 

@@ -73,6 +73,12 @@ systemctl --user restart study-hub
 | `STUDY_HUB_MCP_PUBLIC_URL` | unset | public base URL of the notes MCP endpoint; with an owner login, turns the MCP listener on |
 | `STUDY_HUB_MCP_OWNER_LOGIN` | unset | the only Tailscale login allowed to approve a connector |
 | `STUDY_HUB_MCP_BIND` / `STUDY_HUB_MCP_PORT` | `127.0.0.1` / `8811` | MCP listener (Funnel forwards to it) |
+| `STUDY_HUB_MCP_EXTRA_HOSTS` | unset | comma-separated private `host:port`s that may reach `/mcp` (bearer token still required; no OAuth pages), e.g. the tailnet-only serve `homebox.example.ts.net:8444` |
+| `STUDY_HUB_MCP_RATE_TOKEN_PER_MIN` | `600` | `/mcp` requests per token per sliding minute (`0` = off) |
+| `STUDY_HUB_MCP_RATE_IP_PER_MIN` | `1200` | requests per client IP per minute, all MCP-app paths |
+| `STUDY_HUB_MCP_RATE_AUTH_PER_MIN` | `30` | `/register`, `/token`, `/authorize` per client IP per minute |
+| `STUDY_HUB_MCP_AUDIT_LOG` | unset (off) | opt-in JSONL audit of tool calls with arguments, mode 0600 |
+| `STUDY_HUB_MCP_AUDIT_MAX_BYTES` | `5242880` | audit file size before it rotates (`.1` … `.3`) |
 
 ### Admin CLI
 
@@ -82,7 +88,12 @@ uv run study-hub-admin reset-pin USERNAME          # prompted, or --pin
 uv run study-hub-admin delete USERNAME             # user row + users/<id>/ directory
 uv run study-hub-admin make-admin USERNAME
 uv run study-hub-admin make-admin USERNAME --revoke
-uv run study-hub-admin mcp-revoke                  # sign out every notes-connector client
+uv run study-hub-admin mcp-revoke                  # sign out every notes-connector (OAuth) client; agent tokens stay
+uv run study-hub-admin mcp-revoke --all            # ... and revoke every agent API token too
+uv run study-hub-admin mcp-token create NAME       # writes ~/.config/secrets/studyhub_mcp_NAME.token (0600), never prints it
+uv run study-hub-admin mcp-token create NAME --rotate
+uv run study-hub-admin mcp-token list              # name, scope, created, last used
+uv run study-hub-admin mcp-token revoke NAME
 ```
 
 The first account created on a fresh database is admin. `delete` also removes that user's sessions, `tool_kv`, and `chat_messages` (foreign-key cascade).
@@ -110,8 +121,13 @@ study_hub/
     static_tool.py   static file serving, store API helpers, shim/widget injection
     chat.py          per-(user, tool) chat against the LLM gateway
     retrieval.py     BM25 over retrieval_files (no GPU, no embeddings)
-    notes.py         notes library: subjects, PDF text, BM25 search, upload/edit/trash
-    mcp_server.py    public MCP app (127.0.0.1:8811): list_subjects, search_notes, get_note
+    notes.py         notes library: subjects, PDF text, BM25 search (+ Porter stems), upload/edit/trash
+    stemming.py      pure-Python Porter stemmer for notes search
+    mcp_server.py    MCP app (127.0.0.1:8811): JSON-RPC transport, host guard, auth, rate limits
+    mcp_tools/       MCP tool registry, one module per area (notes.py: list_subjects, search_notes, get_note)
+    mcp_audit.py     opt-in JSONL audit log of tool calls
+    api_tokens.py    static per-agent bearer tokens (hashed) for the MCP app
+    ratelimit.py     sliding-window limits and the query-free access logger
     oauth.py         OAuth server for that app (DCR, PKCE, tailnet-owner approval)
     admin_cli.py     study-hub-admin
   static/
@@ -186,7 +202,7 @@ The hub checks `~/.local/share/study_hub/chat_disabled` on every chat request (n
 
 **Library.** `~/.local/share/study_hub/notes/<Subject>/` holds Markdown, text, and PDF notes (starter subjects: `SCI 101`, `CHEM 201`, `BCI papers`). The admin edits it at **`/notes`** (header "Materials" link, admin only, tailnet only): upload files from a phone or computer, write or edit Markdown, view notes (PDFs show the extracted text Claude reads), search, and move notes to `notes/.trash/`. Uploading a file with an existing name moves the old copy to the trash first. Files dropped into the folder directly (scp, cp) show up without a restart.
 
-**Search.** Plain BM25 over sections: Markdown splits at headings, PDFs per page (text via `pypdf`, cached in `notes_cache/`). No stemming, so `tonotopy` does not match `tonotopic`. Scanned PDFs without a text layer return no text.
+**Search.** BM25 over sections: Markdown splits at headings, PDFs per page (text via `pypdf`, cached in `notes_cache/`). A second, half-weight BM25 runs over Porter stems (`stemming.py`), so `neurons` finds `neuron` and `trained` finds `training`; sections with an exact-word match always rank above stem-only matches. Porter does not merge every pair (`tonotopy` → `tonotopi`, `tonotopic` → `tonotop`). Scanned PDFs without a text layer return no text.
 
 **MCP endpoint.** The hub process also serves a separate, minimal aiohttp app on `127.0.0.1:8811`. It has only `/mcp` (Streamable HTTP, stateless, JSON responses) and the OAuth endpoints; none of the hub's pages or APIs. Tools, all read-only: `list_subjects`, `search_notes(query, subject?, limit?)`, `get_note(path)`.
 
@@ -195,13 +211,31 @@ The hub checks `~/.local/share/study_hub/chat_disabled` on every chat request (n
 | connector URL | `https://homebox.example.ts.net:10000/mcp` |
 | public exposure | `tailscale funnel --bg --https=10000 http://127.0.0.1:8811` (Windows `tailscale.exe`). Port 443 belongs to the homebox_edge SNI router and 8443 to the tailnet-only b2t serve. |
 | auth | OAuth 2.1 as Claude's connector docs require: discovery via `401` + `WWW-Authenticate: Bearer resource_metadata=…`, dynamic client registration (only `https://claude.ai/api/mcp/auth_callback` accepted), PKCE S256, 1-hour access tokens, rotating 90-day refresh tokens, all stored as SHA-256 hashes in `hub.db` |
+| agent auth | static per-agent bearer tokens (`mcp-token create NAME`; SHA-256 hashes in `hub.db` table `mcp_api_tokens`, scope `notes:read`). `/mcp` accepts either an OAuth access token or an agent token. |
 | who can approve | only a browser on the tailnet whose `Tailscale-User-Login` equals `STUDY_HUB_MCP_OWNER_LOGIN`. `tailscale serve` sets that header (replacing any client copy) and `X-Forwarded-For`; Funnel requests carry no identity and a public `X-Forwarded-For`, so the internet can reach the endpoints but cannot approve. The app also refuses any `Host` other than the public one. |
+
+**Doors.** One listener, two front doors, tokens required on both:
+
+| door | URL | who |
+|---|---|---|
+| public (Funnel) | `https://homebox.example.ts.net:10000/mcp` | claude.ai connector (OAuth), Grok Bot (agent token; its connectors run in Grok's cloud, off the tailnet) |
+| tailnet only | `https://homebox.example.ts.net:8444/mcp` (`tailscale.exe serve --bg --https=8444 http://127.0.0.1:8811`, not funnelled) | Claude Code and grok on the Mac and homebox (agent tokens) |
+
+The tailnet host is listed in `STUDY_HUB_MCP_EXTRA_HOSTS`; on it only `/mcp` answers (no OAuth pages), and requests carrying Funnel's `Tailscale-Funnel-Request` header are refused, so the internet cannot reach it by forging `Host`. `/authorize` also refuses any Funnel-marked request outright.
+
+**Rate limits.** Sliding 60 s windows kept in memory (they reset on restart): 600 `/mcp` requests per token, 1200 requests per client IP, 30 per IP to `/register`, `/token` and `/authorize`. Over the limit: `429` with `Retry-After`. The client IP is the last `X-Forwarded-For` entry, which `tailscale serve`/Funnel appends.
+
+**Logs.** The main log (`logs/study-hub.log`) records each tool call as tool, caller (`api:<token name>` or `oauth:<client id>`), ok/error and duration; access lines carry the path without the query string. Tool arguments (search terms, note paths) go only to the opt-in audit file `STUDY_HUB_MCP_AUDIT_LOG` (on homebox: `~/.local/state/study_hub/mcp_audit.jsonl`, mode 0600, rotated at 5 MB, 3 old files), one JSON line per call with caller, tool, args, status, duration and result count. Tool responses never echo the query back.
+
+**Connect an agent.** `uv run study-hub-admin mcp-token create claude-mac`, copy the file to that machine's `~/.config/secrets/` (mode 600), then e.g. `claude mcp add --scope user --transport http studyhub-notes https://homebox.example.ts.net:8444/mcp --header "Authorization: Bearer $(cat ~/.config/secrets/studyhub_mcp_claude-mac.token)"`. Revoke with `mcp-token revoke NAME`.
 
 **Connect Claude (one time).** In claude.ai → Customize → Connectors → **Add custom connector**, name it (e.g. "Study notes"), paste the connector URL, keep the detected settings (OAuth client: **Register automatically**), Add, then **Connect** from a device with Tailscale on. Approve on the "Connect to Study Hub notes?" page. The connector then works everywhere Claude runs, including mobile voice mode; those calls come from Anthropic's servers, so the phone does not need Tailscale after the first approval.
 
-**Turn it off.** `tailscale.exe funnel --https=10000 off` stops public access (the hub keeps running). `uv run study-hub-admin mcp-revoke` deletes every OAuth client and token. Removing `mcp.conf` and restarting stops the listener.
+**Turn it off.** `tailscale.exe funnel --https=10000 off` stops public access (the hub keeps running); `tailscale.exe serve --https=8444 off` closes the tailnet door. `uv run study-hub-admin mcp-revoke` deletes every OAuth client and token; add `--all` to revoke agent tokens too. Removing `mcp.conf` and restarting stops the listener.
 
-**What leaves the tailnet.** Whatever Claude reads through the connector goes to Anthropic. Keep human-subject data, lab collaborators' material, and anything else under data rules out of the notes library.
+**Adding MCP tools.** Tools live in `src/study_hub/mcp_tools/<area>.py`: functions `(ctx: ToolContext, args) -> (text, is_error)` plus a `TOOLS` list of `McpTool`, and the module is added to `AREAS` in `load_tools()` (`mcp_tools/__init__.py`). Functions run in a worker thread, validate their own arguments, return errors as `(message, True)`, set `ctx.meta["results"]` for the audit log, and never echo raw arguments back. Every tool so far is read-only; a write tool must set `read_only=False` and needs its own scope and token check before it ships (agent tokens are `notes:read` only).
+
+**What leaves the tailnet.** Whatever Claude or Grok Bot reads through the public door goes to Anthropic or xAI. Keep human-subject data, lab collaborators' material, and anything else under data rules out of the notes library.
 
 ## ML Practice
 

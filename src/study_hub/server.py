@@ -18,6 +18,7 @@ from study_hub.auth import Auth, AuthError, User
 from study_hub.chat import close_chat, delete_history, get_history, post_chat, setup_chat
 from study_hub.config import COOKIE_NAME, Config
 from study_hub.proxy_protocol import ProxyProtocolTLSSite
+from study_hub.ratelimit import PathOnlyAccessLogger
 from study_hub.db import Database
 from study_hub.notes import NoteError, NotesStore
 from study_hub.static_tool import get_store, put_store, send_static_file
@@ -723,11 +724,11 @@ def main(argv: list[str] | None = None) -> None:
         log.warning("STUDY_HUB_MCP_PUBLIC_URL is set without STUDY_HUB_MCP_OWNER_LOGIN; MCP stays off")
     log.info("study-hub listening on %s (data=%s)", ", ".join(urls), cfg.data_dir)
     if ssl_ctx is None and len(ports) == 1 and mcp_app is None:
-        web.run_app(app, host=host, port=port, print=None)
+        web.run_app(app, host=host, port=port, print=None, access_log_class=PathOnlyAccessLogger)
         return
 
     async def serve() -> None:
-        runner = web.AppRunner(app)
+        runner = web.AppRunner(app, access_log_class=PathOnlyAccessLogger)
         await runner.setup()
         for p in ports:
             await web.TCPSite(runner, host, p).start()
@@ -751,7 +752,7 @@ def main(argv: list[str] | None = None) -> None:
                 log.warning("SIGHUP cert reload is not available on this platform")
         mcp_runner = None
         if mcp_app is not None:
-            mcp_runner = web.AppRunner(mcp_app)
+            mcp_runner = web.AppRunner(mcp_app, access_log_class=PathOnlyAccessLogger)
             await mcp_runner.setup()
             await web.TCPSite(mcp_runner, cfg.mcp_bind, cfg.mcp_port).start()
         try:
