@@ -144,7 +144,8 @@
 
   function meta(p) {
     var bits = [];
-    bits.push('<span class="author' + (p.author === "jak" ? " me" : "") + '">' + esc(p.author) + "</span>");
+    bits.push('<span class="author' + (p.author === "jak" ? " me" : "") + '">' + esc(p.author) + "</span>" +
+      '<span class="via" title="' + esc(VIA_HELP[p.via] || "Source not recorded") + '"> · via ' + esc(VIA_LABEL[p.via] || p.via || "?") + "</span>");
     bits.push('<time title="' + esc(full(p.created_at)) + '" datetime="' + esc(p.created_at) + '">' + esc(ago(p.created_at)) + "</time>");
     bits.push('<span class="pid">#' + p.id + "</span>");
     if (p.id > seenAtLoad) bits.push('<span class="new-dot">new</span>');
@@ -153,6 +154,13 @@
   function tags(p) {
     return p.tags.map(function (t) { return '<button type="button" class="tag" data-tag="' + esc(t) + '">#' + esc(t) + "</button>"; }).join("");
   }
+
+  var VIA_LABEL = { mcp: "MCP", web: "web", cli: "CLI" };
+  var VIA_HELP = {
+    mcp: "Posted by an agent through the MCP tools; the author is its token name",
+    web: "Posted by Jak from this page",
+    cli: "Written directly to the database, not through the MCP or this page",
+  };
 
   // API status values stay open / ack / done; "ack" is shown as "seen".
   var STATUS_LABEL = { open: "open", ack: "seen", done: "done" };

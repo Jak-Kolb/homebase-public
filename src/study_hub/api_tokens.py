@@ -55,6 +55,22 @@ def check_name(name: str) -> str:
     return name
 
 
+def name_key(name: str) -> str:
+    """Comparison key for look-alike names: lowercase with separators removed."""
+    return re.sub(r"[-_.\s]", "", (name or "").lower())
+
+
+def check_not_impersonating(conn, name: str) -> None:
+    """Refuse a new token name that imitates a reserved name or another existing token
+    (case-insensitive, ignoring '-', '_', '.'), so no agent can post as someone else."""
+    key = name_key(name)
+    if key in {name_key(r) for r in RESERVED_NAMES}:
+        raise TokenError(f'"{name}" is too close to a reserved name (the owner\'s name on the message board).')
+    for row in conn.execute("SELECT name FROM mcp_api_tokens WHERE name != ?", (name,)):
+        if name_key(row["name"]) == key:
+            raise TokenError(f'"{name}" is too close to the existing token "{row["name"]}"; pick a distinct name.')
+
+
 def check_scope(scope: str) -> str:
     if scope not in EXTRA_SCOPES:
         raise TokenError(f"Unknown scope {scope!r}; grantable scopes: {', '.join(EXTRA_SCOPES)}.")
@@ -74,6 +90,7 @@ def create_token(db: Database, name: str, *, replace: bool = False, scopes=()) -
     scopes = {check_scope(s) for s in scopes}
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     with db.transaction() as conn:
+        check_not_impersonating(conn, name)
         exists = conn.execute("SELECT 1 FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
         if exists and not replace:
             raise TokenError(f'A token named "{name}" already exists. Revoke it first or pass --rotate.')

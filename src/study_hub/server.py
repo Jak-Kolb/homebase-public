@@ -594,10 +594,14 @@ async def api_board_list(request: web.Request) -> web.Response:
 async def api_board_post(request: web.Request) -> web.Response:
     require_admin(request)
     body = await _board_json(request)
+    if "author" in body:  # posts from this page are always Jak's; nobody picks their author
+        return _board_error(BoardError("author is set by the server and cannot be supplied."))
     try:
         post = await asyncio.to_thread(
-            request.app[BOARD].post,
-            JAK, body.get("channel"), body.get("title"), body.get("body"), body.get("tags"), body.get("reply_to"),
+            lambda: request.app[BOARD].post(
+                JAK, body.get("channel"), body.get("title"), body.get("body"), body.get("tags"), body.get("reply_to"),
+                via="web",
+            )
         )
     except BoardError as exc:
         return _board_error(exc)

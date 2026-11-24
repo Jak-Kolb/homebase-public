@@ -344,6 +344,7 @@ textarea.short { min-height: 0; font: inherit; }
 .badge.pin { background: transparent; color: var(--muted); text-transform: none; letter-spacing: 0; }
 .author { color: var(--text); font-weight: 650; }
 .author.me { color: var(--ok); }
+.via { color: var(--muted); font-weight: 400; }
 .pid { color: var(--muted); }
 .new-dot { padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: 0.7rem; font-weight: 800; }
 .post-body { font-size: 0.95rem; }

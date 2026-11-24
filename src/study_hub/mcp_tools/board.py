@@ -26,10 +26,16 @@ def _full(p: Post) -> str:
 
 
 def tool_post_to_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
+    # The author is the authenticated token name, never anything the caller sends.
+    if not ctx.caller.startswith("api:"):
+        return "Posting needs an agent API token; the author is that token's name.", True
+    if "author" in args:
+        return "author is set by the server from your token and cannot be supplied.", True
     author = ctx.caller.removeprefix("api:")
     try:
         post = ctx.board.post(
-            author, args.get("channel"), args.get("title"), args.get("body"), args.get("tags"), args.get("reply_to")
+            author, args.get("channel"), args.get("title"), args.get("body"), args.get("tags"), args.get("reply_to"),
+            via="mcp",
         )
     except BoardError as exc:
         return str(exc), True

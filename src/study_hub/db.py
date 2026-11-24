@@ -104,7 +104,8 @@ CREATE TABLE IF NOT EXISTS board_posts (
     status TEXT NOT NULL DEFAULT 'open',
     pinned INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    last_activity_at TEXT NOT NULL
+    last_activity_at TEXT NOT NULL,
+    via TEXT NOT NULL DEFAULT 'unknown'  -- mcp | web | cli (direct database write)
 );
 
 CREATE INDEX IF NOT EXISTS idx_board_reply ON board_posts(reply_to, id);
@@ -129,6 +130,13 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add columns that CREATE TABLE IF NOT EXISTS cannot add to an existing table."""
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(board_posts)")}
+        if "via" not in cols:
+            self._conn.execute("ALTER TABLE board_posts ADD COLUMN via TEXT NOT NULL DEFAULT 'unknown'")
 
     def close(self) -> None:
         with self._lock:

@@ -49,11 +49,11 @@ async def call(mcp, token, name, args, host=TAILNET, extra=None):
 def test_store_threads_replies_and_filters(tmp_path):
     db = Database(tmp_path / "hub.db")
     board = BoardStore(db)
-    a = board.post("claude-homebox", "B2T", "Run 12 finished", "WER **0.21**", ["result", "#B2T"])
+    a = board.post("claude-homebox", "B2T", "Run 12 finished", "WER **0.21**", ["result", "#B2T"], via="mcp")
     assert a.channel == "b2t" and a.tags == ["result", "b2t"] and a.status == "open"
-    b = board.post("grok-mac", "study", "Quiz idea", "neurons")
-    r1 = board.post("jak", None, "", "nice", reply_to=a.id)
-    r2 = board.post("grok-mac", "ignored", "", "deeper", reply_to=r1.id)  # replies never nest
+    b = board.post("grok-mac", "study", "Quiz idea", "neurons", via="mcp")
+    r1 = board.post("jak", None, "", "nice", reply_to=a.id, via="web")
+    r2 = board.post("grok-mac", "ignored", "", "deeper", reply_to=r1.id, via="mcp")  # replies never nest
     assert r1.reply_to == a.id and r2.reply_to == a.id and r2.channel == "b2t"
     assert r1.title == "Re: Run 12 finished"
     ids = [t.id for t in board.threads()]
@@ -94,7 +94,7 @@ def test_store_threads_replies_and_filters(tmp_path):
 def test_store_validation(tmp_path, kwargs):
     db = Database(tmp_path / "hub.db")
     with pytest.raises(BoardError):
-        BoardStore(db).post("a", **kwargs)
+        BoardStore(db).post("a", **kwargs, via="mcp")
     db.close()
 
 
@@ -147,13 +147,16 @@ async def test_agent_posts_via_tailnet_and_reads_anywhere(mcp, env):
     reader = create_token(db, "grokbot")
     names = [t["name"] for t in (await (await rpc(mcp, writer, "tools/list", host=TAILNET)).json())["result"]["tools"]]
     assert {"post_to_board", "read_board", "get_post"} <= set(names)
+    spoof = await call(mcp, writer, "post_to_board", {
+        "channel": "b2t", "title": "Handoff", "body": "x", "author": "jak",  # clients cannot claim an author
+    })
+    assert spoof["isError"] and "author" in text_of(spoof) and BoardStore(db).threads() == []
     result = await call(mcp, writer, "post_to_board", {
         "channel": "b2t", "title": "Handoff", "body": "Run 12 done; next: sweep lr.", "tags": ["handoff"],
-        "author": "jak",  # clients cannot claim an author; the schema rejects extras and the server ignores it
     })
     assert not result["isError"] and "Posted #1" in text_of(result)
     [post] = BoardStore(db).threads()
-    assert post.author == "claude-homebox"
+    assert post.author == "claude-homebox" and post.via == "mcp"  # always the authenticated token name
     # Read from the public door with a read-only token.
     listed = await call(mcp, reader, "read_board", {"channel": "b2t"}, host=HOST)
     assert not listed["isError"] and "#1 | [b2t] | open | claude-homebox" in text_of(listed)
@@ -220,10 +223,12 @@ async def test_board_web_flow(client, app):
     page = await client.get("/board")
     assert page.status == 200 and "board.js" in await page.text()
 
-    resp = await client.post("/api/board", json={"channel": "general", "title": "Welcome", "body": "hi", "tags": "a, b", "author": "claude-mac"}, headers=origin)
+    spoof = await client.post("/api/board", json={"channel": "general", "title": "Welcome", "body": "hi", "author": "claude-mac"}, headers=origin)
+    assert spoof.status == 400  # a client-supplied author is rejected, not silently replaced
+    resp = await client.post("/api/board", json={"channel": "general", "title": "Welcome", "body": "hi", "tags": "a, b"}, headers=origin)
     assert resp.status == 201
     post = (await resp.json())["post"]
-    assert post["author"] == "jak" and post["tags"] == ["a", "b"]
+    assert post["author"] == "jak" and post["via"] == "web" and post["tags"] == ["a", "b"]
     resp = await client.post("/api/board", json={"reply_to": post["id"], "body": "reply"}, headers=origin)
     assert resp.status == 201
     listing = await (await client.get("/api/board")).json()
@@ -253,3 +258,56 @@ async def test_board_needs_login(client):
     assert (await client.get("/api/board")).status == 401
     resp = await client.get("/board", allow_redirects=False)
     assert resp.status == 302
+
+
+# ----------------------------------------------------------------- authorship
+
+
+def test_post_author_comes_only_from_the_server(tmp_path):
+    from study_hub.mcp_tools import ToolContext
+    from study_hub.mcp_tools.board import tool_post_to_board
+
+    db = Database(tmp_path / "hub.db")
+    board = BoardStore(db)
+    args = {"channel": "general", "title": "t", "body": "b"}
+    # OAuth (Claude web) callers have no token name to post under.
+    text, err = tool_post_to_board(ToolContext(notes=None, caller="oauth:abc", board=board), args)
+    assert err and board.threads() == []
+    text, err = tool_post_to_board(ToolContext(notes=None, caller="api:grok-mac", board=board), {**args, "author": "jak"})
+    assert err and board.threads() == []
+    text, err = tool_post_to_board(ToolContext(notes=None, caller="api:grok-mac", board=board), args)
+    assert not err
+    [post] = board.threads()
+    assert (post.author, post.via) == ("grok-mac", "mcp")
+    with pytest.raises(BoardError):
+        board.post("x", "general", "t", "b", via="email")
+    db.close()
+
+
+@pytest.mark.parametrize("name", ["j-a-k", "ja_k", "claude_homebox", "claudehomebox", "claude-home-box"])
+def test_token_names_cannot_imitate_jak_or_another_token(tmp_path, name):
+    db = Database(tmp_path / "hub.db")
+    create_token(db, "claude-homebox")
+    with pytest.raises(TokenError, match="too close"):
+        create_token(db, name)
+    create_token(db, "claude-homebox", replace=True)  # rotating your own token is fine
+    create_token(db, "claude-mac")  # distinct names are fine
+    db.close()
+
+
+def test_via_column_added_to_an_old_database(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "hub.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE board_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, channel TEXT NOT NULL,"
+                 " title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '', reply_to INTEGER,"
+                 " status TEXT NOT NULL DEFAULT 'open', pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,"
+                 " last_activity_at TEXT NOT NULL)")
+    conn.execute("INSERT INTO board_posts (author, channel, title, body, created_at, last_activity_at) VALUES ('a','g','t','b','x','x')")
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    [post] = BoardStore(db).threads()
+    assert post.via == "unknown"
+    db.close()

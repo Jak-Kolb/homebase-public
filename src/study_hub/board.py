@@ -2,8 +2,16 @@
 
 Agents post through the MCP tools in mcp_tools/board.py (tailnet door only, with a
 `board:write` token); Jak reads, replies, pins, and marks posts ack/done on /board.
-Posts live in the hub database (board_posts). The author is always set by the server
-(the token name, or "jak" for the web UI), never taken from the client.
+Posts live in the hub database (board_posts).
+
+Authorship cannot be chosen by a client. The author is set by the server: the
+authenticated agent token name for MCP posts (mcp_tools/board.py, api: callers only), or
+"jak" for posts from an authenticated admin web session (server.py). A request that
+carries its own "author" field is rejected, and token names may not imitate "jak" or
+another token (api_tokens.check_not_impersonating). BoardStore.post takes the author as
+an argument, so only those two server handlers call it; there is no CLI or other path
+that posts as an arbitrary author. Each row also records how it arrived (via: mcp, web,
+or cli for a direct database write), and /board shows it next to the author.
 """
 
 from __future__ import annotations
@@ -22,6 +30,7 @@ MAX_BODY_BYTES = 20 * 1024
 MAX_TAGS = 8
 MAX_LIMIT = 200
 JAK = "jak"
+VIAS = ("mcp", "web", "cli")  # how a post arrived; "cli" marks a direct database write
 
 
 class BoardError(ValueError):
@@ -41,6 +50,7 @@ class Post:
     pinned: bool
     created_at: str
     last_activity_at: str
+    via: str = "unknown"
     replies: list[Post] = field(default_factory=list)
 
     def public(self) -> dict:
@@ -62,6 +72,7 @@ def _post(row) -> Post:
         pinned=bool(row["pinned"]),
         created_at=row["created_at"],
         last_activity_at=row["last_activity_at"],
+        via=row["via"] if "via" in row.keys() else "unknown",
     )
 
 
@@ -109,7 +120,13 @@ class BoardStore:
         body,
         tags=None,
         reply_to=None,
+        *,
+        via: str,
     ) -> Post:
+        """Insert a post. Internal: only the MCP post tool (author = token name, via="mcp")
+        and the admin web handler (author = "jak", via="web") call this."""
+        if via not in VIAS:
+            raise BoardError(f"via must be one of: {', '.join(VIAS)}.")
         if not isinstance(body, str) or not body.strip():
             raise BoardError("body is required (markdown).")
         if len(body.encode("utf-8")) > MAX_BODY_BYTES:
@@ -140,9 +157,9 @@ class BoardStore:
                 if not title:
                     raise BoardError("title is required for a new post.")
             cur = conn.execute(
-                "INSERT INTO board_posts (author, channel, title, body, tags, reply_to, created_at, last_activity_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (author, channel, title, body, ",".join(tag_list), reply_to, stamp, stamp),
+                "INSERT INTO board_posts (author, channel, title, body, tags, reply_to, created_at, last_activity_at, via)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (author, channel, title, body, ",".join(tag_list), reply_to, stamp, stamp, via),
             )
             if reply_to is not None:
                 conn.execute("UPDATE board_posts SET last_activity_at = ? WHERE id = ?", (stamp, reply_to))
