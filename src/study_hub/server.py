@@ -20,7 +20,13 @@ from study_hub.config import COOKIE_NAME, Config
 from study_hub.proxy_protocol import ProxyProtocolTLSSite
 from study_hub.ratelimit import PathOnlyAccessLogger
 from study_hub.db import Database
-from study_hub.notes import NoteError, NotesStore
+from study_hub.notes import (
+    NoteError,
+    NotesStore,
+    content_disposition,
+    content_type,
+    kind_of,
+)
 from study_hub.static_tool import get_store, put_store, send_static_file
 from study_hub.tools import Tool, ToolContext, get_tool, load_tools, resolve_callable
 
@@ -411,13 +417,21 @@ async def api_notes_raw(request: web.Request) -> web.StreamResponse:
         raise web.HTTPNotFound(text=str(exc)) from exc
     if not path.is_file():
         raise web.HTTPNotFound(text="No note at that path.")
-    is_pdf = path.suffix.lower() == ".pdf"
+    download = request.query.get("download", "").lower() in {"1", "true", "yes"}
+    kind = kind_of(path.suffix) or ""
+    inline = (not download) and kind in {"pdf", "image", "md", "txt", "code", "json", "csv"}
     headers = {
-        "Content-Type": "application/pdf" if is_pdf else "text/plain; charset=utf-8",
-        "Content-Disposition": "inline",
-        # The browser's PDF viewer needs a looser CSP than the hub pages.
-        "Content-Security-Policy": "frame-ancestors 'none'" if is_pdf else "default-src 'none'",
+        "Content-Type": content_type(path),
+        "Content-Disposition": content_disposition(path.name, download=not inline),
+        "X-Content-Type-Options": "nosniff",
     }
+    if kind == "pdf" and inline:
+        # Allow the Materials page to embed the PDF in an iframe.
+        headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'self'"
+        headers["X-Frame-Options"] = "SAMEORIGIN"
+    else:
+        headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+        headers["X-Frame-Options"] = "DENY"
     return web.FileResponse(path, headers=headers)
 
 
@@ -603,7 +617,7 @@ def make_app(config: Config | None = None) -> web.Application:
     auth = Auth(db, cfg)
     tools = load_tools(cfg.tools_dir, extra_dirs=cfg.tools_extra_dirs)
     cfg.notes_root.mkdir(parents=True, exist_ok=True)
-    notes = NotesStore(cfg.notes_root, cfg.notes_cache_dir)
+    notes = NotesStore(cfg.notes_root, cfg.notes_cache_dir, start_worker=True)
 
     @web.middleware
     async def guard(
@@ -682,6 +696,7 @@ def make_app(config: Config | None = None) -> web.Application:
 
     async def on_cleanup(app: web.Application) -> None:
         await close_chat(app)
+        app[NOTES].close()
         app[DB].close()
 
     app.on_cleanup.append(on_cleanup)

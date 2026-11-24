@@ -276,3 +276,20 @@ button.danger { background: #3a2427; color: var(--danger); }
   border-radius: inherit;
 }
 button:disabled { opacity: 0.55; cursor: not-allowed; filter: none; }
+
+/* Materials viewer: originals, index status, agent-text toggle */
+.pdf-frame {
+  width: 100%;
+  height: 75vh;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #12161c;
+}
+.preview-image { max-width: 100%; height: auto; border-radius: 12px; }
+.index {
+  margin-left: 8px;
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+.index.indexing { color: var(--muted); }
+.index.failed, .index.needs_conversion { color: var(--danger); }

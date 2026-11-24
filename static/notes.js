@@ -14,7 +14,31 @@
 
   var SUBJECT_RE = /^[A-Za-z0-9][A-Za-z0-9 _.&()+-]{0,63}$/;
   var SUBJECT_ERROR = "Subject names use letters, digits, spaces and . _ - & ( ) +, up to 64 characters.";
-  var ACCEPT = { ".md": 1, ".markdown": 1, ".txt": 1, ".pdf": 1 };
+  var ACCEPT = {
+    ".md": 1, ".markdown": 1, ".txt": 1, ".text": 1, ".pdf": 1,
+    ".docx": 1, ".doc": 1, ".pptx": 1, ".ppt": 1, ".xlsx": 1, ".xls": 1,
+    ".csv": 1, ".tsv": 1, ".html": 1, ".htm": 1, ".rtf": 1,
+    ".odt": 1, ".odp": 1, ".ods": 1,
+    ".png": 1, ".jpg": 1, ".jpeg": 1, ".webp": 1, ".heic": 1, ".heif": 1,
+    ".gif": 1, ".tif": 1, ".tiff": 1, ".svg": 1,
+    ".json": 1, ".jsonl": 1, ".ipynb": 1, ".py": 1, ".pyi": 1,
+    ".js": 1, ".jsx": 1, ".ts": 1, ".tsx": 1, ".mjs": 1, ".cjs": 1,
+    ".css": 1, ".scss": 1, ".xml": 1, ".yml": 1, ".yaml": 1, ".toml": 1,
+    ".ini": 1, ".cfg": 1, ".conf": 1, ".sh": 1, ".bash": 1, ".sql": 1,
+    ".r": 1, ".tex": 1, ".bib": 1, ".c": 1, ".h": 1, ".cpp": 1, ".java": 1,
+    ".go": 1, ".rs": 1, ".rb": 1, ".mdx": 1, ".rst": 1, ".log": 1
+  };
+  var REJECTED = {
+    ".exe": "executable", ".dll": "executable", ".so": "executable",
+    ".dylib": "executable", ".bin": "executable", ".msi": "executable",
+    ".bat": "executable", ".cmd": "executable", ".com": "executable",
+    ".scr": "executable", ".apk": "executable", ".deb": "executable",
+    ".rpm": "executable", ".dmg": "executable",
+    ".zip": "archive", ".tar": "archive", ".gz": "archive", ".tgz": "archive",
+    ".bz2": "archive", ".xz": "archive", ".7z": "archive", ".rar": "archive",
+    ".iso": "archive"
+  };
+  var pollTimer = null;
 
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
@@ -92,6 +116,15 @@
       return '<option value="' + esc(name) + '">';
     }).join("");
     renderLibrary();
+    schedulePoll();
+  }
+
+  function schedulePoll() {
+    if (pollTimer) clearTimeout(pollTimer);
+    var pending = library.some(function (s) {
+      return s.notes.some(function (n) { return n.index_status === "indexing"; });
+    });
+    if (pending) pollTimer = setTimeout(function () { loadLibrary().catch(function () {}); }, 2000);
   }
 
   function preferredSubject() {
@@ -147,11 +180,19 @@
     status($("newSubjectStatus"), "");
   }
 
+  function indexLabel(n) {
+    var state = n.index_status || "ready";
+    if (state === "ready") return "";
+    if (state === "indexing") return '<span class="index indexing">indexing</span>';
+    if (state === "needs_conversion") return '<span class="index needs_conversion">not indexed</span>';
+    return '<span class="index failed">failed</span>';
+  }
+
   function noteRow(n) {
     var file = n.path.split("/").slice(1).join("/");
     return '<li><a href="#view=' + enc(n.path) + '">' + esc(n.title) + "</a>" +
       '<span class="meta"><span class="kind">' + esc(n.kind) + "</span>" + esc(file) +
-      " · " + size(n.size) + " · " + date(n.modified) + "</span></li>";
+      " · " + size(n.size) + " · " + date(n.modified) + " " + indexLabel(n) + "</span></li>";
   }
 
   function renderLibrary() {
@@ -183,34 +224,100 @@
     window.scrollTo(0, 0);
   }
 
+  function rawUrl(path, download) {
+    return "/api/notes/raw?path=" + enc(path) + (download ? "&download=1" : "");
+  }
+
+  function renderAgentText(note, into) {
+    into.innerHTML = "";
+    var heading = document.createElement("p");
+    heading.className = "meta";
+    heading.textContent = "Agent text (derived Markdown from the original " + (note.kind || "file") + ").";
+    into.append(heading);
+    if (md && note.text && note.preview !== "text") {
+      var article = document.createElement("div");
+      article.innerHTML = md.parse(note.text);
+      into.append(article);
+    } else {
+      var pre = document.createElement("pre");
+      pre.className = "plain";
+      pre.textContent = note.text || "(No agent text is available yet.)";
+      into.append(pre);
+    }
+  }
+
+  function renderPreview(note, body) {
+    body.innerHTML = "";
+    var preview = note.preview || "extracted";
+    if (note.index_status === "indexing") {
+      var wait = document.createElement("p");
+      wait.className = "meta";
+      wait.textContent = "Indexing this file for search… you can still download the original.";
+      body.append(wait);
+      return;
+    }
+    if (note.index_status === "failed" || note.index_status === "needs_conversion") {
+      var warn = document.createElement("p");
+      warn.className = "status bad";
+      warn.textContent = note.index_error || "This file is not indexed.";
+      body.append(warn);
+    }
+    if (preview === "pdf") {
+      var frame = document.createElement("iframe");
+      frame.className = "pdf-frame";
+      frame.src = rawUrl(note.path, false);
+      frame.title = note.title || "PDF";
+      body.append(frame);
+      return;
+    }
+    if (preview === "image") {
+      var img = document.createElement("img");
+      img.className = "preview-image";
+      img.src = rawUrl(note.path, false);
+      img.alt = note.title || note.path;
+      body.append(img);
+      return;
+    }
+    if ((preview === "markdown" || preview === "extracted") && md && note.text) {
+      body.innerHTML = md.parse(note.text);
+      return;
+    }
+    var pre = document.createElement("pre");
+    pre.className = "plain";
+    pre.textContent = note.text || "(No text could be extracted.)";
+    body.append(pre);
+  }
+
   async function openNote(path) {
     var note = await api("/api/notes/file?path=" + enc(path));
     lastViewedSubject = note.subject || "";
     $("viewTitle").textContent = note.title;
     $("viewMeta").textContent = note.path + " · " + note.kind + " · " + size(note.size) + " · " + date(note.modified);
     var actions = [];
-    if (note.kind !== "pdf") actions.push('<a class="button secondary" href="#edit=' + enc(note.path) + '">Edit</a>');
-    actions.push('<a class="button secondary" href="/api/notes/raw?path=' + enc(note.path) + '" target="_blank" rel="noopener">Open original</a>');
+    if (note.kind === "md" || note.kind === "txt") {
+      actions.push('<a class="button secondary" href="#edit=' + enc(note.path) + '">Edit</a>');
+    }
+    actions.push('<a class="button secondary" href="' + rawUrl(note.path, true) + '">Download original</a>');
+    actions.push('<button type="button" class="secondary" data-action="agent" aria-pressed="false">View agent text</button>');
     actions.push('<button type="button" class="danger" data-action="trash" data-path="' + esc(note.path) + '">Move to trash</button>');
     $("viewActions").innerHTML = actions.join("");
-    var body = $("viewBody");
-    body.innerHTML = "";
-    if (note.kind === "md" && md) {
-      body.innerHTML = md.parse(note.text);
+    renderPreview(note, $("viewBody"));
+    renderAgentText(note, $("agentBody"));
+    $("agentBody").hidden = true;
+    $("viewBody").hidden = false;
+    if (note.index_status === "indexing") {
+      status($("viewStatus"), "Indexing…", "");
+    } else if (note.index_status === "failed" || note.index_status === "needs_conversion") {
+      status($("viewStatus"), note.index_error || "Not indexed.", "bad");
     } else {
-      if (note.kind === "pdf") {
-        var hint = document.createElement("p");
-        hint.className = "meta";
-        hint.textContent = "Text extracted from the PDF. This is what Claude reads.";
-        body.append(hint);
-      }
-      var pre = document.createElement("pre");
-      pre.className = "plain";
-      pre.textContent = note.text || "(No text could be extracted. Scanned PDFs need OCR first.)";
-      body.append(pre);
+      status($("viewStatus"), "");
     }
-    status($("viewStatus"), "");
     show("note");
+    if (note.index_status === "indexing") {
+      setTimeout(function () {
+        if (location.hash.indexOf("view=") !== -1) openNote(path).catch(function () {});
+      }, 2000);
+    }
   }
 
   async function openEdit(path) {
@@ -299,13 +406,16 @@
     var dt = new DataTransfer();
     var skipped = [];
     for (var i = 0; i < list.length; i++) {
-      if (ACCEPT[ext(list[i].name)]) dt.items.add(list[i]);
-      else skipped.push(list[i].name);
+      var suffix = ext(list[i].name);
+      if (ACCEPT[suffix]) dt.items.add(list[i]);
+      else if (REJECTED[suffix] === "executable") skipped.push(list[i].name + " (executable)");
+      else if (REJECTED[suffix] === "archive") skipped.push(list[i].name + " (archive)");
+      else skipped.push(list[i].name + " (unsupported type)");
     }
     $("uploadFiles").files = dt.files;
     renderFileList();
     if (skipped.length) {
-      status($("uploadStatus"), "Skipped (use .md, .txt, or .pdf): " + skipped.join(", "), "bad");
+      status($("uploadStatus"), "Skipped: " + skipped.join(", "), "bad");
     } else if (dt.files.length) {
       status($("uploadStatus"), "");
     }
@@ -474,6 +584,12 @@
     if (!el) return;
     if (el.dataset.action === "new") {
       location.hash = "new=" + enc(currentSubject());
+    } else if (el.dataset.action === "agent") {
+      var showAgent = $("agentBody").hidden;
+      $("agentBody").hidden = !showAgent;
+      $("viewBody").hidden = showAgent;
+      el.setAttribute("aria-pressed", showAgent ? "true" : "false");
+      el.textContent = showAgent ? "View original" : "View agent text";
     } else if (el.dataset.action === "trash") {
       var path = el.dataset.path;
       if (!window.confirm("Move " + path + " to the notes trash folder?")) return;

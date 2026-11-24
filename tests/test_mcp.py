@@ -249,3 +249,50 @@ async def test_origin_header_must_match(mcp):
     headers = {**HOST, "Authorization": f"Bearer {tokens['access_token']}", "Origin": "https://evil.example"}
     resp = await mcp.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=headers)
     assert resp.status == 403
+
+
+async def test_search_finds_pptx_and_docx(mcp, env):
+    from docx import Document
+    from pptx import Presentation
+
+    _cfg, _db, store = env
+    doc = Document()
+    doc.add_heading("Auditory nerve", level=1)
+    doc.add_paragraph("Myelination of the auditory nerve improves synchrony.")
+    dpath = store.root.parent / "nerve.docx"
+    doc.save(dpath)
+    store.save_upload("CHEM 201", "nerve.docx", dpath.read_bytes())
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[0])
+    if slide.shapes.title is not None:
+        slide.shapes.title.text = "Place theory of hearing"
+    ppath = store.root.parent / "place.pptx"
+    prs.save(ppath)
+    store.save_upload("CHEM 201", "place.pptx", ppath.read_bytes())
+
+    _client_id, tokens = await get_tokens(mcp)
+    access = tokens["access_token"]
+    found = await (
+        await rpc(mcp, access, "tools/call", {"name": "search_notes", "arguments": {"query": "myelination synchrony"}})
+    ).json()
+    body = found["result"]["content"][0]["text"]
+    assert "nerve.docx" in body and "Myelination" in body
+
+    found = await (
+        await rpc(mcp, access, "tools/call", {"name": "search_notes", "arguments": {"query": "place theory"}})
+    ).json()
+    body = found["result"]["content"][0]["text"]
+    assert "place.pptx" in body
+
+    got = await (
+        await rpc(
+            mcp,
+            access,
+            "tools/call",
+            {"name": "get_note", "arguments": {"path": "CHEM 201/place.pptx", "start": 1, "end": 1}},
+        )
+    ).json()
+    body = got["result"]["content"][0]["text"]
+    assert "Original file: CHEM 201/place.pptx" in body
+    assert "Type: pptx" in body

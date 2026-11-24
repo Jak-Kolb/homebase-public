@@ -48,9 +48,9 @@
 
     <form id="uploadForm">
       <div id="dropZone" class="dropzone" tabindex="0" role="button" aria-controls="uploadFiles" aria-label="Drop files here, or click to browse">
-        <input id="uploadFiles" type="file" multiple accept=".md,.markdown,.txt,.pdf,text/markdown,text/plain,application/pdf">
+        <input id="uploadFiles" type="file" multiple accept=".md,.markdown,.txt,.pdf,.docx,.doc,.pptx,.ppt,.xlsx,.xls,.csv,.html,.htm,.rtf,.odt,.odp,.ods,.png,.jpg,.jpeg,.webp,.heic,.gif,.tif,.tiff,.json,.py,.js,.ts,.css,.yml,.yaml,.toml,.xml,.ipynb,.svg">
         <p class="drop-title">Drop files here, or click to browse</p>
-        <p class="drop-meta">Markdown, text, or PDF · goes into <strong id="uploadTarget">a subject</strong></p>
+        <p class="drop-meta">PDF, Word, PowerPoint, Excel, Markdown, images, HTML, and text or code · up to 100 MB · goes into <strong id="uploadTarget">a subject</strong></p>
         <ul id="fileList" class="file-list" hidden></ul>
         <div id="uploadProgress" class="progress" hidden><span></span></div>
       </div>
@@ -87,6 +87,7 @@
   </div>
   <p class="status" id="viewStatus" role="status"></p>
   <article class="note-body" id="viewBody"></article>
+  <article class="note-body" id="agentBody" hidden></article>
 </main>
 
 <main class="wrap wide" id="editView" hidden>

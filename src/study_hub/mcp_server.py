@@ -39,10 +39,18 @@ AUTH_PATHS = frozenset({"/register", "/token", "/authorize"})
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "study-hub-notes", "title": "Study Hub notes", "version": "0.1.0"}
 INSTRUCTIONS = (
-    "Study notes library: markdown, text, and PDF notes organized by subject (courses, paper collections). "
-    "To teach or quiz: call list_subjects to see what exists, search_notes to find relevant passages, and "
-    "get_note to read a whole note. Ground explanations and quiz questions in the notes, and say which note "
-    "they came from."
+    "Study Hub notes is a library of original files (PDF, Word, PowerPoint, Excel, images, HTML, Markdown, "
+    "text, code, and more), each converted to Markdown for search and reading. PDFs are split per page; "
+    "PowerPoint per slide, including speaker notes; Word and spreadsheets become headings and tables; "
+    "images are OCR'd. Legacy .doc/.ppt (and some OpenDocument files) may be stored but unindexed.\n\n"
+    "Efficient workflow:\n"
+    "1) list_subjects - see subjects and files (path, title, type) first.\n"
+    "2) search_notes - BM25 keyword search. Pass subject to narrow the scope. Use distinctive terms "
+    "(names, concepts, acronyms), not long sentences. If nothing matches, rephrase or try a synonym. "
+    "Hits are short passages with the note path and the page, slide, or heading they came from.\n"
+    "3) get_note - read one note's derived Markdown. For long PDFs or decks, pass start and end "
+    "(page or slide numbers) instead of the whole file.\n\n"
+    "Cite the note path and the page or slide. Ground answers in the notes."
 )
 
 

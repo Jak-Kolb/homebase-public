@@ -78,7 +78,7 @@ def test_listing_skips_hidden_and_reads_titles(store: NotesStore):
 
 @pytest.mark.parametrize(
     "bad",
-    ["../x.md", "lecture.md", "SCI 101/../../x.md", ".trash/old.md", "SCI 101/run.sh", "/etc/passwd", ""],
+    ["../x.md", "lecture.md", "SCI 101/../../x.md", ".trash/old.md", "SCI 101/run.foo", "/etc/passwd", ""],
 )
 def test_resolve_rejects_bad_paths(store: NotesStore, bad: str):
     with pytest.raises(NoteError):
@@ -87,8 +87,8 @@ def test_resolve_rejects_bad_paths(store: NotesStore, bad: str):
 
 def test_pdf_text_is_extracted_and_cached(store: NotesStore, tmp_path: Path):
     text = store.text("BCI papers/implant.pdf")
-    assert "--- page 1 ---" in text and "Cochlear implant electrode arrays" in text
-    assert list((tmp_path / "cache").glob("*.json"))
+    assert "## page 1" in text and "Cochlear implant electrode arrays" in text
+    assert list((tmp_path / "cache").glob("*.md"))
 
 
 def test_search_ranks_sections_and_filters_subject(store: NotesStore):
@@ -177,6 +177,9 @@ async def test_notes_api_admin_flow(client):
     raw = await client.get("/api/notes/raw", params={"path": "SCI 101/quiz.md"})
     assert raw.headers["Content-Type"].startswith("text/plain")
     assert await raw.text() == "# Quiz\nQ1"
+    download = await client.get("/api/notes/raw", params={"path": "SCI 101/quiz.md", "download": "1"})
+    assert "attachment" in download.headers.get("Content-Disposition", "")
+    assert "nosniff" in download.headers.get("X-Content-Type-Options", "")
 
     resp = await client.delete("/api/notes/file", params={"path": "SCI 101/quiz.md"}, headers=origin)
     assert resp.status == 200
@@ -197,6 +200,8 @@ async def test_notes_are_admin_only(client):
     assert (await client.get("/api/notes")).status == 403
     assert (await client.get("/api/notes/search", params={"q": "x"})).status == 403
     assert (await client.get("/api/notes/file", params={"path": "S/x.md"})).status == 403
+    assert (await client.get("/api/notes/raw", params={"path": "S/x.md"})).status == 403
+    assert (await client.get("/api/notes/raw", params={"path": "S/x.md", "download": "1"})).status == 403
     assert (
         await client.post(
             "/api/notes/subjects",
@@ -209,6 +214,14 @@ async def test_notes_are_admin_only(client):
     assert "Notes library" not in home
     assert "Materials" not in home
     assert "href='/notes'" not in home
+
+
+async def test_raw_rejects_traversal_and_needs_login(client):
+    await signup(client, "jak", "1234")
+    assert (await client.get("/api/notes/raw", params={"path": "../../etc/passwd"})).status == 404
+    assert (await client.get("/api/notes/raw", params={"path": "SCI 101/../../etc/passwd"})).status == 404
+    await client.post("/api/logout", headers={"Origin": origin_for(client), "Accept": "application/json"})
+    assert (await client.get("/api/notes/raw", params={"path": "S/x.md"})).status == 401
 
 
 async def test_notes_need_login(client):

@@ -626,9 +626,9 @@ History is per `(user, tool)`. Opening `study_app` must not show
 | GET | `/api/notes` | admin | `{subjects: [{name, notes: [{path, subject, title, kind, size, modified}]}]}` |
 | POST | `/api/notes/subjects` | admin | create an empty subject folder `{name}` → `{ok, name}` |
 | GET | `/api/notes/search?q=&subject=` | admin | `{hits: [{path, subject, title, where, text, score}]}` (top 20) |
-| GET/PUT/DELETE | `/api/notes/file?path=` | admin | read (text; PDFs as extracted text), save Markdown/text `{text}`, move to `notes/.trash/` |
-| GET | `/api/notes/raw?path=` | admin | original file, inline (`text/plain` or `application/pdf`) |
-| POST | `/api/notes/upload` | admin | multipart: `subject` + one or more `files` (.md/.txt/.pdf, 100 MB total) |
+| GET/PUT/DELETE | `/api/notes/file?path=` | admin | read (derived Markdown + `index_status`, `preview`), save Markdown/text `{text}`, move to `notes/.trash/` |
+| GET | `/api/notes/raw?path=` | admin | original file (`Content-Type` of the type, `nosniff`). PDFs/images/text inline; `?download=1` forces attachment |
+| POST | `/api/notes/upload` | admin | multipart: `subject` + one or more files (see README for types; 100 MB total). Executables and archives rejected |
 
 MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host, or a host in `STUDY_HUB_MCP_EXTRA_HOSTS`, which serves `/mcp` only). Bearer = OAuth access token or agent API token. Rate limits: 600/min per token on `/mcp`, 1200/min per IP, 30/min per IP on `/register` `/token` `/authorize`; over the limit is `429` + `Retry-After`.
 
