@@ -207,7 +207,7 @@ async def test_full_flow_tools_and_refresh_rotation(mcp, env):
     assert resp.status == 202
 
     tools = (await (await rpc(mcp, access, "tools/list")).json())["result"]["tools"]
-    assert [t["name"] for t in tools] == ["list_subjects", "search_notes", "get_note"]
+    assert [t["name"] for t in tools][:3] == ["list_subjects", "search_notes", "get_note"]
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
 
     listing = (await (await rpc(mcp, access, "tools/call", {"name": "list_subjects"})).json())["result"]

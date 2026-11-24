@@ -125,7 +125,8 @@ study_hub/
     notes.py         notes library: subjects, PDF text, BM25 search (+ Porter stems), upload/edit/trash
     stemming.py      pure-Python Porter stemmer for notes search
     mcp_server.py    MCP app (127.0.0.1:8811): JSON-RPC transport, host guard, auth, rate limits
-    mcp_tools/       MCP tool registry, one module per area (notes.py: list_subjects, search_notes, get_note)
+    mcp_tools/       MCP tool registry, one module per area (notes.py: list_subjects, search_notes, get_note;
+                     b2t.py: B2T runs, registry, training, jobs, GPU; ops.py: homebox_status)
     mcp_audit.py     opt-in JSONL audit log of tool calls
     api_tokens.py    static per-agent bearer tokens (hashed) for the MCP app
     ratelimit.py     sliding-window limits and the query-free access logger
@@ -237,6 +238,8 @@ The tailnet host is listed in `STUDY_HUB_MCP_EXTRA_HOSTS`; on it only `/mcp` ans
 **Turn it off.** `tailscale.exe funnel --https=10000 off` stops public access (the hub keeps running); `tailscale.exe serve --https=8444 off` closes the tailnet door. `uv run study-hub-admin mcp-revoke` deletes every OAuth client and token; add `--all` to revoke agent tokens too. Removing `mcp.conf` and restarting stops the listener.
 
 **Adding MCP tools.** Tools live in `src/study_hub/mcp_tools/<area>.py`: functions `(ctx: ToolContext, args) -> (text, is_error)` plus a `TOOLS` list of `McpTool`, and the module is added to `AREAS` in `load_tools()` (`mcp_tools/__init__.py`). Functions run in a worker thread, validate their own arguments, return errors as `(message, True)`, set `ctx.meta["results"]` for the audit log, and never echo raw arguments back. Every tool so far is read-only; a write tool must set `read_only=False` and needs its own scope and token check before it ships (agent tokens are `notes:read` only).
+
+**B2T and ops tools.** `mcp_tools/b2t.py` reads the b2t harness viewer's local API (`STUDY_HUB_B2T_URL`, default `http://127.0.0.1:8765`): `list_runs`, `get_run_summary`, `compare_runs`, `get_registry`, `train_status`, `list_jobs`, `get_job`, `job_log` (max 200 lines) and `gpu_status`. Each answer is rebuilt from a whitelist of ids, configs, aggregate metrics, states, paths and timestamps; per-trial rows, traces and compare's `differing` rows (reference and hypothesis text) are never returned, metric sections keep numbers only, and free text and log lines go through a sentence filter (on top of the viewer's own) that replaces suspect lines with a placeholder. If the viewer is down the tools say so; if it has no jobs API they say it is not available yet. `mcp_tools/ops.py` `homebox_status` is the agent version of `~/.local/bin/jakstatus`: uptime, load, memory, disk, GPU and its processes (name, pid, memory), the user services and timers, failed units, the two HTTPS sites, and a `problems` list. It takes no arguments and runs only fixed commands with 5 s timeouts. All of these tools are read-only.
 
 **What leaves the tailnet.** Whatever Claude or Grok Bot reads through the public door goes to Anthropic or xAI. Keep human-subject data, lab collaborators' material, and anything else under data rules out of the notes library.
 

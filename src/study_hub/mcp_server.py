@@ -50,7 +50,11 @@ INSTRUCTIONS = (
     "Hits are short passages with the note path and the page, slide, or heading they came from.\n"
     "3) get_note - read one note's derived Markdown. For long PDFs or decks, pass start and end "
     "(page or slide numbers) instead of the whole file.\n\n"
-    "Cite the note path and the page or slide. Ground answers in the notes."
+    "Cite the note path and the page or slide. Ground answers in the notes.\n\n"
+    "B2T research (Jak's brain-to-text project on homebox): list_runs, get_run_summary, compare_runs, get_registry "
+    "and train_status read benchmark results and models; list_jobs, get_job, job_log and gpu_status show the job "
+    "queue and GPU. They return aggregate metrics and configs only, never sentence text. homebox_status is a "
+    "one-call health check of the machine and its services."
 )
 
 

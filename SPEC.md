@@ -96,6 +96,7 @@ Environment:
 | `STUDY_HUB_MCP_PUBLIC_URL` | unset | public base URL of the MCP app; MCP is off unless set together with the owner login |
 | `STUDY_HUB_MCP_OWNER_LOGIN` | unset | only Tailscale login that may approve a connector |
 | `STUDY_HUB_MCP_BIND` / `STUDY_HUB_MCP_PORT` | `127.0.0.1` / `8811` | MCP app listener |
+| `STUDY_HUB_B2T_URL` | `http://127.0.0.1:8765` | b2t harness viewer API used by the B2T MCP tools |
 
 ---
 
@@ -732,6 +733,9 @@ Implemented and running on homebox:
 - Notes library (`notes.py`, `/notes`, admin only) and the public read-only
   notes MCP endpoint for Claude custom connectors (`mcp_server.py`,
   `oauth.py`), published with Tailscale Funnel on `:10000`.
+- MCP B2T and ops tools (`mcp_tools/b2t.py`, `mcp_tools/ops.py`): read-only views of
+  the b2t viewer (runs, registry, training, jobs, GPU) and a `homebox_status` health
+  check. Whitelisted fields only; no sentence text, transcripts or per-trial output.
 
 Historical labels: phase 1 was the hub core, phase 2a the ml_practice adapter,
 phase 2b chat. Local branch names `mlp-adapter` and `chat` still point at

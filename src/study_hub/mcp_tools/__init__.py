@@ -58,9 +58,9 @@ class McpTool:
 
 
 def load_tools() -> dict[str, McpTool]:
-    from study_hub.mcp_tools import notes
+    from study_hub.mcp_tools import b2t, notes, ops
 
-    areas = [notes]  # add new area modules here
+    areas = [notes, b2t, ops]  # add new area modules here
     tools: dict[str, McpTool] = {}
     for area in areas:
         for tool in area.TOOLS:

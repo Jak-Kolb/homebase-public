@@ -70,7 +70,7 @@ async def test_api_token_lists_and_searches(mcp, env):
     _, db, _ = env
     token = create_token(db, "claude-mac")
     tools = (await (await rpc(mcp, token, "tools/list")).json())["result"]["tools"]
-    assert [t["name"] for t in tools] == ["list_subjects", "search_notes", "get_note"]
+    assert [t["name"] for t in tools][:3] == ["list_subjects", "search_notes", "get_note"]
     resp = await rpc(mcp, token, "tools/call", {"name": "search_notes", "arguments": {"query": "neuron velocity"}})
     result = (await resp.json())["result"]
     assert not result["isError"] and "BCI papers/review.md > Decoders" in result["content"][0]["text"]
