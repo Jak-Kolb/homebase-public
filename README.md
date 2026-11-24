@@ -1,6 +1,6 @@
 # Study Hub
 
-Always-on, multi-user site for Jak's practice tools. It runs on **homebox** as the `user` user and binds only the Tailscale address, so it is reachable from Jak's tailnet and not from the public internet.
+Always-on, multi-user site for Jak's practice tools. It runs on **homebox** as the `user` user and binds only the Tailscale address, so it is reachable from Jak's tailnet and not from the public internet. The one exception is the read-only notes MCP endpoint for Claude, published through Tailscale Funnel (see [Notes library and the Claude connector](#notes-library-and-the-claude-connector)).
 
 People on the tailnet create a username and a 4-digit PIN, then open the tools from a home page. Each account has its own progress, chatbot, and history for every tool.
 
@@ -28,6 +28,9 @@ systemd user unit `study-hub.service`:
 - Drop-in: `~/.config/systemd/user/study-hub.service.d/ports.conf`
   - `STUDY_HUB_PORT=80`
   - `STUDY_HUB_EXTRA_PORTS=8080`
+- Drop-in: `~/.config/systemd/user/study-hub.service.d/mcp.conf`
+  - `STUDY_HUB_MCP_PUBLIC_URL=https://homebox.example.ts.net:10000`
+  - `STUDY_HUB_MCP_OWNER_LOGIN=<Jak's Tailscale login>`
 - `WorkingDirectory=~/code/study_hub`
 - `ExecStart=~/code/study_hub/.venv/bin/python -m study_hub`
 - `Restart=always` (`RestartSec=10`)
@@ -66,6 +69,10 @@ systemctl --user restart study-hub
 | `STUDY_HUB_LLM_KEY_FILE` | `~/.config/homebox_llm_api/api_key` | bearer key (mode 0600; never commit) |
 | `STUDY_HUB_LLM_MODEL` | `osgilai` | gateway name for the local Ollama model (`gpt-oss:20b`) |
 | `STUDY_HUB_LLM_TIMEOUT_SEC` | `300` | upstream timeout; a cold GPU load can take ~45s |
+| `STUDY_HUB_NOTES_DIR` | `<data>/notes` | notes library, one folder per subject |
+| `STUDY_HUB_MCP_PUBLIC_URL` | unset | public base URL of the notes MCP endpoint; with an owner login, turns the MCP listener on |
+| `STUDY_HUB_MCP_OWNER_LOGIN` | unset | the only Tailscale login allowed to approve a connector |
+| `STUDY_HUB_MCP_BIND` / `STUDY_HUB_MCP_PORT` | `127.0.0.1` / `8811` | MCP listener (Funnel forwards to it) |
 
 ### Admin CLI
 
@@ -75,6 +82,7 @@ uv run study-hub-admin reset-pin USERNAME          # prompted, or --pin
 uv run study-hub-admin delete USERNAME             # user row + users/<id>/ directory
 uv run study-hub-admin make-admin USERNAME
 uv run study-hub-admin make-admin USERNAME --revoke
+uv run study-hub-admin mcp-revoke                  # sign out every notes-connector client
 ```
 
 The first account created on a fresh database is admin. `delete` also removes that user's sessions, `tool_kv`, and `chat_messages` (foreign-key cascade).
@@ -102,9 +110,14 @@ study_hub/
     static_tool.py   static file serving, store API helpers, shim/widget injection
     chat.py          per-(user, tool) chat against the LLM gateway
     retrieval.py     BM25 over retrieval_files (no GPU, no embeddings)
+    notes.py         notes library: subjects, PDF text, BM25 search, upload/edit/trash
+    mcp_server.py    public MCP app (127.0.0.1:8811): list_subjects, search_notes, get_note
+    oauth.py         OAuth server for that app (DCR, PKCE, tailnet-owner approval)
     admin_cli.py     study-hub-admin
   static/
     app.css / app.js / home.html / login.html / placeholder.html
+    notes.html / notes.js              /notes page (admin only)
+    oauth_page.html                    connector approval page
     storage_shim.js  namespaces localStorage and syncs it to the server
     chat_widget.js / chat_widget.css   docking Ask panel for static tools
     vendor/marked.min.js               Markdown renderer for the widget
@@ -117,7 +130,7 @@ study_hub/
   ADDING_TOOLS.md    SPEC.md
 ```
 
-Routes worth knowing: `/` (home), `/login`, `/health`, `/api/signup` `/api/login` `/api/logout`, `/api/me`, `/api/tools`, `/api/tools/{id}/store`, `/api/chat/{id}` plus `/history`, `/t/{id}/...`, `/static/...`. See SPEC.md for the full table.
+Routes worth knowing: `/` (home), `/login`, `/health`, `/api/signup` `/api/login` `/api/logout`, `/api/me`, `/api/tools`, `/api/tools/{id}/store`, `/api/chat/{id}` plus `/history`, `/t/{id}/...`, `/static/...`, `/notes` and `/api/notes/...`. See SPEC.md for the full table.
 
 ## Data and per-user isolation
 
@@ -132,6 +145,8 @@ All of it lives outside git, in `~/.local/share/study_hub/` (created mode `0700`
   logs/study-hub.log
   chat_disabled          # present when llm-off has turned chat off (runtime flag)
   tool_content/<id>/     # private exam tools (not in this repo)
+  notes/<Subject>/       # notes library (.md, .txt, .pdf); notes/.trash/ holds removed files
+  notes_cache/           # extracted PDF text, rebuilt on demand
   users/<user_id>/<tool_id>/   # app-tool files (ml_practice DRILL_HOME, etc.)
 ```
 
@@ -166,6 +181,27 @@ When you need the PC for training or anything else that needs the GPU, run these
 `llm-off` does not take the site down. Login, tools, and saved progress keep working. The Ask panel shows “Chat is turned off right now while Jak uses the PC.” instead of erroring. The `osgilai` CLI — and anything else talking to `homebox_llm_api` on port 8800 — gets a 503 with a similar message, so nothing will load the model while chat is off.
 
 The hub checks `~/.local/share/study_hub/chat_disabled` on every chat request (no service restart). The gateway checks `~/.config/homebox_llm_api/disabled` the same way. Both commands are idempotent. The scripts live in `scripts/` in this repo and are symlinked into `~/.local/bin`.
+
+## Notes library and the Claude connector
+
+**Library.** `~/.local/share/study_hub/notes/<Subject>/` holds Markdown, text, and PDF notes (starter subjects: `SCI 101`, `CHEM 201`, `BCI papers`). The admin edits it at **`/notes`** (header "Materials" link, admin only, tailnet only): upload files from a phone or computer, write or edit Markdown, view notes (PDFs show the extracted text Claude reads), search, and move notes to `notes/.trash/`. Uploading a file with an existing name moves the old copy to the trash first. Files dropped into the folder directly (scp, cp) show up without a restart.
+
+**Search.** Plain BM25 over sections: Markdown splits at headings, PDFs per page (text via `pypdf`, cached in `notes_cache/`). No stemming, so `tonotopy` does not match `tonotopic`. Scanned PDFs without a text layer return no text.
+
+**MCP endpoint.** The hub process also serves a separate, minimal aiohttp app on `127.0.0.1:8811`. It has only `/mcp` (Streamable HTTP, stateless, JSON responses) and the OAuth endpoints; none of the hub's pages or APIs. Tools, all read-only: `list_subjects`, `search_notes(query, subject?, limit?)`, `get_note(path)`.
+
+| piece | value |
+|---|---|
+| connector URL | `https://homebox.example.ts.net:10000/mcp` |
+| public exposure | `tailscale funnel --bg --https=10000 http://127.0.0.1:8811` (Windows `tailscale.exe`). Port 443 belongs to the homebox_edge SNI router and 8443 to the tailnet-only b2t serve. |
+| auth | OAuth 2.1 as Claude's connector docs require: discovery via `401` + `WWW-Authenticate: Bearer resource_metadata=…`, dynamic client registration (only `https://claude.ai/api/mcp/auth_callback` accepted), PKCE S256, 1-hour access tokens, rotating 90-day refresh tokens, all stored as SHA-256 hashes in `hub.db` |
+| who can approve | only a browser on the tailnet whose `Tailscale-User-Login` equals `STUDY_HUB_MCP_OWNER_LOGIN`. `tailscale serve` sets that header (replacing any client copy) and `X-Forwarded-For`; Funnel requests carry no identity and a public `X-Forwarded-For`, so the internet can reach the endpoints but cannot approve. The app also refuses any `Host` other than the public one. |
+
+**Connect Claude (one time).** In claude.ai → Customize → Connectors → **Add custom connector**, name it (e.g. "Study notes"), paste the connector URL, keep the detected settings (OAuth client: **Register automatically**), Add, then **Connect** from a device with Tailscale on. Approve on the "Connect to Study Hub notes?" page. The connector then works everywhere Claude runs, including mobile voice mode; those calls come from Anthropic's servers, so the phone does not need Tailscale after the first approval.
+
+**Turn it off.** `tailscale.exe funnel --https=10000 off` stops public access (the hub keeps running). `uv run study-hub-admin mcp-revoke` deletes every OAuth client and token. Removing `mcp.conf` and restarting stops the listener.
+
+**What leaves the tailnet.** Whatever Claude reads through the connector goes to Anthropic. Keep human-subject data, lab collaborators' material, and anything else under data rules out of the notes library.
 
 ## ML Practice
 
@@ -230,3 +266,4 @@ widget = true                          # static tools: inject the Ask panel
 - **No caps** on stored chat history, disk under `users/`, or the log file. (`history_limit` only caps how much is loaded into a prompt. Each `tool_kv` value is capped at 2 MB, but there is no total-quota.)
 - **No HTTPS.** Type `http://studyhub.example.com` explicitly. The cookie correctly omits `Secure`.
 - Every request runs as `user`. There is no OS-level isolation between users; that is why the ml_practice terminal is admin-only and why Run/Submit is sandboxed.
+- **The notes MCP endpoint is public** (Funnel on `:10000`). Without a token it answers only discovery metadata, client registration, and the approval page, which refuses anyone who is not the tailnet owner. Bandwidth through Funnel is capped by Tailscale.

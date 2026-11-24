@@ -1,4 +1,4 @@
-"""Admin tasks: list users, reset a PIN, delete a user, grant admin."""
+"""Admin tasks: list users, reset a PIN, delete a user, grant admin, revoke MCP connector tokens."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import sys
 from study_hub.auth import Auth, AuthError
 from study_hub.config import Config
 from study_hub.db import Database
+from study_hub.oauth import revoke_all
 
 
 def _auth() -> tuple[Auth, Config, Database]:
@@ -86,6 +87,16 @@ def cmd_make_admin(args: argparse.Namespace) -> int:
         db.close()
 
 
+def cmd_mcp_revoke(_: argparse.Namespace) -> int:
+    _, _, db = _auth()
+    try:
+        clients, tokens = revoke_all(db)
+    finally:
+        db.close()
+    print(f"Removed {clients} OAuth clients and {tokens} tokens. Claude must reconnect the notes connector.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="study-hub-admin")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -105,6 +116,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("username")
     p.add_argument("--revoke", action="store_true", help="remove admin instead")
     p.set_defaults(func=cmd_make_admin)
+
+    sub.add_parser("mcp-revoke", help="sign out every notes-connector client (OAuth clients and tokens)").set_defaults(
+        func=cmd_mcp_revoke
+    )
 
     args = parser.parse_args(argv)
     raise SystemExit(args.func(args))

@@ -63,6 +63,17 @@ study-hub (aiohttp)  binds ONLY 100.64.0.10, ports 80 and 8080
   boot-before-Tailscale, same pattern as `homebox-llm-api.service`.
 - Ollama listens only on localhost. The hub (phase 2b) must talk to the
   **gateway on port 8800**, never to `127.0.0.1:11434` directly.
+- Notes MCP: when `STUDY_HUB_MCP_PUBLIC_URL` and `STUDY_HUB_MCP_OWNER_LOGIN`
+  are set (drop-in `mcp.conf`), the same process also runs a second, minimal
+  aiohttp app (`mcp_server.make_mcp_app`) on `127.0.0.1:8811`. Tailscale
+  Funnel publishes it as `https://homebox.example.ts.net:10000`. It is the
+  only thing on homebox reachable from the public internet.
+
+```
+Claude (Anthropic servers) ──► Funnel relay ──► tailscaled :10000 ──► 127.0.0.1:8811
+                                                                       /mcp + OAuth only
+browser on tailnet ──► tailscaled :10000 (adds Tailscale-User-Login) ──► /authorize approval
+```
 
 Environment:
 
@@ -79,6 +90,10 @@ Environment:
 | `STUDY_HUB_LLM_KEY_FILE` | `~/.config/homebox_llm_api/api_key` | bearer key for the gateway |
 | `STUDY_HUB_LLM_MODEL` | `osgilai` | model name sent to the gateway |
 | `STUDY_HUB_LLM_TIMEOUT_SEC` | `300` | upstream timeout; cold load can take ~45s |
+| `STUDY_HUB_NOTES_DIR` | `<data>/notes` | notes library (one folder per subject) |
+| `STUDY_HUB_MCP_PUBLIC_URL` | unset | public base URL of the MCP app; MCP is off unless set together with the owner login |
+| `STUDY_HUB_MCP_OWNER_LOGIN` | unset | only Tailscale login that may approve a connector |
+| `STUDY_HUB_MCP_BIND` / `STUDY_HUB_MCP_PORT` | `127.0.0.1` / `8811` | MCP app listener |
 
 ---
 
@@ -605,6 +620,25 @@ History is per `(user, tool)`. Opening `study_app` must not show
 | DELETE | `/api/chat/{id}/history` | yes | `{ok: true}` |
 | GET | `/t/{id}/...` | redirect if anonymous | static files or app/placeholder |
 | GET | `/static/...` | no | hub CSS/JS/shim |
+| GET | `/notes` | admin | notes library page |
+| GET | `/api/notes` | admin | `{subjects: [{name, notes: [{path, subject, title, kind, size, modified}]}]}` |
+| POST | `/api/notes/subjects` | admin | create an empty subject folder `{name}` → `{ok, name}` |
+| GET | `/api/notes/search?q=&subject=` | admin | `{hits: [{path, subject, title, where, text, score}]}` (top 20) |
+| GET/PUT/DELETE | `/api/notes/file?path=` | admin | read (text; PDFs as extracted text), save Markdown/text `{text}`, move to `notes/.trash/` |
+| GET | `/api/notes/raw?path=` | admin | original file, inline (`text/plain` or `application/pdf`) |
+| POST | `/api/notes/upload` | admin | multipart: `subject` + one or more `files` (.md/.txt/.pdf, 100 MB total) |
+
+MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host):
+
+| method | path | auth | notes |
+|---|---|---|---|
+| POST | `/mcp` | bearer | JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get 202 |
+| GET/DELETE | `/mcp` | bearer | 405 (stateless: no SSE stream, no sessions) |
+| GET | `/.well-known/oauth-protected-resource[/mcp]` | no | RFC 9728 metadata |
+| GET | `/.well-known/oauth-authorization-server` | no | RFC 8414 metadata |
+| POST | `/register` | no | RFC 7591 DCR; redirect URI must be Claude's callback |
+| GET/POST | `/authorize` | tailnet owner | approval page; issues a 5-minute single-use code |
+| POST | `/token` | PKCE / refresh token | `authorization_code` and `refresh_token` (rotating) grants |
 
 ---
 
@@ -665,8 +699,10 @@ uv run study-hub-admin reset-pin USERNAME [--pin 1234]
 uv run study-hub-admin delete USERNAME
 uv run study-hub-admin make-admin USERNAME
 uv run study-hub-admin make-admin USERNAME --revoke
+uv run study-hub-admin mcp-revoke
 ```
 
+`mcp-revoke` deletes every OAuth client and token of the notes MCP endpoint.
 `delete` removes the user row (sessions, KV, chat cascade) and the directory
 `~/.local/share/study_hub/users/<id>/`.
 
@@ -687,6 +723,9 @@ Implemented and running on homebox:
   `gpt-oss:20b`), docking Ask widget for static tools, BM25 retrieval,
   `"docs": false`. No preload. Tests stub the gateway so pytest cannot load
   the GPU.
+- Notes library (`notes.py`, `/notes`, admin only) and the public read-only
+  notes MCP endpoint for Claude custom connectors (`mcp_server.py`,
+  `oauth.py`), published with Tailscale Funnel on `:10000`.
 
 Historical labels: phase 1 was the hub core, phase 2a the ml_practice adapter,
 phase 2b chat. Local branch names `mlp-adapter` and `chat` still point at
@@ -708,6 +747,12 @@ those ancestor commits.
   file read are a cross-user data leak. See the Terminal warning above.
 - `study_app` / other static roots are served read-only; `.git` and `*.py`
   are blocked, but do not point `root` at a directory that contains secrets.
+- The notes MCP app is public. Approval requires the tailnet owner's
+  identity headers from `tailscale serve`, which Funnel traffic never has;
+  the `Host` check stops a DNS-rebound local browser from forging them.
+  Tokens are random 256-bit values stored hashed. Anything Claude reads
+  through it goes to Anthropic, so keep data-rule material out of the
+  notes library.
 
 ---
 

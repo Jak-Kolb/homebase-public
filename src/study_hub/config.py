@@ -79,6 +79,11 @@ class Config:
     tls_hostnames: frozenset[str] = frozenset({"studyhub.example.com"})
     tls_bind: str | None = None
     tls_proxy_protocol: bool = False
+    notes_dir: Path | None = None
+    mcp_public_url: str | None = None
+    mcp_bind: str = "127.0.0.1"
+    mcp_port: int = 8811
+    mcp_owner_login: str | None = None
 
     @classmethod
     def from_env(cls) -> Config:
@@ -111,6 +116,11 @@ class Config:
             tls_hostnames=frozenset(h.strip() for h in tls_hosts.split(",") if h.strip()),
             tls_bind=tls_bind_raw or None,
             tls_proxy_protocol=_env_flag("STUDY_HUB_TLS_PROXY_PROTOCOL"),
+            notes_dir=_optional_path_from_env("STUDY_HUB_NOTES_DIR"),
+            mcp_public_url=os.environ.get("STUDY_HUB_MCP_PUBLIC_URL", "").strip().rstrip("/") or None,
+            mcp_bind=os.environ.get("STUDY_HUB_MCP_BIND", "127.0.0.1"),
+            mcp_port=int(os.environ.get("STUDY_HUB_MCP_PORT", "8811")),
+            mcp_owner_login=os.environ.get("STUDY_HUB_MCP_OWNER_LOGIN", "").strip() or None,
         )
 
     @property
@@ -127,3 +137,16 @@ class Config:
     @property
     def tls_enabled(self) -> bool:
         return self.tls_cert is not None and self.tls_key is not None
+
+    @property
+    def notes_root(self) -> Path:
+        return self.notes_dir or self.data_dir / "notes"
+
+    @property
+    def notes_cache_dir(self) -> Path:
+        return self.data_dir / "notes_cache"
+
+    @property
+    def mcp_enabled(self) -> bool:
+        """The public MCP listener runs only with both a public URL and an owner login."""
+        return bool(self.mcp_public_url and self.mcp_owner_login)

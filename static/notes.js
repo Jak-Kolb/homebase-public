@@ -1,0 +1,492 @@
+/* Notes library page: list, upload, view, edit, search, trash.
+   Views are picked by the URL hash so the back button works on a phone:
+   ""  library, "#view=<path>", "#edit=<path>", "#new=<subject>". */
+(function () {
+  "use strict";
+
+  var $ = function (id) { return document.getElementById(id); };
+  var views = { library: $("libraryView"), note: $("noteView"), edit: $("editView") };
+  var library = [];
+  var editing = null;
+  var lastViewedSubject = "";
+  var lastUsedSubject = "";
+  try { lastUsedSubject = localStorage.getItem("study-hub.last-subject") || ""; } catch (err) {}
+
+  var SUBJECT_RE = /^[A-Za-z0-9][A-Za-z0-9 _.&()+-]{0,63}$/;
+  var SUBJECT_ERROR = "Subject names use letters, digits, spaces and . _ - & ( ) +, up to 64 characters.";
+  var ACCEPT = { ".md": 1, ".markdown": 1, ".txt": 1, ".pdf": 1 };
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function enc(path) { return encodeURIComponent(path); }
+  function size(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return Math.round(n / 1024) + " KB";
+    return (n / 1048576).toFixed(1) + " MB";
+  }
+  function date(iso) {
+    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  }
+  function status(el, text, kind) {
+    el.textContent = text || "";
+    el.className = "status" + (kind ? " " + kind : "");
+  }
+  function ext(name) {
+    var i = String(name || "").lastIndexOf(".");
+    return i >= 0 ? name.slice(i).toLowerCase() : "";
+  }
+
+  async function api(path, opts) {
+    var res = await fetch(path, Object.assign({ credentials: "same-origin" }, opts || {}));
+    var body = await res.json().catch(function () { return {}; });
+    if (!res.ok) throw new Error(body.error || (body.errors || []).join("; ") || "Request failed (HTTP " + res.status + ")");
+    return body;
+  }
+
+  function rememberSubject(name) {
+    if (!name) return;
+    lastUsedSubject = name;
+    try { localStorage.setItem("study-hub.last-subject", name); } catch (err) {}
+  }
+
+  function subjectNames() {
+    return library.map(function (s) { return s.name; });
+  }
+
+  function currentSubject() {
+    return $("uploadSubject").value.trim();
+  }
+
+  // Markdown without running anything in it: raw HTML shows as text,
+  // images are dropped, and only http(s) links become links.
+  var md = null;
+  if (typeof marked !== "undefined" && marked.Marked) {
+    md = new marked.Marked({ gfm: true });
+    md.use({
+      renderer: {
+        html: function (token) { return esc(token && token.text ? token.text : ""); },
+        image: function (token) { return esc(token && token.text ? token.text : ""); },
+        link: function (token) {
+          if (token && /^https?:\/\//i.test(token.href)) return false;
+          return this.parser.parseInline(token && token.tokens ? token.tokens : []);
+        },
+      },
+    });
+  }
+
+  // ------------------------------------------------------------- library
+
+  async function loadLibrary() {
+    library = (await api("/api/notes")).subjects;
+    fillSubjectSelect();
+    var select = $("searchSubject");
+    var current = select.value;
+    select.innerHTML = '<option value="">All subjects</option>' + library.map(function (s) {
+      return "<option>" + esc(s.name) + "</option>";
+    }).join("");
+    select.value = current;
+    $("subjectList").innerHTML = subjectNames().map(function (name) {
+      return '<option value="' + esc(name) + '">';
+    }).join("");
+    renderLibrary();
+  }
+
+  function preferredSubject() {
+    var names = subjectNames();
+    var candidates = [$("uploadSubject").value, lastViewedSubject, lastUsedSubject];
+    for (var i = 0; i < candidates.length; i++) {
+      var want = (candidates[i] || "").toLowerCase();
+      if (!want) continue;
+      for (var j = 0; j < names.length; j++) {
+        if (names[j].toLowerCase() === want) return names[j];
+      }
+    }
+    return names[0] || "";
+  }
+
+  function fillSubjectSelect() {
+    var names = subjectNames();
+    var select = $("uploadSubject");
+    var chosen = preferredSubject();
+    select.innerHTML = names.map(function (name) {
+      return '<option value="' + esc(name) + '">' + esc(name) + "</option>";
+    }).join("");
+    select.value = chosen;
+    updateSubjectUI();
+  }
+
+  function updateSubjectUI() {
+    var has = subjectNames().length > 0;
+    $("subjectPicker").hidden = !has;
+    $("noSubjectHint").hidden = has;
+    $("uploadBtn").disabled = !has;
+    if (!has) openNewSubject(true);
+    else if (!$("newSubjectRow").hidden && !$("newSubjectName").value) closeNewSubject();
+    updateUploadTarget();
+  }
+
+  function updateUploadTarget() {
+    var name = currentSubject();
+    $("uploadTarget").textContent = name || "a subject you create first";
+  }
+
+  function openNewSubject(required) {
+    $("newSubjectRow").hidden = false;
+    $("newSubjectCancel").hidden = !!required;
+    status($("newSubjectStatus"), "");
+    if (!required) $("newSubjectName").focus();
+  }
+
+  function closeNewSubject() {
+    if (!subjectNames().length) return;
+    $("newSubjectRow").hidden = true;
+    $("newSubjectName").value = "";
+    status($("newSubjectStatus"), "");
+  }
+
+  function noteRow(n) {
+    var file = n.path.split("/").slice(1).join("/");
+    return '<li><a href="#view=' + enc(n.path) + '">' + esc(n.title) + "</a>" +
+      '<span class="meta"><span class="kind">' + esc(n.kind) + "</span>" + esc(file) +
+      " · " + size(n.size) + " · " + date(n.modified) + "</span></li>";
+  }
+
+  function renderLibrary() {
+    var el = $("library");
+    if (!library.length) {
+      el.innerHTML = '<p class="empty">No subjects yet. Upload a file or write a note to start one.</p>';
+      return;
+    }
+    el.innerHTML = library.map(function (s) {
+      var list = s.notes.length
+        ? '<ul class="notes">' + s.notes.map(noteRow).join("") + "</ul>"
+        : '<p class="empty">No notes yet.</p>';
+      return '<section class="subject"><h2>' + esc(s.name) +
+        ' <span class="count">' + s.notes.length + "</span></h2>" + list + "</section>";
+    }).join("");
+  }
+
+  function exists(path) {
+    var want = path.toLowerCase();
+    return library.some(function (s) {
+      return s.notes.some(function (n) { return n.path.toLowerCase() === want; });
+    });
+  }
+
+  // ------------------------------------------------------------- views
+
+  function show(name) {
+    Object.keys(views).forEach(function (key) { views[key].hidden = key !== name; });
+    window.scrollTo(0, 0);
+  }
+
+  async function openNote(path) {
+    var note = await api("/api/notes/file?path=" + enc(path));
+    lastViewedSubject = note.subject || "";
+    $("viewTitle").textContent = note.title;
+    $("viewMeta").textContent = note.path + " · " + note.kind + " · " + size(note.size) + " · " + date(note.modified);
+    var actions = [];
+    if (note.kind !== "pdf") actions.push('<a class="button secondary" href="#edit=' + enc(note.path) + '">Edit</a>');
+    actions.push('<a class="button secondary" href="/api/notes/raw?path=' + enc(note.path) + '" target="_blank" rel="noopener">Open original</a>');
+    actions.push('<button type="button" class="danger" data-action="trash" data-path="' + esc(note.path) + '">Move to trash</button>');
+    $("viewActions").innerHTML = actions.join("");
+    var body = $("viewBody");
+    body.innerHTML = "";
+    if (note.kind === "md" && md) {
+      body.innerHTML = md.parse(note.text);
+    } else {
+      if (note.kind === "pdf") {
+        var hint = document.createElement("p");
+        hint.className = "meta";
+        hint.textContent = "Text extracted from the PDF. This is what Claude reads.";
+        body.append(hint);
+      }
+      var pre = document.createElement("pre");
+      pre.className = "plain";
+      pre.textContent = note.text || "(No text could be extracted. Scanned PDFs need OCR first.)";
+      body.append(pre);
+    }
+    status($("viewStatus"), "");
+    show("note");
+  }
+
+  async function openEdit(path) {
+    var note = await api("/api/notes/file?path=" + enc(path));
+    editing = note.path;
+    lastViewedSubject = note.subject || "";
+    $("editTitle").textContent = "Edit " + note.title;
+    $("editPath").textContent = note.path;
+    $("editNameRow").hidden = true;
+    $("editText").value = note.text;
+    status($("editStatus"), "");
+    show("edit");
+  }
+
+  function openNew(subject) {
+    editing = null;
+    $("editTitle").textContent = "New note";
+    $("editPath").textContent = "";
+    $("editNameRow").hidden = false;
+    $("editSubject").value = subject || currentSubject() || "";
+    $("editName").value = "";
+    $("editText").value = "# \n";
+    status($("editStatus"), "");
+    show("edit");
+    ($("editSubject").value ? $("editName") : $("editSubject")).focus();
+  }
+
+  async function route() {
+    var hash = location.hash.replace(/^#/, "");
+    try {
+      if (hash.indexOf("view=") === 0) return await openNote(decodeURIComponent(hash.slice(5)));
+      if (hash.indexOf("edit=") === 0) return await openEdit(decodeURIComponent(hash.slice(5)));
+      if (hash.indexOf("new") === 0) return openNew(decodeURIComponent(hash.slice(4)));
+      show("library");
+      if (lastViewedSubject) fillSubjectSelect();
+    } catch (err) {
+      show("library");
+      status($("uploadStatus"), err.message, "bad");
+    }
+  }
+
+  // ------------------------------------------------------------- new subject
+
+  async function createSubject() {
+    var input = $("newSubjectName");
+    var out = $("newSubjectStatus");
+    var name = input.value.trim();
+    if (!name) return status(out, "Enter a subject name.", "bad");
+    if (!SUBJECT_RE.test(name)) return status(out, SUBJECT_ERROR, "bad");
+    var existing = subjectNames().filter(function (n) { return n.toLowerCase() === name.toLowerCase(); })[0];
+    if (existing) return status(out, 'A subject named "' + existing + '" already exists.', "bad");
+    status(out, "Creating…");
+    try {
+      var res = await api("/api/notes/subjects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name }),
+      });
+      rememberSubject(res.name);
+      input.value = "";
+      closeNewSubject();
+      await loadLibrary();
+      status($("uploadStatus"), "Created " + res.name + ". Drop files to add notes, or write a note.", "good");
+    } catch (err) {
+      status(out, err.message, "bad");
+    }
+  }
+
+  // ------------------------------------------------------------- upload
+
+  function renderFileList() {
+    var files = $("uploadFiles").files;
+    var el = $("fileList");
+    if (!files.length) {
+      el.innerHTML = "";
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    el.innerHTML = Array.prototype.map.call(files, function (f) {
+      return "<li>" + esc(f.name) + ' <span class="meta">' + size(f.size) + "</span></li>";
+    }).join("");
+  }
+
+  function setFiles(list) {
+    var dt = new DataTransfer();
+    var skipped = [];
+    for (var i = 0; i < list.length; i++) {
+      if (ACCEPT[ext(list[i].name)]) dt.items.add(list[i]);
+      else skipped.push(list[i].name);
+    }
+    $("uploadFiles").files = dt.files;
+    renderFileList();
+    if (skipped.length) {
+      status($("uploadStatus"), "Skipped (use .md, .txt, or .pdf): " + skipped.join(", "), "bad");
+    } else if (dt.files.length) {
+      status($("uploadStatus"), "");
+    }
+  }
+
+  function setProgress(loaded, total) {
+    var bar = $("uploadProgress");
+    var span = bar.firstElementChild;
+    if (!total) {
+      bar.hidden = true;
+      span.style.width = "0%";
+      return;
+    }
+    bar.hidden = false;
+    span.style.width = Math.max(4, Math.round((loaded / total) * 100)) + "%";
+  }
+
+  function uploadForm(form, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/notes/upload");
+      xhr.withCredentials = true;
+      xhr.upload.onprogress = function (event) {
+        if (event.lengthComputable && onProgress) onProgress(event.loaded, event.total);
+      };
+      xhr.onload = function () {
+        var body = {};
+        try { body = JSON.parse(xhr.responseText); } catch (err) {}
+        resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, body: body });
+      };
+      xhr.onerror = function () { reject(new Error("Network error. Try again.")); };
+      xhr.send(form);
+    });
+  }
+
+  $("uploadForm").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var out = $("uploadStatus");
+    var subject = currentSubject();
+    var files = $("uploadFiles").files;
+    if (!subject) return status(out, "Create or choose a subject first.", "bad");
+    if (!files.length) return status(out, "Drop or choose at least one file.", "bad");
+    var form = new FormData();
+    form.append("subject", subject);
+    for (var i = 0; i < files.length; i++) form.append("files", files[i], files[i].name);
+    $("uploadBtn").disabled = true;
+    status(out, "Uploading " + files.length + " file" + (files.length === 1 ? "" : "s") + " to " + subject + "…");
+    setProgress(0, 1);
+    try {
+      var res = await uploadForm(form, setProgress);
+      var body = res.body || {};
+      var saved = (body.saved || []).length;
+      var errors = body.errors || [];
+      if (!res.ok && !saved) throw new Error(body.error || errors.join("; ") || "Upload failed (HTTP " + res.status + ")");
+      var msg = "Saved " + saved + " file" + (saved === 1 ? "" : "s") + " to " + subject + ".";
+      if (errors.length) msg += " Skipped: " + errors.join("; ");
+      status(out, msg, errors.length ? "bad" : "good");
+      $("uploadFiles").value = "";
+      renderFileList();
+      rememberSubject(subject);
+      await loadLibrary();
+    } catch (err) {
+      status(out, err.message, "bad");
+    } finally {
+      setProgress(0, 0);
+      $("uploadBtn").disabled = !currentSubject();
+    }
+  });
+
+  var zone = $("dropZone");
+  zone.addEventListener("click", function (event) {
+    if (event.target === $("uploadFiles")) return;
+    $("uploadFiles").click();
+  });
+  zone.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      $("uploadFiles").click();
+    }
+  });
+  $("uploadFiles").addEventListener("click", function (event) { event.stopPropagation(); });
+  $("uploadFiles").addEventListener("change", function () { setFiles($("uploadFiles").files); });
+  zone.addEventListener("dragover", function (event) {
+    event.preventDefault();
+    zone.classList.add("drag");
+  });
+  zone.addEventListener("dragleave", function (event) {
+    if (!zone.contains(event.relatedTarget)) zone.classList.remove("drag");
+  });
+  zone.addEventListener("drop", function (event) {
+    event.preventDefault();
+    zone.classList.remove("drag");
+    if (event.dataTransfer && event.dataTransfer.files.length) setFiles(event.dataTransfer.files);
+  });
+  $("libraryView").addEventListener("dragover", function (event) { event.preventDefault(); });
+  $("libraryView").addEventListener("drop", function (event) { event.preventDefault(); });
+
+  $("uploadSubject").addEventListener("change", function () {
+    rememberSubject(currentSubject());
+    updateUploadTarget();
+  });
+
+  $("newSubjectBtn").addEventListener("click", function () { openNewSubject(false); });
+  $("newSubjectCreate").addEventListener("click", function () { createSubject(); });
+  $("newSubjectCancel").addEventListener("click", closeNewSubject);
+  $("newSubjectName").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      createSubject();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeNewSubject();
+    }
+  });
+
+  $("editForm").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var out = $("editStatus");
+    var path = editing;
+    if (!path) {
+      var subject = $("editSubject").value.trim();
+      var name = $("editName").value.trim();
+      if (!subject || !name) return status(out, "Fill in a subject and a file name.", "bad");
+      if (!/\.(md|markdown|txt)$/i.test(name)) name += ".md";
+      path = subject + "/" + name;
+      if (exists(path)) return status(out, "A note with that name already exists in " + subject + ".", "bad");
+    }
+    try {
+      await api("/api/notes/file?path=" + enc(path), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: $("editText").value }),
+      });
+      rememberSubject(path.split("/")[0]);
+      await loadLibrary();
+      location.hash = "view=" + enc(path);
+    } catch (err) {
+      status(out, err.message, "bad");
+    }
+  });
+
+  $("searchForm").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var out = $("searchResults");
+    var query = $("searchQuery").value.trim();
+    if (!query) { out.innerHTML = ""; return; }
+    var params = new URLSearchParams({ q: query });
+    if ($("searchSubject").value) params.set("subject", $("searchSubject").value);
+    try {
+      var hits = (await api("/api/notes/search?" + params)).hits;
+      out.innerHTML = hits.length
+        ? '<ol class="hits">' + hits.map(function (h) {
+            var text = h.text.length > 320 ? h.text.slice(0, 320) + "…" : h.text;
+            return '<li><a href="#view=' + enc(h.path) + '">' + esc(h.title) + "</a>" +
+              '<span class="meta">' + esc(h.subject) + (h.where ? " › " + esc(h.where) : "") +
+              " · score " + h.score + "</span><p>" + esc(text) + "</p></li>";
+          }).join("") + "</ol>"
+        : '<p class="empty">No matches.</p>';
+    } catch (err) {
+      out.innerHTML = '<p class="status bad">' + esc(err.message) + "</p>";
+    }
+  });
+
+  document.addEventListener("click", async function (event) {
+    var el = event.target.closest("[data-action]");
+    if (!el) return;
+    if (el.dataset.action === "new") {
+      location.hash = "new=" + enc(currentSubject());
+    } else if (el.dataset.action === "trash") {
+      var path = el.dataset.path;
+      if (!window.confirm("Move " + path + " to the notes trash folder?")) return;
+      try {
+        await api("/api/notes/file?path=" + enc(path), { method: "DELETE" });
+        await loadLibrary();
+        location.hash = "";
+      } catch (err) {
+        status($("viewStatus"), err.message, "bad");
+      }
+    }
+  });
+
+  window.addEventListener("hashchange", route);
+  loadLibrary().then(route, function (err) { status($("uploadStatus"), err.message, "bad"); });
+})();

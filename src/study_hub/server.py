@@ -19,6 +19,7 @@ from study_hub.chat import close_chat, delete_history, get_history, post_chat, s
 from study_hub.config import COOKIE_NAME, Config
 from study_hub.proxy_protocol import ProxyProtocolTLSSite
 from study_hub.db import Database
+from study_hub.notes import NoteError, NotesStore
 from study_hub.static_tool import get_store, put_store, send_static_file
 from study_hub.tools import Tool, ToolContext, get_tool, load_tools, resolve_callable
 
@@ -28,10 +29,11 @@ CFG = web.AppKey("cfg", Config)
 DB = web.AppKey("db", Database)
 AUTH = web.AppKey("auth", Auth)
 TOOLS = web.AppKey("tools", list)
+NOTES = web.AppKey("notes", NotesStore)
 REQ_USER = web.RequestKey("user", User | None)
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
-
-
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_NOTE_TEXT_BYTES = 4 * 1024 * 1024
 def current_user(request: web.Request) -> User | None:
     return request.get(REQ_USER)
 
@@ -41,6 +43,19 @@ def require_user(request: web.Request) -> User:
     if user is None:
         raise web.HTTPUnauthorized(text=json.dumps({"error": "login required"}), content_type="application/json")
     return user
+
+
+def require_admin(request: web.Request) -> User:
+    user = require_user(request)
+    if not user.is_admin:
+        raise web.HTTPForbidden(text=json.dumps({"error": "admin only"}), content_type="application/json")
+    return user
+
+
+def materials_nav(user: User | None) -> str:
+    if user is None or not user.is_admin:
+        return ""
+    return "<a class='materials' href='/notes'>Materials</a>"
 
 
 def hostname_of(request: web.Request) -> str:
@@ -154,7 +169,7 @@ async def page_home(request: web.Request) -> web.StreamResponse:
     user = current_user(request)
     if user is None:
         raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
-    cards = []
+    cards: list[str] = []
     for tool in request.app[TOOLS]:
         cards.append(
             "<a class='card' href='/t/{id}/'>"
@@ -173,6 +188,7 @@ async def page_home(request: web.Request) -> web.StreamResponse:
         "home.html",
         username=_esc(user.username),
         admin=" <span class='pill'>admin</span>" if user.is_admin else "",
+        materials=materials_nav(user),
         cards="\n".join(cards),
     )
     return web.Response(text=body, content_type="text/html")
@@ -315,6 +331,163 @@ async def api_health(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "service": "study-hub"})
 
 
+# --------------------------------------------------------------------------- notes (admin only)
+
+
+async def page_notes(request: web.Request) -> web.StreamResponse:
+    user = current_user(request)
+    if user is None:
+        raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
+    if not user.is_admin:
+        raise web.HTTPForbidden(text="The notes library is open to the admin account only.")
+    return web.Response(
+        text=render("notes.html", username=_esc(user.username), materials=materials_nav(user)),
+        content_type="text/html",
+    )
+
+
+def _note_error(exc: NoteError) -> web.Response:
+    return web.json_response({"error": str(exc)}, status=400)
+
+
+async def _read_capped(request: web.Request, limit: int) -> bytes:
+    data = bytearray()
+    async for chunk in request.content.iter_chunked(64 * 1024):
+        data.extend(chunk)
+        if len(data) > limit:
+            raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=len(data))
+    return bytes(data)
+
+
+async def api_notes_list(request: web.Request) -> web.Response:
+    require_admin(request)
+    store = request.app[NOTES]
+    subjects, notes = await asyncio.to_thread(lambda: (store.subjects(), store.notes()))
+    groups: dict[str, list[dict]] = {name: [] for name in subjects}
+    for note in notes:
+        groups.setdefault(note.subject, []).append(note.public())
+    return web.json_response({"subjects": [{"name": k, "notes": v} for k, v in groups.items()]})
+
+
+async def api_notes_search(request: web.Request) -> web.Response:
+    require_admin(request)
+    query = request.query.get("q", "")
+    subject = request.query.get("subject") or None
+    hits = await asyncio.to_thread(request.app[NOTES].search, query, subject, 20)
+    return web.json_response(
+        {
+            "hits": [
+                {
+                    "path": h.section.path,
+                    "subject": h.section.subject,
+                    "title": h.section.title,
+                    "where": h.section.where,
+                    "text": h.section.text,
+                    "score": round(h.score, 2),
+                }
+                for h in hits
+            ]
+        }
+    )
+
+
+async def api_notes_file_get(request: web.Request) -> web.Response:
+    require_admin(request)
+    store = request.app[NOTES]
+    path = request.query.get("path", "")
+    try:
+        info, text = await asyncio.to_thread(lambda: (store.info(path), store.text(path)))
+    except NoteError as exc:
+        return _note_error(exc)
+    return web.json_response({**info.public(), "text": text})
+
+
+async def api_notes_raw(request: web.Request) -> web.StreamResponse:
+    require_admin(request)
+    try:
+        path = request.app[NOTES].resolve(request.query.get("path", ""))
+    except NoteError as exc:
+        raise web.HTTPNotFound(text=str(exc)) from exc
+    if not path.is_file():
+        raise web.HTTPNotFound(text="No note at that path.")
+    is_pdf = path.suffix.lower() == ".pdf"
+    headers = {
+        "Content-Type": "application/pdf" if is_pdf else "text/plain; charset=utf-8",
+        "Content-Disposition": "inline",
+        # The browser's PDF viewer needs a looser CSP than the hub pages.
+        "Content-Security-Policy": "frame-ancestors 'none'" if is_pdf else "default-src 'none'",
+    }
+    return web.FileResponse(path, headers=headers)
+
+
+async def api_notes_file_put(request: web.Request) -> web.Response:
+    require_admin(request)
+    try:
+        body = json.loads(await _read_capped(request, MAX_NOTE_TEXT_BYTES))
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+        return web.json_response({"error": "JSON body with a text field required"}, status=400)
+    try:
+        info = await asyncio.to_thread(request.app[NOTES].save_text, request.query.get("path", ""), body["text"])
+    except NoteError as exc:
+        return _note_error(exc)
+    return web.json_response({"ok": True, "note": info.public()})
+
+
+async def api_notes_create_subject(request: web.Request) -> web.Response:
+    require_admin(request)
+    try:
+        body = json.loads(await _read_capped(request, 4096))
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("name"), str):
+        return web.json_response({"error": "JSON body with a name field required"}, status=400)
+    try:
+        name = await asyncio.to_thread(request.app[NOTES].create_subject, body["name"])
+    except NoteError as exc:
+        return _note_error(exc)
+    return web.json_response({"ok": True, "name": name}, status=201)
+
+
+async def api_notes_upload(request: web.Request) -> web.Response:
+    require_admin(request)
+    if not request.content_type.startswith("multipart/"):
+        return web.json_response({"error": "multipart form required"}, status=400)
+    reader = await request.multipart()
+    subject, files, total = "", [], 0
+    while (part := await reader.next()) is not None:
+        if part.name == "subject":
+            subject = await part.text()
+        elif part.name == "files" and part.filename:
+            data = bytearray()
+            while chunk := await part.read_chunk(64 * 1024):
+                data.extend(chunk)
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD_BYTES, actual_size=total)
+            files.append((part.filename, bytes(data)))
+    if not files:
+        return web.json_response({"error": "Choose at least one file."}, status=400)
+    store = request.app[NOTES]
+    saved, errors = [], []
+    for name, data in files:
+        try:
+            saved.append((await asyncio.to_thread(store.save_upload, subject, name, data)).public())
+        except NoteError as exc:
+            errors.append(f"{name}: {exc}")
+    return web.json_response({"saved": saved, "errors": errors}, status=200 if saved else 400)
+
+
+async def api_notes_file_delete(request: web.Request) -> web.Response:
+    require_admin(request)
+    try:
+        moved = await asyncio.to_thread(request.app[NOTES].trash, request.query.get("path", ""))
+    except NoteError as exc:
+        return _note_error(exc)
+    return web.json_response({"ok": True, "trashed": moved})
+
+
 # --------------------------------------------------------------------------- tools
 
 
@@ -345,6 +518,7 @@ async def tool_page(request: web.Request) -> web.StreamResponse:
             name=_esc(tool.name),
             description=_esc(tool.description or ""),
             username=_esc(user.username),
+            materials=materials_nav(user),
         ),
         content_type="text/html",
     )
@@ -427,6 +601,8 @@ def make_app(config: Config | None = None) -> web.Application:
     db = Database(cfg.db_path)
     auth = Auth(db, cfg)
     tools = load_tools(cfg.tools_dir, extra_dirs=cfg.tools_extra_dirs)
+    cfg.notes_root.mkdir(parents=True, exist_ok=True)
+    notes = NotesStore(cfg.notes_root, cfg.notes_cache_dir)
 
     @web.middleware
     async def guard(
@@ -459,6 +635,7 @@ def make_app(config: Config | None = None) -> web.Application:
     app[DB] = db
     app[AUTH] = auth
     app[TOOLS] = tools
+    app[NOTES] = notes
     setup_chat(app, cfg)
 
     app.add_routes(
@@ -479,6 +656,15 @@ def make_app(config: Config | None = None) -> web.Application:
             web.post("/api/chat/{tool_id}", api_chat),
             web.get("/api/chat/{tool_id}/history", api_chat_history),
             web.delete("/api/chat/{tool_id}/history", api_chat_clear),
+            web.get("/notes", page_notes),
+            web.get("/api/notes", api_notes_list),
+            web.post("/api/notes/subjects", api_notes_create_subject),
+            web.get("/api/notes/search", api_notes_search),
+            web.get("/api/notes/file", api_notes_file_get),
+            web.put("/api/notes/file", api_notes_file_put),
+            web.delete("/api/notes/file", api_notes_file_delete),
+            web.get("/api/notes/raw", api_notes_raw),
+            web.post("/api/notes/upload", api_notes_upload),
             web.static("/static", STATIC_DIR),
         ]
     )
@@ -527,8 +713,16 @@ def main(argv: list[str] | None = None) -> None:
         ssl_ctx = make_ssl_context(cfg.tls_cert, cfg.tls_key)
         tls_host = tls_listen_host(cfg, host)
         urls.append(f"https://{tls_host}:{cfg.tls_port}/")
+    mcp_app = None
+    if cfg.mcp_enabled:
+        from study_hub.mcp_server import make_mcp_app
+
+        mcp_app = make_mcp_app(cfg, app[DB], app[NOTES])
+        urls.append(f"http://{cfg.mcp_bind}:{cfg.mcp_port}/mcp (MCP, public as {cfg.mcp_public_url}/mcp)")
+    elif cfg.mcp_public_url:
+        log.warning("STUDY_HUB_MCP_PUBLIC_URL is set without STUDY_HUB_MCP_OWNER_LOGIN; MCP stays off")
     log.info("study-hub listening on %s (data=%s)", ", ".join(urls), cfg.data_dir)
-    if ssl_ctx is None and len(ports) == 1:
+    if ssl_ctx is None and len(ports) == 1 and mcp_app is None:
         web.run_app(app, host=host, port=port, print=None)
         return
 
@@ -555,9 +749,16 @@ def main(argv: list[str] | None = None) -> None:
                 loop.add_signal_handler(signal.SIGHUP, _reload_cert)
             except (NotImplementedError, RuntimeError):
                 log.warning("SIGHUP cert reload is not available on this platform")
+        mcp_runner = None
+        if mcp_app is not None:
+            mcp_runner = web.AppRunner(mcp_app)
+            await mcp_runner.setup()
+            await web.TCPSite(mcp_runner, cfg.mcp_bind, cfg.mcp_port).start()
         try:
             await asyncio.Event().wait()
         finally:
+            if mcp_runner is not None:
+                await mcp_runner.cleanup()
             await runner.cleanup()
 
     asyncio.run(serve())

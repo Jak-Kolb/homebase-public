@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Study Hub — Materials</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">Study Hub</a>
+  <div class="who">
+    {{materials}}
+    <span>{{username}}</span> <span class="pill">admin</span>
+    <form method="post" action="/logout" class="inline">
+      <button type="submit" class="text">Log out</button>
+    </form>
+  </div>
+</header>
+
+<main class="wrap wide" id="libraryView">
+  <p class="crumbs"><a href="/">← Your tools</a></p>
+  <h1>Materials</h1>
+  <p class="lede">Markdown, text, and PDF notes by subject. Claude's notes connector searches and reads this same library.</p>
+
+  <section class="box" id="addNotes">
+    <h2>Add notes</h2>
+
+    <div class="subject-picker" id="subjectPicker">
+      <label for="uploadSubject">Subject
+        <select id="uploadSubject" required></select>
+      </label>
+      <button type="button" class="secondary" id="newSubjectBtn">+ New subject</button>
+    </div>
+
+    <p class="hint" id="noSubjectHint" hidden>No subjects yet. Name one to start adding notes.</p>
+
+    <div id="newSubjectRow" hidden>
+      <label for="newSubjectName">New subject name
+        <input id="newSubjectName" maxlength="64" placeholder="e.g. SCI 101" autocomplete="off">
+      </label>
+      <div class="row">
+        <button type="button" id="newSubjectCreate">Create</button>
+        <button type="button" class="secondary" id="newSubjectCancel">Cancel</button>
+      </div>
+      <p class="status" id="newSubjectStatus" role="status"></p>
+    </div>
+
+    <form id="uploadForm">
+      <div id="dropZone" class="dropzone" tabindex="0" role="button" aria-controls="uploadFiles" aria-label="Drop files here, or click to browse">
+        <input id="uploadFiles" type="file" multiple accept=".md,.markdown,.txt,.pdf,text/markdown,text/plain,application/pdf">
+        <p class="drop-title">Drop files here, or click to browse</p>
+        <p class="drop-meta">Markdown, text, or PDF · goes into <strong id="uploadTarget">a subject</strong></p>
+        <ul id="fileList" class="file-list" hidden></ul>
+        <div id="uploadProgress" class="progress" hidden><span></span></div>
+      </div>
+      <div class="row">
+        <button type="submit" id="uploadBtn">Upload</button>
+        <button type="button" class="secondary" data-action="new">Write a note</button>
+      </div>
+      <p class="status" id="uploadStatus" role="status"></p>
+    </form>
+    <datalist id="subjectList"></datalist>
+  </section>
+
+  <section class="box">
+    <h2>Search</h2>
+    <form id="searchForm" class="searchbar">
+      <input type="search" id="searchQuery" placeholder="Search notes" aria-label="Search notes">
+      <select id="searchSubject" aria-label="Subject"><option value="">All subjects</option></select>
+      <button type="submit">Search</button>
+    </form>
+    <div id="searchResults"></div>
+  </section>
+
+  <div id="library"></div>
+</main>
+
+<main class="wrap wide" id="noteView" hidden>
+  <p class="crumbs"><a href="#">← Materials</a></p>
+  <div class="viewer-head">
+    <div>
+      <h1 id="viewTitle"></h1>
+      <p class="meta" id="viewMeta"></p>
+    </div>
+    <div class="row" id="viewActions"></div>
+  </div>
+  <p class="status" id="viewStatus" role="status"></p>
+  <article class="note-body" id="viewBody"></article>
+</main>
+
+<main class="wrap wide" id="editView" hidden>
+  <p class="crumbs"><a href="#">← Materials</a></p>
+  <h1 id="editTitle">New note</h1>
+  <p class="meta" id="editPath"></p>
+  <form id="editForm">
+    <div class="split" id="editNameRow">
+      <label>Subject
+        <input id="editSubject" list="subjectList" maxlength="64" placeholder="e.g. CHEM 201" autocomplete="off">
+      </label>
+      <label>File name
+        <input id="editName" maxlength="128" placeholder="lecture-05.md" autocomplete="off">
+      </label>
+    </div>
+    <label>Markdown
+      <textarea id="editText" rows="22"></textarea>
+    </label>
+    <div class="row">
+      <button type="submit">Save</button>
+      <a class="button secondary" href="#">Cancel</a>
+    </div>
+    <p class="status" id="editStatus" role="status"></p>
+  </form>
+</main>
+
+<script src="/static/vendor/marked.min.js"></script>
+<script src="/static/notes.js"></script>
+</body>
+</html>
