@@ -325,3 +325,6 @@ html.sh-chat-resizing iframe { pointer-events: none; }
 .sh-chat-sources li { margin: 2px 0; overflow-wrap: anywhere; }
 .sh-chat-sources a { color: #8ab4f8; text-decoration: none; font-weight: 600; }
 .sh-chat-sources a:hover { text-decoration: underline; }
+.sh-chat-cite { font-size: 0.72em; line-height: 0; margin-left: 1px; color: #8ab4f8; }
+.sh-chat-cite a { color: #8ab4f8; text-decoration: none; font-weight: 650; padding: 0 1px; }
+.sh-chat-cite a:hover { text-decoration: underline; }

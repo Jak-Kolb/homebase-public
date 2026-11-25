@@ -39,6 +39,11 @@ class User:
     username: str
     is_admin: bool
     created_at: str
+    materials: bool = False  # granted read access to the Materials page
+
+    @property
+    def can_read_materials(self) -> bool:
+        return self.is_admin or self.materials
 
 
 def now() -> datetime:
@@ -97,6 +102,7 @@ def _row_user(row) -> User:
         username=row["username"],
         is_admin=bool(row["is_admin"]),
         created_at=row["created_at"],
+        materials=bool(row["materials"]) if "materials" in row.keys() else False,
     )
 
 
@@ -242,6 +248,17 @@ class Auth:
             raise AuthError("No such user.", status=404)
         with self.db.connect() as conn:
             conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (1 if is_admin else 0, user.id))
+        updated = self.get_user(user.id)
+        assert updated is not None
+        return updated
+
+    def set_materials(self, username: str, allowed: bool = True) -> User:
+        """Grant or revoke reading the Materials page (her own highlights, notes and tutor chat)."""
+        user = self.get_user_by_name(normalize_username(username))
+        if user is None:
+            raise AuthError("No such user.", status=404)
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE users SET materials = ? WHERE id = ?", (1 if allowed else 0, user.id))
         updated = self.get_user(user.id)
         assert updated is not None
         return updated

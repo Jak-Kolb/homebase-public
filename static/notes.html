@@ -7,12 +7,12 @@
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/chat_widget.css">
 </head>
-<body>
+<body class="{{body_class}}">
 <header class="top">
   <a class="brand" href="/">Study Hub</a>
   <div class="who">
     {{materials}}
-    <span>{{username}}</span> <span class="pill">admin</span>
+    <span>{{username}}</span> {{role_pill}}
     <form method="post" action="/logout" class="inline">
       <button type="submit" class="text">Log out</button>
     </form>
@@ -24,7 +24,7 @@
   <h1>Materials</h1>
   <p class="lede">Markdown, text, and PDF notes by subject. Claude's notes connector searches and reads this same library.</p>
 
-  <section class="box" id="addNotes">
+  <section class="box" id="addNotes" {{add_hidden}}>
     <h2>Add notes</h2>
 
     <div class="subject-picker" id="subjectPicker">
@@ -116,6 +116,7 @@
 </main>
 
 <script src="/static/vendor/marked.min.js"></script>
+<script type="module" src="/static/notes-pdf.js"></script>
 <script src="/static/notes.js"></script>
 <script src="/static/chat_widget.js" data-tool-id="notes" data-tool-name="Materials"></script>
 </body>

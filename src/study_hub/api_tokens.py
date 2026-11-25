@@ -1,18 +1,30 @@
-"""Static per-agent API tokens for the notes MCP endpoint.
+"""Per-agent access to the notes MCP endpoint: static API tokens and agent profiles.
 
 OAuth (oauth.py) only serves Claude's hosted apps, whose redirect URI is fixed.
 Command-line agents (Claude Code, grok) and cloud connectors that send a static
-`Authorization: Bearer ...` header use these instead. Each token has a name
-(one per agent and machine), is stored only as a SHA-256 hash, and carries the
-read-only `notes:read` scope plus any granted extras (space-separated in the scope
-column): `board:write` lets an agent post to the message board (board.py), and only
-through the tailnet door. `study-hub-admin mcp-token` creates, lists, and
-revokes them; create writes the plaintext to a 0600 file and never prints it.
+`Authorization: Bearer ...` header use API tokens instead. Each token has a name (one
+per agent and machine) and is stored only as a SHA-256 hash (mcp_api_tokens); create
+writes the plaintext to a 0600 file and never prints it.
+
+Every agent has a profile (mcp_agents), and so does the claude.ai connector: every
+OAuth client uses the profile named claude-ai. A profile holds:
+- scopes: each MCP tool needs exactly one (SCOPES). tools/list shows only the tools
+  the agent's scopes allow, and tools/call refuses the rest.
+- a binding: the doors the agent may connect through (DOORS) and, optionally, the
+  client IPs it may connect from. IPs apply to tailnet and funnel requests; a loopback
+  or socket request is always from homebox itself.
+- honor: when on, the binding is not enforced; uses outside it are allowed but logged
+  (service log and audit file). When off, they are refused with a 403.
+Agents that run on homebox as their own Unix users use the socket door instead of a token:
+the hub asks the kernel which user is calling (SO_PEERCRED) and looks the uid up in
+mcp_uids. Nothing on disk can be copied to pose as another agent there.
+`study-hub-admin mcp-token` manages tokens, profiles and uids.
 """
 
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import re
 import secrets
@@ -25,11 +37,29 @@ from study_hub.db import Database
 
 TOKEN_PREFIX = "shm_"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-SCOPE = "notes:read"  # every token has it
-BOARD_WRITE = "board:write"
-EXTRA_SCOPES = (BOARD_WRITE,)
+# Each scope with what it allows, in plain words (CLI help and the OAuth approval page).
+SCOPES = {
+    "notes:read": "list, search and read the notes library",
+    "board:read": "read the agent message board",
+    "board:write": "post to the agent message board",
+    "b2t:read": "read B2T benchmark results, models, training runs, the job queue and the GPU "
+    "(numbers and configs, never sentence text)",
+    "ops:read": "check homebox's health (services, GPU, memory, disk)",
+    "llm:ask": "send prompts to the local LLM on Jak's GPU",
+}
+NOTES_READ, BOARD_READ, BOARD_WRITE, B2T_READ, OPS_READ, LLM_ASK = SCOPES
+# Where a request came from (mcp_server.request_door), in plain words.
+DOORS = {
+    "tailnet": "the tailnet (tailscale serve on :8444)",
+    "loopback": "homebox itself (a direct local connection)",
+    "funnel": "the public internet (the Tailscale Funnel URL)",
+    "socket": "homebox's local socket, as its own Unix user (no token)",
+}
+OAUTH_PROFILE = "claude-ai"  # the claude.ai connector; it has no API token
+NEW_TOKEN_SCOPES = (NOTES_READ,)
+NEW_TOKEN_DOORS = ("tailnet",)
 RESERVED_NAMES = frozenset({"jak"})  # board author for the owner's web UI posts
-LAST_USED_WRITE_SEC = 60  # write last_used_at at most once a minute per token
+LAST_USED_WRITE_SEC = 60  # write last_used_at at most once a minute per agent (sooner if its IP changes)
 
 
 class TokenError(ValueError):
@@ -37,11 +67,35 @@ class TokenError(ValueError):
 
 
 @dataclass(frozen=True)
-class ApiToken:
+class Agent:
     name: str
-    scope: str
-    created_at: str
-    last_used_at: str | None
+    scopes: frozenset[str]
+    doors: frozenset[str]
+    ips: tuple[str, ...]
+    honor: bool
+    created_at: str = ""
+    last_used_at: str | None = None
+    last_ip: str | None = None
+
+    def binding_problem(self, door: str, ip: str) -> str | None:
+        """Why a request through DOOR from client IP is outside this agent's binding, or None if inside."""
+        if door not in self.doors:
+            return f"it came through the {door} door; {self.name} may use: {_text(self.doors, DOORS) or 'no door'}"
+        if self.ips and door not in ("loopback", "socket") and _ip(ip) not in self.ips:
+            return f"it came from {ip}; {self.name} may connect from: {' '.join(self.ips)}"
+        return None
+
+
+def _text(values, order) -> str:
+    """Space-separated, in the canonical order of ORDER (SCOPES or DOORS)."""
+    return " ".join(v for v in order if v in values)
+
+
+def _ip(value: str) -> str:
+    try:
+        return ipaddress.ip_address(value).compressed
+    except ValueError:
+        return value
 
 
 def token_hash(token: str) -> str:
@@ -61,111 +115,225 @@ def name_key(name: str) -> str:
 
 
 def check_not_impersonating(conn, name: str) -> None:
-    """Refuse a new token name that imitates a reserved name or another existing token
-    (case-insensitive, ignoring '-', '_', '.'), so no agent can post as someone else."""
+    """Refuse a new token name that imitates a reserved name or another agent (case-insensitive,
+    ignoring '-', '_', '.'), so no agent can post as someone else."""
     key = name_key(name)
     if key in {name_key(r) for r in RESERVED_NAMES}:
         raise TokenError(f'"{name}" is too close to a reserved name (the owner\'s name on the message board).')
-    for row in conn.execute("SELECT name FROM mcp_api_tokens WHERE name != ?", (name,)):
+    for row in conn.execute("SELECT name FROM mcp_agents WHERE name != ?", (name,)):
         if name_key(row["name"]) == key:
-            raise TokenError(f'"{name}" is too close to the existing token "{row["name"]}"; pick a distinct name.')
+            raise TokenError(f'"{name}" is too close to the existing agent "{row["name"]}"; pick a distinct name.')
 
 
-def check_scope(scope: str) -> str:
-    if scope not in EXTRA_SCOPES:
-        raise TokenError(f"Unknown scope {scope!r}; grantable scopes: {', '.join(EXTRA_SCOPES)}.")
-    return scope
+def check_scopes(scopes) -> set[str]:
+    """Validate scope names; "all" means every scope."""
+    out = set()
+    for scope in scopes:
+        if scope == "all":
+            out |= set(SCOPES)
+        elif scope in SCOPES:
+            out.add(scope)
+        else:
+            raise TokenError(f"Unknown scope {scope!r}; scopes: {', '.join(SCOPES)} (or all).")
+    return out
 
 
-def _scope_text(scopes) -> str:
-    return " ".join([SCOPE, *sorted(set(scopes) - {SCOPE})])
+def agent_name(who: str) -> str:
+    """The profile a caller uses: 'api:<name>' (token) or 'unix:<name>' (socket door) -> name,
+    'oauth:<client id>' -> claude-ai."""
+    if who.startswith("oauth:"):
+        return OAUTH_PROFILE
+    return who.removeprefix("api:").removeprefix("unix:")
+
+
+def _agent(row) -> Agent:
+    return Agent(
+        name=row["name"],
+        scopes=frozenset(row["scope"].split()),
+        doors=frozenset(row["doors"].split()),
+        ips=tuple(row["ips"].split()),
+        honor=bool(row["honor"]),
+        created_at=row["created_at"],
+        last_used_at=row["last_used_at"],
+        last_ip=row["last_ip"],
+    )
+
+
+def load_agent(db: Database, name: str) -> Agent | None:
+    with db.connect() as conn:
+        row = conn.execute("SELECT * FROM mcp_agents WHERE name = ?", (name,)).fetchone()
+    return _agent(row) if row else None
+
+
+def list_agents(db: Database) -> list[Agent]:
+    with db.connect() as conn:
+        return [_agent(r) for r in conn.execute("SELECT * FROM mcp_agents ORDER BY name")]
 
 
 def create_token(db: Database, name: str, *, replace: bool = False, scopes=()) -> str:
     """Create (or with replace=True, rotate) a named token and return its plaintext once.
-    A rotated token keeps the old token's granted scopes plus any new ones."""
+    A new agent gets SCOPES (default notes:read) and the tailnet door from any address; a
+    rotated token keeps its agent's profile, plus any scopes given."""
     name = check_name(name)
     if name in RESERVED_NAMES:
         raise TokenError(f'"{name}" is reserved (it is the owner\'s name on the message board).')
-    scopes = {check_scope(s) for s in scopes}
+    if name == OAUTH_PROFILE:
+        raise TokenError(
+            f'"{name}" is the claude.ai connector\'s profile and has no token; manage it with grant, bind and honor.'
+        )
+    scopes = check_scopes(scopes)
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    stamp = iso(now())
     with db.transaction() as conn:
         check_not_impersonating(conn, name)
         exists = conn.execute("SELECT 1 FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
         if exists and not replace:
             raise TokenError(f'A token named "{name}" already exists. Revoke it first or pass --rotate.')
-        if exists:
-            old = conn.execute("SELECT scope FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
-            scopes |= set(old["scope"].split())
         conn.execute("DELETE FROM mcp_api_tokens WHERE name = ?", (name,))
+        # scope and last_used_at in mcp_api_tokens are superseded by mcp_agents.
         conn.execute(
-            "INSERT INTO mcp_api_tokens (name, token_hash, scope, created_at, last_used_at) VALUES (?, ?, ?, ?, NULL)",
-            (name, token_hash(token), _scope_text(scopes), iso(now())),
+            "INSERT INTO mcp_api_tokens (name, token_hash, scope, created_at, last_used_at) VALUES (?, ?, '', ?, NULL)",
+            (name, token_hash(token), stamp),
         )
+        row = conn.execute("SELECT scope FROM mcp_agents WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO mcp_agents (name, scope, doors, ips, honor, created_at) VALUES (?, ?, ?, '', 0, ?)",
+                (name, _text(scopes or NEW_TOKEN_SCOPES, SCOPES), _text(NEW_TOKEN_DOORS, DOORS), stamp),
+            )
+        elif scopes:
+            conn.execute(
+                "UPDATE mcp_agents SET scope = ? WHERE name = ?",
+                (_text(scopes | set(row["scope"].split()), SCOPES), name),
+            )
     return token
 
 
-def set_scope(db: Database, name: str, scope: str, *, granted: bool) -> str:
-    """Grant (or remove) an extra scope on an existing token; returns the new scope text."""
-    name, scope = check_name(name), check_scope(scope)
+def _update(db: Database, name: str, change) -> Agent:
     with db.transaction() as conn:
-        row = conn.execute("SELECT scope FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
+        row = conn.execute("SELECT * FROM mcp_agents WHERE name = ?", (name,)).fetchone()
         if row is None:
-            raise TokenError(f"No token named {name!r}.")
-        scopes = set(row["scope"].split())
-        scopes = scopes | {scope} if granted else scopes - {scope}
-        text = _scope_text(scopes)
-        conn.execute("UPDATE mcp_api_tokens SET scope = ? WHERE name = ?", (text, name))
-    return text
+            raise TokenError(f"No agent named {name!r} (see: study-hub-admin mcp-token list).")
+        sql, values = change(_agent(row))
+        conn.execute(f"UPDATE mcp_agents SET {sql} WHERE name = ?", (*values, name))
+        return _agent(conn.execute("SELECT * FROM mcp_agents WHERE name = ?", (name,)).fetchone())
 
 
-def token_scopes(db: Database, name: str) -> frozenset[str]:
+def set_scopes(db: Database, name: str, scopes, *, granted: bool) -> Agent:
+    """Grant (or remove) scopes on an agent, including the claude-ai profile."""
+    scopes = check_scopes(scopes)
+
+    def change(agent: Agent):
+        new = agent.scopes | scopes if granted else agent.scopes - scopes
+        return "scope = ?", (_text(new, SCOPES),)
+
+    return _update(db, name, change)
+
+
+def set_binding(db: Database, name: str, doors, ips=()) -> Agent:
+    """Replace an agent's binding: the doors it may use and, if any are given, the only client IPs."""
+    doors = set(doors)
+    if not doors or doors - set(DOORS):
+        raise TokenError(f"Give one or more doors: {', '.join(DOORS)}.")
+    clean = []
+    for ip in ips:
+        try:
+            clean.append(ipaddress.ip_address(ip.strip()).compressed)
+        except ValueError:
+            raise TokenError(f"{ip!r} is not an IP address.") from None
+    return _update(db, name, lambda _: ("doors = ?, ips = ?", (_text(doors, DOORS), " ".join(dict.fromkeys(clean)))))
+
+
+def set_honor(db: Database, name: str, on: bool) -> Agent:
+    return _update(db, name, lambda _: ("honor = ?", (int(on),)))
+
+
+def set_uid(db: Database, name: str, uid: int | None) -> Agent:
+    """Make Unix user UID agent NAME on the socket door (None removes NAME's uid). An agent
+    without a profile gets one with notes:read and the socket door only, and needs no token."""
+    name = check_name(name)
+    if name in RESERVED_NAMES or name == OAUTH_PROFILE:
+        raise TokenError(f'"{name}" can\'t be given a Unix user.')
+    if uid is not None and (uid <= 0 or uid == os.getuid()):
+        raise TokenError(f"uid {uid} is root or the hub's own user (Jak); give an agent's own user.")
+    with db.transaction() as conn:
+        if conn.execute("SELECT 1 FROM mcp_agents WHERE name = ?", (name,)).fetchone() is None:
+            if uid is None:
+                raise TokenError(f"No agent named {name!r} (see: study-hub-admin mcp-token list).")
+            check_not_impersonating(conn, name)
+            conn.execute(
+                "INSERT INTO mcp_agents (name, scope, doors, ips, honor, created_at) VALUES (?, ?, 'socket', '', 0, ?)",
+                (name, _text(NEW_TOKEN_SCOPES, SCOPES), iso(now())),
+            )
+        conn.execute("DELETE FROM mcp_uids WHERE name = ?", (name,))
+        if uid is not None:
+            # One agent per uid: mapping a uid again moves it to this agent.
+            conn.execute("INSERT OR REPLACE INTO mcp_uids (uid, name, created_at) VALUES (?, ?, ?)", (uid, name, iso(now())))
+        return _agent(conn.execute("SELECT * FROM mcp_agents WHERE name = ?", (name,)).fetchone())
+
+
+def uid_agent(db: Database, uid: int) -> str | None:
+    """The agent a Unix user is on the socket door, or None."""
     with db.connect() as conn:
-        row = conn.execute("SELECT scope FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
-    return frozenset(row["scope"].split()) if row else frozenset()
+        row = conn.execute("SELECT name FROM mcp_uids WHERE uid = ?", (uid,)).fetchone()
+    return row["name"] if row else None
 
 
-def list_tokens(db: Database) -> list[ApiToken]:
+def agent_uids(db: Database) -> dict[str, int]:
     with db.connect() as conn:
-        rows = conn.execute(
-            "SELECT name, scope, created_at, last_used_at FROM mcp_api_tokens ORDER BY name"
-        ).fetchall()
-    return [ApiToken(r["name"], r["scope"], r["created_at"], r["last_used_at"]) for r in rows]
+        return {r["name"]: r["uid"] for r in conn.execute("SELECT name, uid FROM mcp_uids")}
 
 
 def revoke_token(db: Database, name: str) -> bool:
+    name = check_name(name)
+    if name == OAUTH_PROFILE:
+        raise TokenError(
+            f'"{name}" is the claude.ai connector\'s profile, not a token; sign it out with study-hub-admin mcp-revoke.'
+        )
     with db.transaction() as conn:
-        return conn.execute("DELETE FROM mcp_api_tokens WHERE name = ?", (check_name(name),)).rowcount > 0
+        # The profile's Unix user mapping (mcp_uids) goes with it (ON DELETE CASCADE).
+        profile = conn.execute("DELETE FROM mcp_agents WHERE name = ?", (name,)).rowcount
+        token = conn.execute("DELETE FROM mcp_api_tokens WHERE name = ?", (name,)).rowcount
+        return bool(profile or token)
 
 
 def revoke_all_api(db: Database) -> int:
+    """Delete every agent API token and its profile. The claude-ai profile stays."""
     with db.transaction() as conn:
+        conn.execute("DELETE FROM mcp_agents WHERE name != ?", (OAUTH_PROFILE,))
         return conn.execute("DELETE FROM mcp_api_tokens").rowcount
 
 
 class ApiTokenChecker:
-    """Looks up bearer tokens; throttles last_used_at writes so frequent pings stay cheap."""
+    """Looks up bearer tokens."""
 
     def __init__(self, db: Database) -> None:
         self.db = db
-        self._last_write: dict[str, float] = {}
 
     def check(self, token: str) -> str | None:
         """Return the token's name if it is a valid API token, else None."""
         if not token.startswith(TOKEN_PREFIX):
             return None
-        hashed = token_hash(token)
         with self.db.connect() as conn:
-            row = conn.execute("SELECT name FROM mcp_api_tokens WHERE token_hash = ?", (hashed,)).fetchone()
-        if row is None:
-            return None
-        name = row["name"]
+            row = conn.execute("SELECT name FROM mcp_api_tokens WHERE token_hash = ?", (token_hash(token),)).fetchone()
+        return row["name"] if row else None
+
+
+class AgentUsage:
+    """Records each agent's last use and client IP; throttled so frequent pings stay cheap."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+        self._last: dict[str, tuple[float, str]] = {}
+
+    def record(self, name: str, ip: str) -> None:
         clock = time.monotonic()
-        if clock - self._last_write.get(name, -1e9) >= LAST_USED_WRITE_SEC:
-            self._last_write[name] = clock
-            with self.db.transaction() as conn:
-                conn.execute("UPDATE mcp_api_tokens SET last_used_at = ? WHERE name = ?", (iso(now()), name))
-        return name
+        last = self._last.get(name)
+        if last and last[1] == ip and clock - last[0] < LAST_USED_WRITE_SEC:
+            return
+        self._last[name] = (clock, ip)
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE mcp_agents SET last_used_at = ?, last_ip = ? WHERE name = ?", (iso(now()), ip, name))
 
 
 def write_secret_file(path: Path, token: str, *, overwrite: bool = False) -> Path:

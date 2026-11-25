@@ -371,33 +371,55 @@
     updateMode();
   }
 
-  // Citations under an answer: links open the note on the Materials page.
+  // Citations: no list under answers. Inline [n] markers become small links that open the
+  // cited note; nothing is linked when the answer says the notes don't cover it.
   function addSources(bubble, info) {
     if (!info || typeof info !== "object" || !bubble.isConnected) return;
-    var next = bubble.nextSibling;
-    if (next && next.classList && next.classList.contains("sh-chat-sources")) next.remove();
-    var box = el("div", { class: "sh-chat-sources" });
-    var sources = Array.isArray(info.sources) ? info.sources : [];
-    var scope = info.subject ? " \u00b7 " + info.subject : "";
-    if (!sources.length) {
-      box.classList.add("miss");
-      box.appendChild(el("span", { text: "Not in your notes" + scope + ". Anything above is a general answer." }));
-    } else {
-      box.appendChild(el("div", { class: "sh-chat-sources-label", text: (info.tutor ? "Quizzing from your notes" : "From your notes") + scope }));
-      var list = el("ol");
-      sources.forEach(function (src) {
-        var url = String(src.url || "");
-        if (url.indexOf("/notes#view=") !== 0) return;
-        var link = el("a", { href: url, target: "_blank", rel: "noopener" });
-        link.textContent = "[" + src.n + "] " + (src.title || src.path || "note");
-        var item = el("li", {}, [link]);
-        var where = [src.where, src.path].filter(Boolean).join(" \u00b7 ");
-        if (where) item.appendChild(el("span", { text: " " + where }));
-        list.appendChild(item);
-      });
-      box.appendChild(list);
+    bubble.__notes = info;
+    linkCitations(bubble);
+  }
+
+  var NOT_COVERED = /^\s*(your )?notes don['\u2019]?t cover this/i;
+  var CITE = /[\[\u3010](\d{1,2}(?:\s*,\s*\d{1,2})*)[\]\u3011]/g;  // [2] or 【2】
+
+  function linkCitations(bubble) {
+    var info = bubble.__notes;
+    var byN = {};
+    (Array.isArray(info && info.sources) ? info.sources : []).forEach(function (src) {
+      var url = String(src.url || "");
+      if (url.indexOf("/notes#view=") !== 0) return;  // only links into the Materials page
+      byN[src.n] = src;
+    });
+    if (!Object.keys(byN).length || NOT_COVERED.test(bubble.textContent || "")) return;
+    var walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+    var hits = [];
+    for (var node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentNode.closest("a, code, pre, .sh-chat-cite")) continue;
+      CITE.lastIndex = 0;
+      if (CITE.test(node.nodeValue)) hits.push(node);
     }
-    bubble.parentNode.insertBefore(box, bubble.nextSibling);
+    hits.forEach(function (node) {
+      var frag = document.createDocumentFragment();
+      var text = node.nodeValue, last = 0;
+      text.replace(CITE, function (whole, nums, at) {
+        frag.appendChild(document.createTextNode(text.slice(last, at)));
+        last = at + whole.length;
+        var sup = el("sup", { class: "sh-chat-cite" });
+        nums.split(",").forEach(function (raw, i) {
+          var src = byN[Number(raw.trim())];
+          if (i) sup.appendChild(document.createTextNode(","));
+          if (!src) { sup.appendChild(document.createTextNode(raw.trim())); return; }
+          var link = el("a", { href: String(src.url), target: "_blank", rel: "noopener" });
+          link.textContent = String(src.n);
+          link.title = [src.title || src.path, src.where].filter(Boolean).join(" \u00b7 ");
+          sup.appendChild(link);
+        });
+        frag.appendChild(sup);
+        return whole;
+      });
+      frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    });
   }
 
   var abortCtl = null;
@@ -460,6 +482,7 @@
     }
     if (!bubble.isConnected) return;
     bubble.replaceChildren(renderMarkdown(text));
+    if (bubble.__notes) linkCitations(bubble);
     logEl.scrollTop = logEl.scrollHeight;
   }
 
@@ -620,6 +643,11 @@
     if (notesReady()) {
       payload.mode = tutorOn ? "tutor" : "ask";
       payload.notes_subject = notesSel.value || "";
+      // On a material page (/notes#view=<path>) the tutor can read "this chapter" directly.
+      var viewing = /^#view=(.+)$/.exec(location.hash || "");
+      if (viewing && location.pathname === "/notes") {
+        try { payload.notes_path = decodeURIComponent(viewing[1]); } catch (_) { /* bad hash */ }
+      }
     }
     try {
       var resp = await fetch("/api/chat/" + encodeURIComponent(toolId), {

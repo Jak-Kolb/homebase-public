@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS users (
     pin_salt BLOB NOT NULL,
     pin_hash BLOB NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    materials INTEGER NOT NULL DEFAULT 0   -- may read the Materials page (admins always can)
 );
 
 -- Notes citations shown under an assistant answer (chat.py / notes_grounding.py).
@@ -83,12 +84,71 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 );
 
 -- Static per-agent API tokens for the notes MCP endpoint (api_tokens.py), hashed.
+-- scope and last_used_at are superseded by mcp_agents and no longer read.
 CREATE TABLE IF NOT EXISTS mcp_api_tokens (
     name TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     scope TEXT NOT NULL,
     created_at TEXT NOT NULL,
     last_used_at TEXT
+);
+
+-- What each MCP agent may do and where it may connect from (api_tokens.py): one row per
+-- agent API token, plus the claude-ai profile that every OAuth client uses. scope, doors
+-- and ips are space-separated (empty ips = any address); honor = 1 logs uses outside the
+-- binding instead of refusing them.
+CREATE TABLE IF NOT EXISTS mcp_agents (
+    name TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    doors TEXT NOT NULL,
+    ips TEXT NOT NULL DEFAULT '',
+    honor INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    last_ip TEXT
+);
+
+-- Which Unix user is which agent on the local socket door (api_tokens.py, mcp_server.py):
+-- the kernel names the caller, so there is no token to copy.
+CREATE TABLE IF NOT EXISTS mcp_uids (
+    uid INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE REFERENCES mcp_agents(name) ON DELETE CASCADE,
+    created_at TEXT NOT NULL
+);
+
+-- Jak's approvals inbox (approvals.py). key dedupes a request: one row per key.
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,                       -- oauth | egress
+    key TEXT NOT NULL UNIQUE,
+    subject TEXT NOT NULL,                    -- a connector's name or a host
+    requester TEXT NOT NULL,                  -- an agent name, or claude.ai
+    status TEXT NOT NULL DEFAULT 'pending',   -- pending | approved | denied | used
+    created_at TEXT NOT NULL,
+    last_asked_at TEXT NOT NULL,
+    asks INTEGER NOT NULL DEFAULT 1,
+    decided_at TEXT,
+    decided_by TEXT,
+    note TEXT
+);
+
+-- Sites the agents' download proxy may reach beyond its built-in allowlist (approvals.py).
+CREATE TABLE IF NOT EXISTS egress_rules (
+    host TEXT NOT NULL,
+    agent TEXT NOT NULL,                      -- an agent name, or * for every agent
+    until TEXT,                               -- NULL = always
+    approval_id INTEGER,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (host, agent)
+);
+
+-- Board posts Jak deleted, kept whole (board.py), so the record of what agents said stays complete.
+CREATE TABLE IF NOT EXISTS board_deleted (
+    id INTEGER PRIMARY KEY,                   -- the post's original id
+    thread_id INTEGER NOT NULL,
+    post TEXT NOT NULL,                       -- the full row as JSON
+    deleted_at TEXT NOT NULL,
+    deleted_by TEXT NOT NULL
 );
 
 -- Agent message board (board.py). reply_to points at the thread's root post; replies
@@ -108,6 +168,23 @@ CREATE TABLE IF NOT EXISTS board_posts (
     via TEXT NOT NULL DEFAULT 'unknown'  -- mcp | web | cli (direct database write)
 );
 
+-- Highlights and text notes on Materials originals (annotations.py). path is the
+-- notes-library path; rects is JSON [[x, y, w, h], ...] normalized to the page.
+CREATE TABLE IF NOT EXISTS material_annotations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL,
+    page INTEGER NOT NULL,
+    kind TEXT NOT NULL,          -- highlight | note
+    color TEXT NOT NULL DEFAULT 'yellow',
+    rects TEXT NOT NULL,
+    quote TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE   -- whose highlight this is
+);
+
+CREATE INDEX IF NOT EXISTS idx_material_annotations_path ON material_annotations(path, page);
 CREATE INDEX IF NOT EXISTS idx_board_reply ON board_posts(reply_to, id);
 CREATE INDEX IF NOT EXISTS idx_board_activity ON board_posts(last_activity_at);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_client ON oauth_tokens(client_id);
@@ -133,10 +210,48 @@ class Database:
         self._migrate()
 
     def _migrate(self) -> None:
-        """Add columns that CREATE TABLE IF NOT EXISTS cannot add to an existing table."""
+        """Bring an existing database up to date: add columns that CREATE TABLE IF NOT EXISTS cannot
+        add to an existing table, and give older rows what newer tables expect."""
+        # Materials readers: a per-user flag, and highlights that belong to one user. Rows from
+        # before this belonged to the admin (the only account that could make them).
+        user_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(users)")}
+        if "materials" not in user_cols:
+            self._conn.execute("ALTER TABLE users ADD COLUMN materials INTEGER NOT NULL DEFAULT 0")
+        ann_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(material_annotations)")}
+        if "user_id" not in ann_cols:
+            self._conn.execute(
+                "ALTER TABLE material_annotations ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE"
+            )
+        self._conn.execute(
+            "UPDATE material_annotations SET user_id = (SELECT MIN(id) FROM users WHERE is_admin = 1) "
+            "WHERE user_id IS NULL"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_material_annotations_user ON material_annotations(user_id, path, page)"
+        )
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(board_posts)")}
         if "via" not in cols:
             self._conn.execute("ALTER TABLE board_posts ADD COLUMN via TEXT NOT NULL DEFAULT 'unknown'")
+        # Agent profiles came after the tokens. A token without one keeps what it could do before:
+        # every tool, from any door (board:write only if it had it). The token itself is unchanged.
+        legacy = self._conn.execute(
+            "SELECT name, scope, created_at, last_used_at FROM mcp_api_tokens "
+            "WHERE name NOT IN (SELECT name FROM mcp_agents)"
+        ).fetchall()
+        for row in legacy:
+            write = " board:write" if "board:write" in row["scope"].split() else ""
+            self._conn.execute(
+                "INSERT OR IGNORE INTO mcp_agents (name, scope, doors, ips, honor, created_at, last_used_at) "
+                "VALUES (?, ?, 'tailnet loopback funnel', '', 0, ?, ?)",
+                (row["name"], f"notes:read board:read{write} b2t:read ops:read llm:ask", row["created_at"],
+                 row["last_used_at"]),
+            )
+        # The claude.ai connector's profile starts with the reads it had, over Funnel, on honor.
+        self._conn.execute(
+            "INSERT OR IGNORE INTO mcp_agents (name, scope, doors, ips, honor, created_at) "
+            "VALUES ('claude-ai', 'notes:read board:read b2t:read ops:read', 'funnel', '', 1, "
+            "strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))"
+        )
 
     def close(self) -> None:
         with self._lock:

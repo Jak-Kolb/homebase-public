@@ -31,6 +31,7 @@ from study_hub.convert import (
     read_derived,
     reject_message,
 )
+from study_hub.pdf_view import drop_viewing, ensure_viewing_pdf, read_viewing_pdf
 from study_hub.retrieval import BM25, tokenize
 from study_hub.stemming import stem_all
 
@@ -153,14 +154,21 @@ def windows(text: str, size: int = SECTION_CHARS) -> list[str]:
     return pieces
 
 
+def _stem_if_new(section: Section) -> str:
+    stem = Path(section.path).stem
+    return "" if stem.lower() == section.title.lower() else stem
+
+
 class NotesStore:
     def __init__(self, root: Path, cache_dir: Path, start_worker: bool = False) -> None:
         self.root = root
         self.cache_dir = cache_dir
+        self.view_dir = cache_dir.parent / "notes_view"
         self._lock = threading.Lock()
+        self._view_lock = threading.Lock()
         self._index: tuple[tuple, list[Section], BM25, BM25] | None = None
         self._statuses: dict[str, IndexResult] = {}
-        self._queue: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+        self._queue: queue.SimpleQueue[tuple[str, str] | None] = queue.SimpleQueue()
         self._worker: threading.Thread | None = None
         if start_worker:
             self.start_worker()
@@ -271,13 +279,41 @@ class NotesStore:
             return
         with self._lock:
             self._statuses[rel] = IndexResult(status="indexing", title=path.stem)
-        self._queue.put(rel)
+        self._queue.put(("index", rel))
+
+    def enqueue_view(self, rel: str) -> None:
+        """Queue a viewing-copy build without changing index status."""
+        if self._worker is None:
+            return
+        path = self.root / rel
+        if kind_of(path.suffix) != "pdf":
+            return
+        self._queue.put(("view", rel))
+
+    def viewing_copy(self, rel: str, build: bool = False) -> Path | None:
+        """Path of a useful viewing PDF, or None to serve the original."""
+        try:
+            path = self.resolve(rel)
+        except NoteError:
+            return None
+        if kind_of(path.suffix) != "pdf" or not path.is_file():
+            return None
+        if build:
+            with self._view_lock:
+                return ensure_viewing_pdf(path, self.view_dir)
+        return read_viewing_pdf(path, self.view_dir)
 
     def start_worker(self) -> None:
         if self._worker is not None and self._worker.is_alive():
             return
         self._worker = threading.Thread(target=self._worker_loop, name="notes-index", daemon=True)
         self._worker.start()
+        try:
+            for note in self.notes():
+                if note.kind == "pdf":
+                    self.enqueue_view(note.path)
+        except Exception:
+            log.exception("failed to enqueue PDF viewing-copy backfill")
 
     def close(self) -> None:
         if self._worker is None:
@@ -288,13 +324,20 @@ class NotesStore:
 
     def _worker_loop(self) -> None:
         while True:
-            rel = self._queue.get()
-            if rel is None:
+            item = self._queue.get()
+            if item is None:
                 return
+            action, rel = item
             try:
-                self.index_now(rel)
+                if action == "index":
+                    self.index_now(rel)
+                if action in {"index", "view"}:
+                    path = self.root / rel
+                    if path.is_file() and kind_of(path.suffix) == "pdf":
+                        with self._view_lock:
+                            ensure_viewing_pdf(path, self.view_dir)
             except Exception:
-                log.exception("background index failed for %s", rel)
+                log.exception("background %s failed for %s", action, rel)
 
     def _status_for(self, rel: str, path: Path) -> IndexResult:
         kind = kind_of(path.suffix) or "file"
@@ -363,7 +406,8 @@ class NotesStore:
                 sections.extend(self._sections(info))
             except OSError as exc:
                 log.warning("skipping note %s: %s", info.path, exc)
-        docs = [tokenize(f"{s.title} {s.where} {s.text}") for s in sections]
+        # The file name is searchable too when it differs from the title ("CHAPTER 14.pdf").
+        docs = [tokenize(f"{s.title} {_stem_if_new(s)} {s.where} {s.text}") for s in sections]
         bm25 = BM25(docs)
         bm25_stem = BM25([stem_all(d) for d in docs])
         with self._lock:
@@ -446,6 +490,7 @@ class NotesStore:
         if not path.is_file():
             raise NoteError("No note at that path.")
         drop_derived(path, self.cache_dir)
+        drop_viewing(path, self.view_dir)
         rel_path = path.relative_to(self.root.resolve())
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         dest = self.root / TRASH_DIR / stamp / rel_path

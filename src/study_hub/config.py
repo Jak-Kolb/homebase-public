@@ -86,6 +86,9 @@ class Config:
     mcp_owner_login: str | None = None
     # Private hosts (host:port as clients send it) that may reach /mcp with a bearer token.
     mcp_extra_hosts: tuple[str, ...] = ()
+    # Old public hosts (e.g. the :10000 Funnel door) that still serve /mcp to bearer tokens,
+    # Funnel included, so existing connectors keep working after the public URL moves.
+    mcp_alias_hosts: tuple[str, ...] = ()
     # Opt-in JSONL audit of tool calls with their arguments (mcp_audit.py); None = off.
     mcp_audit_log: Path | None = None
     mcp_audit_max_bytes: int = 5 * 1024 * 1024
@@ -95,6 +98,15 @@ class Config:
     mcp_rate_auth_per_min: int = 30
     # Write-tool calls (board posts) per token per minute.
     board_rate_posts_per_min: int = 60
+    # Socket door for agents on homebox running as their own Unix users (mcp_server.py); None = off.
+    # Its folder should be group agents, setgid, so the socket gets that group (mode 0660).
+    mcp_socket: Path | None = None
+    # The Unix user of the agents' download proxy, the only caller of POST /egress/check.
+    egress_uid: int | None = None
+    # Where Jak decides approvals, named on the OAuth connect page.
+    approvals_url: str = "Study Hub's Approvals page (/approvals)"
+    # approverd's socket: agents' proposals, run only with Jak's code (approverd_client.py).
+    approverd_socket: Path = Path("/run/approverd/approverd.sock")
 
     @classmethod
     def from_env(cls) -> Config:
@@ -135,12 +147,19 @@ class Config:
             mcp_extra_hosts=tuple(
                 h.strip() for h in os.environ.get("STUDY_HUB_MCP_EXTRA_HOSTS", "").split(",") if h.strip()
             ),
+            mcp_alias_hosts=tuple(
+                h.strip() for h in os.environ.get("STUDY_HUB_MCP_ALIAS_HOSTS", "").split(",") if h.strip()
+            ),
             mcp_audit_log=_optional_path_from_env("STUDY_HUB_MCP_AUDIT_LOG"),
             mcp_audit_max_bytes=int(os.environ.get("STUDY_HUB_MCP_AUDIT_MAX_BYTES", str(5 * 1024 * 1024))),
             mcp_rate_token_per_min=int(os.environ.get("STUDY_HUB_MCP_RATE_TOKEN_PER_MIN", "600")),
             mcp_rate_ip_per_min=int(os.environ.get("STUDY_HUB_MCP_RATE_IP_PER_MIN", "1200")),
             mcp_rate_auth_per_min=int(os.environ.get("STUDY_HUB_MCP_RATE_AUTH_PER_MIN", "30")),
             board_rate_posts_per_min=int(os.environ.get("STUDY_HUB_BOARD_RATE_PER_MIN", "60")),
+            mcp_socket=_optional_path_from_env("STUDY_HUB_MCP_SOCKET"),
+            egress_uid=int(os.environ["STUDY_HUB_EGRESS_UID"]) if os.environ.get("STUDY_HUB_EGRESS_UID", "").strip() else None,
+            approvals_url=os.environ.get("STUDY_HUB_APPROVALS_URL", "").strip() or "Study Hub's Approvals page (/approvals)",
+            approverd_socket=_optional_path_from_env("STUDY_HUB_APPROVERD_SOCKET") or Path("/run/approverd/approverd.sock"),
         )
 
     @property

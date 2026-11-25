@@ -2,14 +2,25 @@
 
 Claude's custom connectors sign in with OAuth: dynamic client registration,
 authorization code with PKCE (S256), and refresh tokens. This server has one
-owner. Approving a connection needs a request that came over the tailnet
+owner. The connect page is shown only to a request that came over the tailnet
 through `tailscale serve`, which sets Tailscale-User-Login (replacing any copy
 the client sent) and X-Forwarded-For. Funnel traffic from the internet carries
-no identity headers, so it can reach the endpoints but can never approve.
+no identity headers, so it can reach the endpoints but never the connect page.
+
+Those headers don't prove a person is there: any program on the owner's devices
+gets the same Tailscale identity, and a local process can send them to the
+loopback listener itself. So the connect page only files a request in Jak's
+approvals inbox (approvals.py), and Continue issues a code only after Jak has
+approved that request with his admin session or the admin CLI.
+
+Every OAuth client acts as the claude-ai agent profile (api_tokens.py): its scopes,
+binding and honor flag decide what the connector may do, whatever OAuth scope it was
+issued. The approval page says what that profile allows.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -26,7 +37,8 @@ from urllib.parse import urlencode, urlparse
 
 from aiohttp import web
 
-from study_hub.api_tokens import ApiTokenChecker
+from study_hub.api_tokens import DOORS, OAUTH_PROFILE, SCOPES, ApiTokenChecker, load_agent
+from study_hub.approvals import Approval, ApprovalStore
 from study_hub.auth import iso, now
 from study_hub.db import Database
 
@@ -34,7 +46,7 @@ log = logging.getLogger("study_hub.oauth")
 
 # The hosted Claude apps (web, desktop, mobile) all use this callback.
 CLAUDE_REDIRECT_URIS = frozenset({"https://claude.ai/api/mcp/auth_callback"})
-SCOPE = "notes:read"
+SCOPE = "notes:read"  # the OAuth scope Claude asks for; tool access comes from the claude-ai profile
 SUPPORTED_SCOPES = (SCOPE, "offline_access")
 ACCESS_TTL_SEC = 3600
 REFRESH_TTL_SEC = 90 * 24 * 3600
@@ -44,6 +56,8 @@ MAX_CLIENTS = 50
 TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
+APPROVALS = web.AppKey("mcp_approvals", ApprovalStore)
+DEFAULT_APPROVALS_URL = "Study Hub's Approvals page (/approvals)"
 
 
 class OAuthError(Exception):
@@ -101,8 +115,11 @@ class AuthRequest:
 
 
 class OAuthServer:
-    def __init__(self, db: Database, public_url: str, owner_login: str) -> None:
+    def __init__(
+        self, db: Database, public_url: str, owner_login: str, approvals_url: str = DEFAULT_APPROVALS_URL
+    ) -> None:
         self.db = db
+        self.approvals_url = approvals_url
         self.issuer = public_url.rstrip("/")
         self.resource = self.issuer + "/mcp"
         self.owner_login = owner_login.strip().lower()
@@ -247,6 +264,12 @@ class OAuthServer:
             return False
         return hmac.compare_digest(self.consent_token(req, int(issued)), token)
 
+    @staticmethod
+    def approval_key(req: AuthRequest) -> str:
+        """One approval request per connect attempt (the PKCE challenge is new each time)."""
+        payload = json.dumps([req.client_id, req.redirect_uri, req.code_challenge, req.state])
+        return "oauth:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
     def issue_code(self, req: AuthRequest) -> str:
         clock = time.monotonic()
         self._codes = {c: v for c, v in self._codes.items() if v[1] > clock}
@@ -341,9 +364,6 @@ class OAuthServer:
             return None
         return f"oauth:{row['client_id']}"
 
-    def check_bearer(self, request: web.Request) -> bool:
-        return self.bearer_identity(request) is not None
-
     def unauthorized(self, request: web.Request) -> web.Response:
         challenge = f'Bearer resource_metadata="{self.resource_metadata_url}", scope="{SCOPE}"'
         if request.headers.get("Authorization"):
@@ -373,6 +393,24 @@ def page(title: str, content: str, status: int = 200) -> web.Response:
 
 def message_page(title: str, message: str, status: int) -> web.Response:
     return page(title, f"<h1>{_esc(title)}</h1><p class='lede'>{_esc(message)}</p>", status)
+
+
+def profile_summary(server: OAuthServer) -> str:
+    """What the claude-ai profile allows, in plain words, for the approval page."""
+    agent = load_agent(server.db, OAUTH_PROFILE)
+    scopes = [text for scope, text in SCOPES.items() if agent and scope in agent.scopes]
+    if not scopes:
+        return f"<p>It can't use any tools yet (study-hub-admin mcp-token grant {OAUTH_PROFILE} SCOPE).</p>"
+    doors = " or ".join(text for door, text in DOORS.items() if door in agent.doors) or "nowhere"
+    where = f"It may connect from {doors}"
+    if agent.ips:
+        where += f", only from {', '.join(agent.ips)}"
+    honor = (
+        "Honor is on: connections from anywhere else are allowed too, and logged."
+        if agent.honor else "Connections from anywhere else are refused."
+    )
+    items = "".join(f"<li>{_esc(text)}</li>" for text in scopes)
+    return f"<p>It will be able to:</p><ul>{items}</ul><p>{_esc(where)}. {honor}</p>"
 
 
 NOT_OWNER = (
@@ -424,29 +462,49 @@ async def _authorize_request(request: web.Request, params: Mapping[str, str]) ->
         raise web.HTTPSeeOther(location) from exc
 
 
+def consent_page(request: web.Request, req: AuthRequest, approval: Approval, note: str = "") -> web.Response:
+    server = request.app[OAUTH]
+    fields = {**req.form_fields(), "consent": server.consent_token(req)}
+    hidden = "\n".join(f"<input type='hidden' name='{_esc(k)}' value='{_esc(v)}'>" for k, v in fields.items())
+    login = _esc(request.headers.get("Tailscale-User-Login", ""))
+    if approval.status == "approved":
+        step = f"<p><strong>Request #{approval.id} is approved.</strong> Press Continue.</p>"
+    else:
+        step = (
+            f"<p><strong>Approve request #{approval.id}</strong> in {_esc(server.approvals_url)}, signed in as the "
+            "admin (or run <code>study-hub-admin approvals approve "
+            f"{approval.id}</code> on homebox), then press Continue here.</p>"
+        )
+    warning = f"<p class='lede'>{_esc(note)}</p>" if note else ""
+    content = f"""
+<h1>Connect to Study Hub notes?</h1>
+<p class="lede"><strong>{_esc(req.client_name)}</strong> is asking to connect as the
+<strong>{OAUTH_PROFILE}</strong> profile.</p>
+{warning}
+{profile_summary(server)}
+{step}
+<form method="post" action="/authorize">
+{hidden}
+<div class="row">
+  <button type="submit" name="decision" value="approve">Continue</button>
+  <button type="submit" name="decision" value="deny" class="secondary">Deny</button>
+</div>
+</form>
+<p class="fine">Continuing sends you back to <strong>{_esc(urlparse(req.redirect_uri).hostname or "")}</strong>.
+Only approve if you just clicked Connect there. Signed in to the tailnet as {login}.</p>
+"""
+    return page("Connect to Study Hub notes", content)
+
+
 async def authorize_get(request: web.Request) -> web.Response:
     req = await _authorize_request(request, request.query)
     if isinstance(req, web.Response):
         return req
     server = request.app[OAUTH]
-    fields = {**req.form_fields(), "consent": server.consent_token(req)}
-    hidden = "\n".join(f"<input type='hidden' name='{_esc(k)}' value='{_esc(v)}'>" for k, v in fields.items())
-    login = _esc(request.headers.get("Tailscale-User-Login", ""))
-    content = f"""
-<h1>Connect to Study Hub notes?</h1>
-<p class="lede"><strong>{_esc(req.client_name)}</strong> is asking for read-only access to the notes
-library: list subjects, search notes, and read notes.</p>
-<form method="post" action="/authorize">
-{hidden}
-<div class="row">
-  <button type="submit" name="decision" value="approve">Approve</button>
-  <button type="submit" name="decision" value="deny" class="secondary">Deny</button>
-</div>
-</form>
-<p class="fine">Approving sends you back to <strong>{_esc(urlparse(req.redirect_uri).hostname or "")}</strong>.
-Only approve if you just clicked Connect there. Signed in to the tailnet as {login}.</p>
-"""
-    return page("Connect to Study Hub notes", content)
+    approval = await asyncio.to_thread(
+        request.app[APPROVALS].ask, "oauth", server.approval_key(req), req.client_name, "claude.ai"
+    )
+    return consent_page(request, req, approval)
 
 
 async def authorize_post(request: web.Request) -> web.Response:
@@ -457,11 +515,19 @@ async def authorize_post(request: web.Request) -> web.Response:
     server = request.app[OAUTH]
     if not server.check_consent_token(req, form.get("consent", "")):
         return message_page("This page expired", "Go back to Claude and click Connect again.", 400)
-    if form.get("decision") != "approve":
+    approvals = request.app[APPROVALS]
+    approval = await asyncio.to_thread(approvals.by_key, server.approval_key(req))
+    if form.get("decision") != "approve" or (approval is not None and approval.status == "denied"):
         log.info("denied OAuth client %r", req.client_name)
         raise web.HTTPSeeOther(server.redirect_with(req.redirect_uri, error="access_denied", state=req.state))
+    if approval is None:
+        return message_page("This page expired", "Go back to Claude and click Connect again.", 400)
+    if approval.status == "pending":
+        return consent_page(request, req, approval, "Not approved yet.")
+    if not await asyncio.to_thread(approvals.mark_used, approval.id):
+        return message_page("Already used", "This approval already connected once. Click Connect in Claude again.", 400)
     code = server.issue_code(req)
-    log.info("approved OAuth client %r", req.client_name)
+    log.info("approved OAuth client %r (approval #%s)", req.client_name, approval.id)
     raise web.HTTPSeeOther(server.redirect_with(req.redirect_uri, code=code, state=req.state))
 
 

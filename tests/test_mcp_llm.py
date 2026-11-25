@@ -1,4 +1,4 @@
-"""ask_local_llm: tailnet door only, limits, and gateway errors. The gateway is a stub."""
+"""ask_local_llm: needs the llm:ask scope; limits and gateway errors. The gateway is a stub."""
 
 from __future__ import annotations
 
@@ -8,15 +8,15 @@ from dataclasses import replace
 import pytest
 from aiohttp import web
 
-from study_hub.api_tokens import create_token
+from study_hub.api_tokens import create_token, set_binding
 from study_hub.db import Database
 from study_hub.mcp_server import make_mcp_app
 from study_hub.mcp_tools import llm
 from study_hub.notes import NotesStore
 from study_hub.ratelimit import SlidingWindowLimiter
-from tests.test_mcp_tokens import HOST, TAILNET_HOST, make_cfg, rpc
+from tests.test_mcp_tokens import FUNNEL, TAILNET, make_cfg, rpc
 
-TAILNET = {"Host": TAILNET_HOST}
+LLM = ["llm:ask"]
 PROMPT = "summarize quokkafluxcapacitor in one line"
 
 
@@ -66,24 +66,27 @@ async def call(client, token, args, host=TAILNET, extra=None):
     return await resp.json()
 
 
-async def test_hidden_and_refused_on_public_host(tmp_path, aiohttp_server, aiohttp_client):
+async def test_needs_the_llm_scope_on_any_door(tmp_path, aiohttp_server, aiohttp_client):
     client, db, seen = await setup(tmp_path, aiohttp_server, aiohttp_client)
-    token = create_token(db, "claude-homebox")
-    public = (await (await rpc(client, token, "tools/list")).json())["result"]["tools"]
-    assert "ask_local_llm" not in [t["name"] for t in public]
-    refused = await call(client, token, {"prompt": PROMPT}, host=HOST)
-    assert refused["error"]["message"] == "Unknown tool: ask_local_llm"
-    funnel = await rpc(client, token, "tools/list", host=TAILNET, extra={"Tailscale-Funnel-Request": "?1"})
-    assert funnel.status == 404
+    reader = create_token(db, "claude-mac")  # notes:read only
+    listed = (await (await rpc(client, reader, "tools/list")).json())["result"]["tools"]
+    assert "ask_local_llm" not in [t["name"] for t in listed]
+    refused = (await call(client, reader, {"prompt": PROMPT}))["result"]
+    assert refused["isError"] and "llm:ask" in refused["content"][0]["text"]
     assert seen["bodies"] == []
-    private = (await (await rpc(client, token, "tools/list", host=TAILNET)).json())["result"]["tools"]
-    assert "ask_local_llm" in [t["name"] for t in private]
+    # With the scope it is listed and works, through Funnel too when the agent is bound there.
+    asker = create_token(db, "grokbot", scopes=LLM)
+    set_binding(db, "grokbot", ["funnel"])
+    listed = (await (await rpc(client, asker, "tools/list", host=FUNNEL)).json())["result"]["tools"]
+    assert [t["name"] for t in listed] == ["ask_local_llm"]
+    answered = (await call(client, asker, {"prompt": PROMPT}, host=FUNNEL))["result"]
+    assert not answered["isError"] and len(seen["bodies"]) == 1
 
 
 async def test_tailnet_call_forwards_with_caps(tmp_path, aiohttp_server, aiohttp_client, caplog):
     caplog.set_level(logging.INFO)
     client, db, seen = await setup(tmp_path, aiohttp_server, aiohttp_client)
-    token = create_token(db, "claude-homebox")
+    token = create_token(db, "claude-homebox", scopes=LLM)
     out = await call(client, token, {"prompt": PROMPT, "max_tokens": 200})
     result = out["result"]
     assert not result["isError"] and result["content"][0]["text"].startswith("A short answer.")
@@ -110,7 +113,7 @@ async def test_tailnet_call_forwards_with_caps(tmp_path, aiohttp_server, aiohttp
 )
 async def test_bad_arguments(tmp_path, aiohttp_server, aiohttp_client, args, needle):
     client, db, seen = await setup(tmp_path, aiohttp_server, aiohttp_client)
-    token = create_token(db, "claude-homebox")
+    token = create_token(db, "claude-homebox", scopes=LLM)
     result = (await call(client, token, args))["result"]
     assert result["isError"] and needle in result["content"][0]["text"]
     assert seen["bodies"] == []
@@ -119,8 +122,8 @@ async def test_bad_arguments(tmp_path, aiohttp_server, aiohttp_client, args, nee
 async def test_rate_limit_per_token(tmp_path, aiohttp_server, aiohttp_client, monkeypatch):
     monkeypatch.setattr(llm, "LIMITER", SlidingWindowLimiter(2))
     client, db, seen = await setup(tmp_path, aiohttp_server, aiohttp_client)
-    a = create_token(db, "claude-homebox")
-    b = create_token(db, "grok-homebox")
+    a = create_token(db, "claude-homebox", scopes=LLM)
+    b = create_token(db, "grok-homebox", scopes=LLM)
     for _ in range(2):
         assert not (await call(client, a, {"prompt": "hi"}))["result"]["isError"]
     limited = (await call(client, a, {"prompt": "hi"}))["result"]
@@ -130,12 +133,12 @@ async def test_rate_limit_per_token(tmp_path, aiohttp_server, aiohttp_client, mo
 
 async def test_gateway_off_and_empty_answers_are_explained(tmp_path, aiohttp_server, aiohttp_client):
     client, db, _ = await setup(tmp_path, aiohttp_server, aiohttp_client, mode="off")
-    token = create_token(db, "claude-homebox")
+    token = create_token(db, "claude-homebox", scopes=LLM)
     off = (await call(client, token, {"prompt": "hi"}))["result"]
     assert off["isError"] and off["content"][0]["text"] == llm.OFF_MESSAGE
 
     client2, db2, _ = await setup(tmp_path / "b", aiohttp_server, aiohttp_client, mode="empty")
-    token2 = create_token(db2, "claude-homebox")
+    token2 = create_token(db2, "claude-homebox", scopes=LLM)
     empty = (await call(client2, token2, {"prompt": "hi"}))["result"]
     assert empty["isError"] and "raise max_tokens" in empty["content"][0]["text"]
 
@@ -148,6 +151,6 @@ async def test_unreachable_gateway(tmp_path, aiohttp_client, monkeypatch):
     cfg = make_cfg(tmp_path, llm_url="http://127.0.0.1:9/v1/chat/completions", llm_key_file=key)
     db = Database(cfg.db_path)
     client = await aiohttp_client(make_mcp_app(cfg, db, NotesStore(cfg.notes_root, cfg.notes_cache_dir)))
-    token = create_token(db, "claude-homebox")
+    token = create_token(db, "claude-homebox", scopes=LLM)
     result = (await call(client, token, {"prompt": "hi"}))["result"]
     assert result["isError"] and "Couldn't reach" in result["content"][0]["text"]

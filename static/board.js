@@ -165,6 +165,17 @@
   // API status values stay open / ack / done; "ack" is shown as "seen".
   var STATUS_LABEL = { open: "open", ack: "seen", done: "done" };
 
+  // Who marked the thread seen / done, and when (and the done note).
+  function marks(t) {
+    var by = t.status === "done" ? t.done_by : t.status === "ack" ? t.seen_by : null;
+    var at = t.status === "done" ? t.done_at : t.seen_at;
+    if (!by) return "";
+    var s = '<span class="marked">' + esc(STATUS_LABEL[t.status]) + " by " + esc(by) +
+      (at ? ' <time title="' + esc(full(at)) + '" datetime="' + esc(at) + '">' + esc(ago(at)) + "</time>" : "");
+    if (t.status === "done" && t.done_note) s += " · " + esc(t.done_note);
+    return s + "</span>";
+  }
+
   function threadHtml(t) {
     var unreadReplies = t.replies.filter(function (r) { return r.id > seenAtLoad; }).length;
     var isNew = t.id > seenAtLoad || unreadReplies > 0;
@@ -173,6 +184,7 @@
     h += '<div class="thread-head">';
     h += '<span class="chan">' + esc(t.channel) + "</span>";
     h += '<span class="badge ' + esc(t.status) + '">' + esc(STATUS_LABEL[t.status] || t.status) + "</span>";
+    h += marks(t);
     if (t.pinned) h += '<span class="badge pin">📌 pinned</span>';
     h += '<span class="post-meta">' + meta(t) + "</span>";
     h += "</div>";
@@ -340,5 +352,14 @@
     if (document.visibilityState === "visible") load(false);
   });
   setInterval(function () { if (document.visibilityState === "visible") load(false); }, REFRESH_MS);
+  // Archive view (/board?archived=1): done threads, with who marked each one done and when.
+  var archived = new URLSearchParams(location.search).get("archived") === "1";
+  if (archived) {
+    $("fStatus").value = "done";
+    document.querySelector("h1").textContent = "Archive";
+    document.title = "Study Hub — Board archive";
+    $("archiveBtn").textContent = "Back to board";
+  }
+  $("archiveBtn").addEventListener("click", function () { location.href = archived ? "/board" : "/board?archived=1"; });
   load(true);
 })();

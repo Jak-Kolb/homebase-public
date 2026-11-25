@@ -5,6 +5,8 @@
   "use strict";
 
   var $ = function (id) { return document.getElementById(id); };
+  // Readers (non-admin accounts with Materials access): no add, edit or trash. The server refuses them too.
+  var READER = document.body.classList.contains("reader");
   var views = { library: $("libraryView"), note: $("noteView"), edit: $("editView") };
   var library = [];
   var editing = null;
@@ -39,6 +41,7 @@
     ".iso": "archive"
   };
   var pollTimer = null;
+  var viewingPdf = null;  // path of the PDF open in the viewer, so status polls don't reload it
 
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
@@ -99,6 +102,42 @@
         },
       },
     });
+  }
+
+  // Second line of defense for rendered Markdown: parse inertly (nothing runs), keep only
+  // plain formatting tags, and keep only http(s) links. Returns nodes, not an HTML string.
+  var SAFE_TAGS = /^(A|P|BR|HR|H[1-6]|UL|OL|LI|STRONG|EM|B|I|DEL|S|CODE|PRE|BLOCKQUOTE|TABLE|THEAD|TBODY|TR|TH|TD|INPUT|SPAN|SUP|SUB)$/;
+  function safeMarkdown(text) {
+    var doc = new DOMParser().parseFromString("<!doctype html><body>" + md.parse(text) + "</body>", "text/html");
+    (function clean(node) {
+      Array.prototype.slice.call(node.children).forEach(function (el) {
+        var tag = el.tagName;
+        if (!SAFE_TAGS.test(tag) || (tag === "INPUT" && el.getAttribute("type") !== "checkbox")) {
+          el.replaceWith(doc.createTextNode(tag === "INPUT" ? "" : el.textContent));
+          return;
+        }
+        Array.prototype.slice.call(el.attributes).forEach(function (a) {
+          var n = a.name;
+          var keep = (n === "href" && tag === "A" && /^https?:\/\//i.test(a.value)) || n === "title" || n === "align" ||
+            (n === "start" && tag === "OL") || (tag === "INPUT" && (n === "type" || n === "checked" || n === "disabled")) ||
+            (n === "class" && /^language-[\w+-]+$/.test(a.value));
+          if (!keep) el.removeAttribute(n);
+        });
+        if (tag === "INPUT") el.disabled = true;
+        if (tag === "A" && el.hasAttribute("href")) { el.target = "_blank"; el.rel = "noopener noreferrer nofollow"; }
+        clean(el);
+      });
+    })(doc.body);
+    var frag = document.createDocumentFragment();
+    while (doc.body.firstChild) frag.append(document.adoptNode(doc.body.firstChild));
+    return frag;
+  }
+
+  // Agent text view: Formatted (rendered Markdown, the default) or Raw; the choice is remembered.
+  var AGENT_MODE_KEY = "studyhub.agentText";
+  var agentNote = null;
+  function agentMode() {
+    try { return localStorage.getItem(AGENT_MODE_KEY) === "raw" ? "raw" : "formatted"; } catch (err) { return "formatted"; }
   }
 
   // ------------------------------------------------------------- library
@@ -221,22 +260,56 @@
 
   function show(name) {
     Object.keys(views).forEach(function (key) { views[key].hidden = key !== name; });
+    if (name !== "note") closePdf();
     window.scrollTo(0, 0);
   }
 
-  function rawUrl(path, download) {
-    return "/api/notes/raw?path=" + enc(path) + (download ? "&download=1" : "");
+  function closePdf() {
+    document.body.classList.remove("pdf-open");
+    viewingPdf = null;
+    if (typeof window.studyHubClosePdf === "function") window.studyHubClosePdf();
+  }
+
+  function rawUrl(path, download, variant) {
+    return "/api/notes/raw?path=" + enc(path) + (download ? "&download=1" : "") + (variant ? "&variant=" + variant : "");
+  }
+
+  function fallbackPdf(host, url, title) {
+    host.innerHTML = "";
+    var frame = document.createElement("iframe");
+    frame.className = "pdf-frame";
+    frame.src = url;
+    frame.title = title || "PDF";
+    host.append(frame);
   }
 
   function renderAgentText(note, into) {
+    agentNote = note;
     into.innerHTML = "";
+    var head = document.createElement("div");
+    head.className = "agent-head";
     var heading = document.createElement("p");
     heading.className = "meta";
     heading.textContent = "Agent text (derived Markdown from the original " + (note.kind || "file") + ").";
-    into.append(heading);
-    if (md && note.text && note.preview !== "text") {
+    head.append(heading);
+    var canFormat = !!(md && note.text && note.preview !== "text");
+    var mode = canFormat ? agentMode() : "raw";
+    if (canFormat) {
+      var seg = document.createElement("div");
+      seg.className = "seg";
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-label", "Show agent text as");
+      seg.innerHTML = ["formatted", "raw"].map(function (m) {
+        return '<button type="button" class="small" data-action="agent-mode" data-mode="' + m + '" aria-pressed="' +
+          (m === mode) + '">' + (m === "raw" ? "Raw" : "Formatted") + "</button>";
+      }).join("");
+      head.append(seg);
+    }
+    into.append(head);
+    if (mode === "formatted") {
       var article = document.createElement("div");
-      article.innerHTML = md.parse(note.text);
+      article.className = "md";
+      article.append(safeMarkdown(note.text));
       into.append(article);
     } else {
       var pre = document.createElement("pre");
@@ -249,25 +322,39 @@
   function renderPreview(note, body) {
     body.innerHTML = "";
     var preview = note.preview || "extracted";
-    if (note.index_status === "indexing") {
+    if (note.index_status === "indexing" && preview !== "pdf") {
       var wait = document.createElement("p");
       wait.className = "meta";
       wait.textContent = "Indexing this file for search… you can still download the original.";
       body.append(wait);
       return;
     }
-    if (note.index_status === "failed" || note.index_status === "needs_conversion") {
+    if (preview !== "pdf" && (note.index_status === "failed" || note.index_status === "needs_conversion")) {
       var warn = document.createElement("p");
       warn.className = "status bad";
       warn.textContent = note.index_error || "This file is not indexed.";
       body.append(warn);
     }
     if (preview === "pdf") {
-      var frame = document.createElement("iframe");
-      frame.className = "pdf-frame";
-      frame.src = rawUrl(note.path, false);
-      frame.title = note.title || "PDF";
-      body.append(frame);
+      var host = document.createElement("div");
+      body.append(host);
+      // Pin the bytes for this visit (viewing copy or original) so range requests stay consistent.
+      var url = rawUrl(note.path, false, note.view || "original");
+      var started = false;
+      function startPdf() {
+        if (started) return;
+        started = true;
+        if (typeof window.studyHubOpenPdf === "function") {
+          window.studyHubOpenPdf(host, url, { path: note.path });
+        } else {
+          fallbackPdf(host, url, note.title);
+        }
+      }
+      if (typeof window.studyHubOpenPdf === "function") startPdf();
+      else {
+        window.addEventListener("studyhub-pdf-ready", startPdf, { once: true });
+        setTimeout(startPdf, 10000);
+      }
       return;
     }
     if (preview === "image") {
@@ -279,7 +366,7 @@
       return;
     }
     if ((preview === "markdown" || preview === "extracted") && md && note.text) {
-      body.innerHTML = md.parse(note.text);
+      body.append(safeMarkdown(note.text));
       return;
     }
     var pre = document.createElement("pre");
@@ -288,36 +375,53 @@
     body.append(pre);
   }
 
-  async function openNote(path) {
+  async function openNote(path, refresh) {
     var note = await api("/api/notes/file?path=" + enc(path));
+    if (refresh && note.preview === "pdf" && viewingPdf === note.path) {
+      // Indexing finished or progressed: update the agent text and status, keep the reader where it is.
+      renderAgentText(note, $("agentBody"));
+      noteStatus(note);
+      if (note.index_status === "indexing") pollNote(path);
+      return;
+    }
     lastViewedSubject = note.subject || "";
     $("viewTitle").textContent = note.title;
     $("viewMeta").textContent = note.path + " · " + note.kind + " · " + size(note.size) + " · " + date(note.modified);
     var actions = [];
-    if (note.kind === "md" || note.kind === "txt") {
+    if (!READER && (note.kind === "md" || note.kind === "txt")) {
       actions.push('<a class="button secondary" href="#edit=' + enc(note.path) + '">Edit</a>');
     }
     actions.push('<a class="button secondary" href="' + rawUrl(note.path, true) + '">Download original</a>');
     actions.push('<button type="button" class="secondary" data-action="agent" aria-pressed="false">View agent text</button>');
-    actions.push('<button type="button" class="danger" data-action="trash" data-path="' + esc(note.path) + '">Move to trash</button>');
+    if (!READER) actions.push('<button type="button" class="danger" data-action="trash" data-path="' + esc(note.path) + '">Move to trash</button>');
     $("viewActions").innerHTML = actions.join("");
+    show("note");
+    document.body.classList.toggle("pdf-open", note.preview === "pdf");
+    viewingPdf = note.preview === "pdf" ? note.path : null;
     renderPreview(note, $("viewBody"));
     renderAgentText(note, $("agentBody"));
     $("agentBody").hidden = true;
     $("viewBody").hidden = false;
+    noteStatus(note);
+    if (note.index_status === "indexing") pollNote(path);
+  }
+
+  function noteStatus(note) {
     if (note.index_status === "indexing") {
-      status($("viewStatus"), "Indexing…", "");
+      status($("viewStatus"), note.preview === "pdf" ? "Preparing agent text… the original is readable now." : "Indexing…", "");
     } else if (note.index_status === "failed" || note.index_status === "needs_conversion") {
       status($("viewStatus"), note.index_error || "Not indexed.", "bad");
     } else {
       status($("viewStatus"), "");
     }
-    show("note");
-    if (note.index_status === "indexing") {
-      setTimeout(function () {
-        if (location.hash.indexOf("view=") !== -1) openNote(path).catch(function () {});
-      }, 2000);
-    }
+  }
+
+  function pollNote(path) {
+    setTimeout(function () {
+      if (location.hash.indexOf("#view=") === 0 && decodeURIComponent(location.hash.slice(6)) === path) {
+        openNote(path, true).catch(function () {});
+      }
+    }, 2000);
   }
 
   async function openEdit(path) {
@@ -349,8 +453,8 @@
     var hash = location.hash.replace(/^#/, "");
     try {
       if (hash.indexOf("view=") === 0) return await openNote(decodeURIComponent(hash.slice(5)));
-      if (hash.indexOf("edit=") === 0) return await openEdit(decodeURIComponent(hash.slice(5)));
-      if (hash.indexOf("new") === 0) return openNew(decodeURIComponent(hash.slice(4)));
+      if (!READER && hash.indexOf("edit=") === 0) return await openEdit(decodeURIComponent(hash.slice(5)));
+      if (!READER && hash.indexOf("new") === 0) return openNew(decodeURIComponent(hash.slice(4)));
       show("library");
       if (lastViewedSubject) fillSubjectSelect();
     } catch (err) {
@@ -584,6 +688,11 @@
     if (!el) return;
     if (el.dataset.action === "new") {
       location.hash = "new=" + enc(currentSubject());
+    } else if (el.dataset.action === "agent-mode") {
+      try { localStorage.setItem(AGENT_MODE_KEY, el.dataset.mode === "raw" ? "raw" : "formatted"); } catch (err) { /* private mode */ }
+      if (agentNote) renderAgentText(agentNote, $("agentBody"));
+      var again = $("agentBody").querySelector('[data-action="agent-mode"][aria-pressed="true"]');
+      if (again) again.focus();
     } else if (el.dataset.action === "agent") {
       var showAgent = $("agentBody").hidden;
       $("agentBody").hidden = !showAgent;

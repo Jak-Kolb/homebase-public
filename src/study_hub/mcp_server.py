@@ -4,38 +4,66 @@ This is a separate aiohttp app inside the hub process. It listens only on
 STUDY_HUB_MCP_BIND:STUDY_HUB_MCP_PORT (127.0.0.1:8811), and Tailscale Funnel
 publishes that port. It serves the MCP endpoint (/mcp, Streamable HTTP,
 stateless, JSON responses) and the OAuth endpoints in oauth.py, and nothing
-else from the hub. /mcp accepts an OAuth access token (Claude's hosted apps) or
-a static per-agent API token (api_tokens.py). Sliding-window rate limits apply
-per client IP (all paths, stricter on the OAuth endpoints) and per token (/mcp).
-Write tools (McpTool.scope, e.g. posting to the agent board) need that scope on an
-API token and a private door (tailnet `tailscale serve` or loopback), never Funnel.
+else from the hub. /mcp accepts an OAuth access token (Claude's hosted apps, which
+use the claude-ai agent profile) or a static per-agent API token (api_tokens.py).
+Every /mcp request is checked against its agent's binding (the door it came through
+and its client IP) before anything else; outside it, the request is refused with a
+403, or allowed and logged if the agent is on honor. Each tool needs one scope: an
+agent sees and can call only the tools its scopes allow. Sliding-window rate limits
+apply per client IP (all paths, stricter on the OAuth endpoints), per token (/mcp),
+and per token on write tools.
+
+Optionally (STUDY_HUB_MCP_SOCKET) the same app also listens on a Unix socket for agents
+that run on homebox as their own Unix users. There the caller is whoever the kernel says
+it is (SO_PEERCRED uid, mapped to an agent in mcp_uids): no token is read, so nothing
+can be copied to pose as another agent. The socket serves /mcp, plus POST /egress/check
+for the agents' download proxy (its own Unix user, STUDY_HUB_EGRESS_UID), which asks
+whether an agent may reach a site and files an approval request for Jak if not.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import socket
+import struct
 import time
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlparse
 
 from aiohttp import web
 
-from study_hub.api_tokens import token_scopes
-from study_hub.board import BoardStore
+from study_hub.api_tokens import (
+    B2T_READ,
+    BOARD_READ,
+    BOARD_WRITE,
+    LLM_ASK,
+    NOTES_READ,
+    OPS_READ,
+    Agent,
+    AgentUsage,
+    TokenError,
+    agent_name,
+    check_name,
+    load_agent,
+    uid_agent,
+)
+from study_hub.approvals import ApprovalError, ApprovalStore
+from study_hub.board import DELETE_REFUSAL, BoardStore
 from study_hub.config import Config
 from study_hub.db import Database
 from study_hub.mcp_audit import AuditLog
 from study_hub.mcp_tools import McpTool, ToolContext, load_tools
 from study_hub.notes import NotesStore
-from study_hub.oauth import OAUTH, OAuthServer, add_oauth_routes
+from study_hub.oauth import APPROVALS, OAUTH, TAILNET_NETS, OAuthServer, add_oauth_routes
 from study_hub.ratelimit import SlidingWindowLimiter, client_ip, too_many
 
 log = logging.getLogger("study_hub.mcp")
 
 NOTES_STORE = web.AppKey("mcp_notes", NotesStore)
 BOARD_STORE = web.AppKey("mcp_board", BoardStore)
-PRIVATE_HOSTS = web.AppKey("mcp_private_hosts", frozenset)
+USAGE = web.AppKey("mcp_usage", AgentUsage)
 WRITE_LIMITER = web.AppKey("mcp_write_limiter", SlidingWindowLimiter)
 MCP_TOOLS = web.AppKey("mcp_tools", dict)
 AUDIT = web.AppKey("mcp_audit", object)  # AuditLog or None
@@ -44,31 +72,53 @@ IP_LIMITER = web.AppKey("mcp_ip_limiter", SlidingWindowLimiter)
 AUTH_LIMITER = web.AppKey("mcp_auth_limiter", SlidingWindowLimiter)
 MCP_CFG = web.AppKey("mcp_cfg", Config)
 AUTH_PATHS = frozenset({"/register", "/token", "/authorize"})
+SOCKET_PATHS = frozenset({"/mcp", "/egress/check"})
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "study-hub-notes", "title": "Study Hub notes", "version": "0.1.0"}
+# The initialize instructions, one paragraph per scope; a caller gets the ones its scopes allow.
 INSTRUCTIONS = (
-    "Study Hub notes is a library of original files (PDF, Word, PowerPoint, Excel, images, HTML, Markdown, "
-    "text, code, and more), each converted to Markdown for search and reading. PDFs are split per page; "
-    "PowerPoint per slide, including speaker notes; Word and spreadsheets become headings and tables; "
-    "images are OCR'd. Legacy .doc/.ppt (and some OpenDocument files) may be stored but unindexed.\n\n"
-    "Efficient workflow:\n"
-    "1) list_subjects - see subjects and files (path, title, type) first.\n"
-    "2) search_notes - BM25 keyword search. Pass subject to narrow the scope. Use distinctive terms "
-    "(names, concepts, acronyms), not long sentences. If nothing matches, rephrase or try a synonym. "
-    "Hits are short passages with the note path and the page, slide, or heading they came from.\n"
-    "3) get_note - read one note's derived Markdown. For long PDFs or decks, pass start and end "
-    "(page or slide numbers) instead of the whole file.\n\n"
-    "Cite the note path and the page or slide. Ground answers in the notes.\n\n"
-    "B2T research (Jak's brain-to-text project on homebox): list_runs, get_run_summary, compare_runs, get_registry "
-    "and train_status read benchmark results and models; list_jobs, get_job, job_log and gpu_status show the job "
-    "queue and GPU. They return aggregate metrics and configs only, never sentence text. homebox_status is a "
-    "one-call health check of the machine and its services.\n\n"
-    "Agent message board: Jak monitors a board in Study Hub (/board) where agents leave status updates, "
-    "findings, handoffs, and questions. At the start of a session call read_board (filter by channel or since) "
-    "for handoffs in your area; when you finish a chunk of work, hand off, or need Jak, post_to_board "
-    "(posting needs a board:write token and the tailnet door). Never post human-subject neural data, "
-    "secrets, or B2T test sentences."
+    (NOTES_READ,
+     "Study Hub notes is a library of original files (PDF, Word, PowerPoint, Excel, images, HTML, Markdown, "
+     "text, code, and more), each converted to Markdown for search and reading. PDFs are split per page; "
+     "PowerPoint per slide, including speaker notes; Word and spreadsheets become headings and tables; "
+     "images are OCR'd. Legacy .doc/.ppt (and some OpenDocument files) may be stored but unindexed.\n\n"
+     "Efficient workflow:\n"
+     "1) list_subjects - see subjects and files (path, title, type) first.\n"
+     "2) search_notes - BM25 keyword search. Pass subject to narrow the scope. Use distinctive terms "
+     "(names, concepts, acronyms), not long sentences. If nothing matches, rephrase or try a synonym. "
+     "Hits are short passages with the note path and the page, slide, or heading they came from.\n"
+     "3) get_note - read one note's derived Markdown. For long PDFs or decks, pass start and end "
+     "(page or slide numbers) instead of the whole file.\n\n"
+     "Cite the note path and the page or slide. Ground answers in the notes."),
+    (B2T_READ,
+     "B2T research (Jak's brain-to-text project on homebox): list_runs, get_run_summary, compare_runs, get_registry "
+     "and train_status read benchmark results and models; list_jobs, get_job, job_log and gpu_status show the job "
+     "queue and GPU. They return aggregate metrics and configs only, never sentence text."),
+    (OPS_READ, "homebox_status is a one-call health check of the machine and its services."),
+    (BOARD_READ,
+     "Agent message board: Jak monitors a board in Study Hub (/board) where agents leave status updates, "
+     "findings, handoffs, and questions. On scheduled or periodic checks call only check_notifications; if "
+     "unread is 0, stop and do not read the board. Otherwise open only the listed threads with get_post, "
+     "mark_seen, handle them, then mark_done. Use read_board only when Jak explicitly asks. Agents cannot "
+     "delete posts (only Jak can); archive with mark_done."),
+    (BOARD_WRITE,
+     "When you finish a chunk of work, hand off, or need Jak, leave a post on his agent board (/board) with "
+     "post_to_board. Never post human-subject neural data, secrets, or B2T test sentences. mark_seen a thread "
+     "as soon as you pick it up and mark_done once it is handled (answered, fixed, or handed off)."),
+    (LLM_ASK,
+     "ask_local_llm sends one prompt to the LLM on Jak's PC: single turn, slow while the model loads, and "
+     "refused while Jak has it turned off."),
 )
+
+
+def instructions(agent: Agent) -> str:
+    parts = [text for scope, text in INSTRUCTIONS if scope in agent.scopes]
+    if not parts:
+        return (
+            f"{agent.name} has no tool scopes yet. Jak grants them with: "
+            f"study-hub-admin mcp-token grant {agent.name} SCOPE"
+        )
+    return "\n\n".join(parts)
 
 
 class RpcError(Exception):
@@ -81,22 +131,9 @@ class RpcError(Exception):
 # ----------------------------------------------------------------- JSON-RPC
 
 
-def write_denied(app: web.Application, tool: McpTool, who: str, private: bool) -> str | None:
-    """Why this caller may not use a scoped (write) tool here, or None if it may."""
-    if tool.scope is None:
-        return None
-    if not private:
-        return (
-            f"{tool.name} works only through the tailnet door (not the public Funnel URL). "
-            "Reading the board works here."
-        )
-    if not who.startswith("api:") or tool.scope not in token_scopes(app[OAUTH].db, who[4:]):
-        return f"{tool.name} needs the {tool.scope} scope on your agent token (study-hub-admin mcp-token grant)."
-    return None
-
-
-async def dispatch(app: web.Application, method: str, params: dict, who: str = "-", private: bool = False) -> dict:
-    door = "private" if private else "public"  # ToolContext.door, for private_only tools
+async def dispatch(
+    app: web.Application, method: str, params: dict, who: str, agent: Agent, door: str, ip: str
+) -> dict:
     if method == "initialize":
         requested = params.get("protocolVersion")
         version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
@@ -104,25 +141,28 @@ async def dispatch(app: web.Application, method: str, params: dict, who: str = "
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": SERVER_INFO,
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions(agent),
         }
     if method == "ping":
         return {}
     if method == "tools/list":
-        tools = [t for t in app[MCP_TOOLS].values() if private or not t.private_only]
-        return {"tools": [t.spec() for t in tools if write_denied(app, t, who, private) is None]}
+        return {"tools": [t.spec() for t in app[MCP_TOOLS].values() if t.allows(agent)]}
     if method == "tools/call":
         name = params.get("name")
         tool: McpTool | None = app[MCP_TOOLS].get(name)
-        if tool is None or (tool.private_only and door != "private"):
+        if tool is None:
+            if isinstance(name, str) and any(w in name.lower() for w in ("delete", "remove", "purge")):
+                # There is no board delete tool for agents: only Jak deletes, from /board.
+                return {"content": [{"type": "text", "text": DELETE_REFUSAL}], "isError": True}
             raise RpcError(-32602, f"Unknown tool: {name}")
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
             raise RpcError(-32602, "arguments must be an object")
-        denied = write_denied(app, tool, who, private)
-        if denied is not None:
-            log.info("mcp tool %s by %s: refused (%s)", name, who, "public door" if not private else "scope")
-            return {"content": [{"type": "text", "text": denied}], "isError": True}
+        if tool.scope not in agent.scopes:
+            log.info("mcp tool %s by %s: refused (no %s scope)", name, who, tool.scope)
+            text = (f"{name} needs the {tool.scope} scope, which {agent.name} does not have. "
+                    f"Jak can grant it with: study-hub-admin mcp-token grant {agent.name} {tool.scope}")
+            return {"content": [{"type": "text", "text": text}], "isError": True}
         if not tool.read_only:
             retry = app[WRITE_LIMITER].hit(who)
             if retry is not None:
@@ -131,7 +171,7 @@ async def dispatch(app: web.Application, method: str, params: dict, who: str = "
         # The main log gets the tool, caller, outcome and duration only. Arguments (search
         # terms, note paths) go to the opt-in audit file, never to this log.
         started = time.monotonic()
-        ctx = ToolContext(notes=app[NOTES_STORE], caller=who, board=app[BOARD_STORE], door=door, cfg=app[MCP_CFG])
+        ctx = ToolContext(notes=app[NOTES_STORE], caller=who, board=app[BOARD_STORE], cfg=app[MCP_CFG])
         try:
             text, is_error = await asyncio.to_thread(tool.func, ctx, args)
         except Exception as exc:
@@ -143,7 +183,7 @@ async def dispatch(app: web.Application, method: str, params: dict, who: str = "
         audit = app[AUDIT]
         if audit is not None:
             await asyncio.to_thread(
-                audit.record, caller=who, tool=name, args=args, status=status,
+                audit.record, caller=who, door=door, ip=ip, tool=name, args=args, status=status,
                 duration_ms=elapsed_ms, results=ctx.meta.get("results"),
             )
         return {"content": [{"type": "text", "text": text}], "isError": is_error}
@@ -155,11 +195,83 @@ def rpc_error(msg_id, code: int, message: str, status: int = 200) -> web.Respons
     return web.json_response(body, status=status)
 
 
+def peer_uid(request: web.Request) -> int | None:
+    """The caller's Unix user if the request came over the socket door, else None (TCP)."""
+    transport = request.transport
+    sock = transport.get_extra_info("socket") if transport is not None else None
+    if sock is None or sock.family != socket.AF_UNIX:
+        return None
+    _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    return uid
+
+
+def request_door(request: web.Request) -> str:
+    """The door a request came through: funnel (Tailscale Funnel marks its requests), tailnet (a
+    tailnet client address, forwarded by `tailscale serve`), loopback (a direct local connection with
+    no forwarded address), or unknown."""
+    if request.headers.get("Tailscale-Funnel-Request"):
+        return "funnel"
+    try:
+        addr = ipaddress.ip_address(client_ip(request))
+    except ValueError:
+        return "unknown"
+    if any(addr in net for net in TAILNET_NETS):
+        return "tailnet"
+    if addr.is_loopback and not request.headers.get("X-Forwarded-For", "").strip():
+        return "loopback"
+    return "unknown"
+
+
+async def check_caller(request: web.Request) -> tuple[str, Agent, str, str] | web.Response:
+    """Authenticate a /mcp request and check it against its agent's binding. Returns (who, agent,
+    door, ip), or the response to send instead: 401 without a valid token, 403 from outside the
+    binding (unless the agent is on honor, which allows it and logs it)."""
+    server = request.app[OAUTH]
+    uid = peer_uid(request)
+    if uid is not None:
+        # Socket door: the kernel names the caller. Any Authorization header is ignored, so a
+        # copied token can't make one Unix user pose as another agent here.
+        name = uid_agent(server.db, uid)
+        if name is None:
+            log.warning("mcp request over the socket from unmapped uid %s refused", uid)
+            return web.json_response({
+                "error": "unknown_user",
+                "error_description": f"Unix user {uid} is not an agent on this hub. Jak maps one with "
+                f"study-hub-admin mcp-token uid NAME {uid}.",
+            }, status=403)
+        who, door, ip = f"unix:{name}", "socket", f"uid {uid}"
+    else:
+        who = server.bearer_identity(request)
+        if who is None:
+            return server.unauthorized(request)
+        name, door, ip = agent_name(who), request_door(request), client_ip(request)
+    agent = load_agent(server.db, name)
+    problem = "it has no agent profile" if agent is None else agent.binding_problem(door, ip)
+    if problem is not None:
+        allowed = agent is not None and agent.honor
+        log.warning("mcp request by %s (%s door, %s) outside its binding: %s; %s", who, door, ip, problem,
+                    "allowed (honor)" if allowed else "refused")
+        audit = request.app[AUDIT]
+        if audit is not None:
+            await asyncio.to_thread(audit.outside_binding, caller=who, door=door, ip=ip, problem=problem,
+                                    allowed=allowed)
+        if not allowed:
+            return web.json_response({
+                "error": "outside_binding",
+                "error_description": f"{name} may not connect this way: {problem}. Jak can change that with "
+                f"study-hub-admin mcp-token bind {name} DOOR [DOOR ...] [--ip IP], or allow it with "
+                f"study-hub-admin mcp-token honor {name} on.",
+            }, status=403)
+    request.app[USAGE].record(name, ip)
+    return who, agent, door, ip
+
+
 async def mcp_post(request: web.Request) -> web.Response:
     server = request.app[OAUTH]
-    who = server.bearer_identity(request)
-    if who is None:
-        return server.unauthorized(request)
+    checked = await check_caller(request)
+    if isinstance(checked, web.Response):
+        return checked
+    who, agent, door, ip = checked
     retry = request.app[TOKEN_LIMITER].hit(who)
     if retry is not None:
         log.warning("rate limited %s on /mcp", who)
@@ -180,24 +292,41 @@ async def mcp_post(request: web.Request) -> web.Response:
     if not isinstance(params, dict):
         return rpc_error(message["id"], -32602, "params must be an object")
     try:
-        result = await dispatch(request.app, str(message["method"]), params, who, is_private_door(request))
+        result = await dispatch(request.app, str(message["method"]), params, who, agent, door, ip)
     except RpcError as exc:
         return rpc_error(message["id"], exc.code, exc.message)
     return web.json_response({"jsonrpc": "2.0", "id": message["id"], "result": result})
 
 
-def is_private_door(request: web.Request) -> bool:
-    """True for the tailnet/loopback doors. The guard middleware already refuses Funnel
-    traffic on those hosts; the header check here is belt and braces."""
-    return request.host.lower() in request.app[PRIVATE_HOSTS] and not request.headers.get("Tailscale-Funnel-Request")
-
-
 async def mcp_other(request: web.Request) -> web.Response:
-    server = request.app[OAUTH]
-    if not server.check_bearer(request):
-        return server.unauthorized(request)
+    checked = await check_caller(request)
+    if isinstance(checked, web.Response):
+        return checked
     # Stateless server: no server-to-client SSE stream and no sessions to delete.
     return web.Response(status=405, headers={"Allow": "POST"})
+
+
+async def egress_check(request: web.Request) -> web.Response:
+    """The download proxy asks: may AGENT reach HOST? Only the proxy's own Unix user, over the
+    socket. Answers allow, pending (an approval request for Jak is filed or bumped) or denied."""
+    uid, cfg = peer_uid(request), request.app[MCP_CFG]
+    if uid is None or cfg.egress_uid is None or uid != cfg.egress_uid:
+        return web.json_response({"error": "only the egress proxy's user may ask"}, status=403)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return web.json_response({"error": "JSON object body required"}, status=400)
+    try:
+        agent, host = check_name(str(body.get("agent") or "")), str(body.get("host") or "")
+        file = body.get("file") is not False  # false: only check; true: a size limit was hit, file a request
+        decision, approval = await asyncio.to_thread(request.app[APPROVALS].egress_check, agent, host, file)
+    except (TokenError, ApprovalError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    if decision not in ("allow", "limited"):
+        log.info("egress %s for %s -> %s (approval #%s)", decision, agent, host, approval)
+    return web.json_response({"decision": decision, "approval": approval})
 
 
 # ----------------------------------------------------------------- app
@@ -216,6 +345,7 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
     # Extra hosts are private doors (tailnet-only `tailscale serve`, loopback for agents on
     # homebox). They serve /mcp only, with the same bearer tokens; OAuth stays on the public host.
     private_hosts = frozenset(h.lower() for h in cfg.mcp_extra_hosts) - {public_host}
+    alias_hosts = frozenset(h.lower() for h in cfg.mcp_alias_hosts) - {public_host}
 
     @web.middleware
     async def guard(
@@ -224,14 +354,22 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
         # Tailscale serve/funnel passes the public Host through. Anything else
         # (a DNS-rebound browser, a stray local client) is refused, which also
         # keeps forged identity headers from reaching /authorize.
+        uid = peer_uid(request)
         host = request.host.lower()
-        if host != public_host:
+        if uid is not None:
+            # Socket door: local callers identified by uid; Host means nothing here.
+            if request.path not in SOCKET_PATHS:
+                raise web.HTTPNotFound(text="not found")
+        elif host in alias_hosts:
+            if request.path != "/mcp":
+                raise web.HTTPNotFound(text="not found")
+        elif host != public_host:
             if host not in private_hosts:
                 raise web.HTTPForbidden(text="unknown host")
             if request.path != "/mcp" or request.headers.get("Tailscale-Funnel-Request"):
                 # Funnel (public internet) traffic cannot use a private door by forging Host.
                 raise web.HTTPNotFound(text="not found")
-        ip = client_ip(request)
+        ip = f"uid {uid}" if uid is not None else client_ip(request)
         retry = request.app[IP_LIMITER].hit(ip)
         if retry is None and request.path in AUTH_PATHS:
             retry = request.app[AUTH_LIMITER].hit(ip)
@@ -247,10 +385,11 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
         return response
 
     app = web.Application(middlewares=[guard])
-    app[OAUTH] = OAuthServer(db, cfg.mcp_public_url, cfg.mcp_owner_login)
+    app[OAUTH] = OAuthServer(db, cfg.mcp_public_url, cfg.mcp_owner_login, cfg.approvals_url)
+    app[APPROVALS] = ApprovalStore(db)
     app[NOTES_STORE] = notes
     app[BOARD_STORE] = board or BoardStore(db)
-    app[PRIVATE_HOSTS] = private_hosts
+    app[USAGE] = AgentUsage(db)
     app[WRITE_LIMITER] = SlidingWindowLimiter(cfg.board_rate_posts_per_min)
     app[MCP_CFG] = cfg
     app[MCP_TOOLS] = load_tools()
@@ -264,6 +403,7 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
             web.post("/mcp", mcp_post),
             web.get("/mcp", mcp_other),
             web.delete("/mcp", mcp_other),
+            web.post("/egress/check", egress_check),
         ]
     )
     return app

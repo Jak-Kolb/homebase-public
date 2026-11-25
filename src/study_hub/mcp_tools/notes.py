@@ -5,6 +5,7 @@ from __future__ import annotations
 from study_hub.mcp_tools import McpTool, ToolContext
 import re
 
+from study_hub.api_tokens import NOTES_READ
 from study_hub.convert import slice_range
 from study_hub.notes import NoteError
 
@@ -129,6 +130,7 @@ TOOLS = [
         ),
         input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
         func=tool_list_subjects,
+        scope=NOTES_READ,
     ),
     McpTool(
         name='search_notes',
@@ -166,6 +168,7 @@ TOOLS = [
             'additionalProperties': False,
         },
         func=tool_search_notes,
+        scope=NOTES_READ,
     ),
     McpTool(
         name='get_note',
@@ -197,5 +200,6 @@ TOOLS = [
             'additionalProperties': False,
         },
         func=tool_get_note,
+        scope=NOTES_READ,
     ),
 ]

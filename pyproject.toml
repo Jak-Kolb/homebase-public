@@ -8,6 +8,7 @@ dependencies = [
     "aiohttp>=3.10",
     "markdownify>=1.2.4",
     "openpyxl>=3.1.5",
+    "pikepdf>=10.18.2",
     "pillow>=13.0.0",
     "pillow-heif>=1.8.1",
     "pypdf>=7.1.1",

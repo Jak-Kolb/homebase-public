@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from study_hub.api_tokens import B2T_READ
 from study_hub.mcp_tools import McpTool, ToolContext
 
 VIEWER_URL = os.environ.get("STUDY_HUB_B2T_URL", "http://127.0.0.1:8765").rstrip("/")
@@ -44,29 +45,120 @@ class ViewerRejected(Exception):
 
 # ----------------------------------------------------------------- privacy filter
 
-# Mirrors harness/jobs.py looks_like_sentence (the viewer already hides such log lines; this is a
-# second, stricter pass so a viewer regression cannot leak text through the MCP).
-_QUOTED = re.compile(r"""(["'])((?:(?!\1).){0,400}?)\1""")
+# A stricter second pass over harness/jobs.py looks_like_sentence (the viewer already hides such log
+# lines; this pass means a viewer regression cannot leak text through the MCP). B2T sentences can be two or
+# three words long, so length thresholds alone miss them:
+# - a labelled field (ref:, hyp=, sentence: ...) followed by any plain word is hidden;
+# - quoted text with 2+ plain words is hidden;
+# - strict mode (log lines and other machine text) also hides any run of 2+ consecutive plain words unless
+#   every word in it is in LOG_VOCABULARY (a log and traceback vocabulary; review it before adding words).
+# A plain word is letters, optionally joined by ' or - (don't, time-mask). Tokens with digits, _, ., /, = or :
+# are identifiers (paths, run ids, key=value, "Error:"); identifiers and bare punctuation end a run.
+_QUOTED = re.compile(r"""(?<![A-Za-z0-9])(["'])((?:(?!\1).){0,400}?)\1(?![A-Za-z0-9])""")
 _FIELDS = re.compile(
     r"""\b(sentence|sentences|transcript|transcription|transcripts|reference_text|ref_text|hyp_text|"""
     r"""reference|hypothesis|ref|refs|hyp|hyps|hyp_a|hyp_b|text|true_sentence|pred_sentence|prediction|"""
     r"""predicted|pred|decoded|target|truth|gt|nbest|candidate|output|best|said|cue|prompt)\b["']?\s*[:=|>]\s*(.*)""",
     re.IGNORECASE,
 )
-_WORD = re.compile(r"(?<![\w/.])[A-Za-z']+(?![\w/.])")
-# B2T sentences are normalized to lowercase words; seven or more in a row is prose, not a log message.
-_LOWER_RUN = re.compile(r"(?:(?<![\w/.\-])[a-z']+[ ,]+){6}[a-z']+(?![\w/.\-])")
+_PLAIN = re.compile(r"[A-Za-z]+(?:['-][A-Za-z]+)*")
+_EDGE = "\"'`()[]{}<>,;!?*|#"  # stripped from token ends before classifying
+
+# Words that may stand next to each other in a log line. Review before adding: every word here can pass
+# in a run, so no pronouns or conversational words (a B2T sentence made only of these words would show).
+LOG_VOCABULARY = frozenset((
+    # Words in the log, print, report and exception strings of nejm-brain-to-text harness/*.py.
+    """
+    a accuracy acoustic add after alias all allow already ambiguous an and another answers are as at
+    attribution b batch batches be bench benchmark beside best bin blank both busy by cache cached
+    candidates cannot check checkpoint ci class command commitment compare comparison complete computed
+    config contended count counts cpu create data day decode default definitions deleted delta detached dev
+    device differ different digits dir directory disagrees edits errors evaluation exact exist existing exit
+    expected explicitly exposed failed fallback file final finish first fixed flagged flags folder follow
+    for fork forked former found frame fresh from full gb git give got gpu grid harness has hashes held
+    holds id identical idle ignored in include incomplete influenced inspect integer introduce invalid is it
+    item items homebox job jobs keep key keys labels lag last launched launching layer length letters limit
+    limited live lm load lock log logit logits malformed mapping margin match max meant measured
+    memavailable method minutes mismatch missing model ms must n-best name near need needs neural new no not
+    note nothing nvidia object of offset on one only op optional or oracle ordered other outputs outside
+    override overrides own paced page paired pass passed past payload per percent permit perturb phase
+    phonemes pid pipeline pipelines play playback point points port positive preprocess preset python
+    question real reason references refusing registered registry replay replayed required rescored rescorer
+    rescoring results reused root rows run running runs s sample saved sbp scheduled schema scope scopes
+    scoring see selection session set settings shapes smi smoke smoothing speed split ssh stage standard
+    start starts state status steps stop stream streaming supervisor sweep symmetric tail test the this tier
+    time timing to trace train training trial trials tx unknown unload unused use used uses utc val
+    validation validations viewer vs wait waiting wer with within without words would yet
+    """
+    # Training log lines the harness parses (harness/train.py) and their usual neighbours.
+    """
+    avg coverage ctc decay epoch epochs far grad gradient infeasible learning loss lr mask mean norm rate so
+    step targets valid warmup
+    """
+    # Python tracebacks, exceptions and warnings, including PyTorch and CUDA errors.
+    """
+    abort aborted above access address allocate allocated api argument arguments assertion assertionerror
+    assertions asynchronously attribute attributeerror available backward blocking bool brokenpipeerror but
+    call can't capacity cause code compile connectionerror connectionrefusederror consider convert core
+    could cublas cudnn dataloader debugging defined denied deprecated deprecationwarning device-side dict
+    dimension dimensions direct documentation driver dumped during enable encountered environment eoferror
+    error exception exceptions exited fault fileexistserror filenotfounderror find float following forward
+    fragmentation free futurewarning given handling if illegal impl import importerror index indexerror inf
+    initialization instead int interrupt kernel kernels keyboardinterrupt keyerror kib list loader loop main
+    management may memory memoryerror mib might module modulenotfounderror most multiple named nan nccl none
+    nonetype notimplementederror occurred operand oserror out overflowerror permission permissionerror
+    positional process processes pytorch raise raised raising range received recent recursionerror release
+    removed reported reserved runtimeerror runtimewarning segmentation shape signal size some stacktrace str
+    such syntax syntaxerror systemexit takes tensor tensors terminated timeouterror total traceback tried
+    try tuple type typeerror types unavailable unexpected unhandled unicodedecodeerror unsupported
+    userwarning value valueerror values variables version warning warnings was were will worker workers
+    wrapper
+    """
+    # Machine and service words: GPU names, units and job states.
+    """
+    active cuda done enabled failed finished geforce inactive killed queue queued restarting rtx seconds
+    service skipped started stopped ti timer torch unit units
+    """
+).split())
+
+
+def _words(text: str) -> list[str | None]:
+    """Each whitespace token of TEXT as a lowercase plain word, or None for an identifier or punctuation."""
+    out = []
+    for raw in text.split():
+        token = raw.strip(_EDGE)
+        out.append(token.lower() if _PLAIN.fullmatch(token) else None)
+    return out
+
+
+def _known(word: str) -> bool:
+    word = word.removesuffix("'s")  # the run's, the viewer's
+    return word in LOG_VOCABULARY or all(part in LOG_VOCABULARY for part in word.split("-"))
+
+
+def _unknown_run(text: str) -> bool:
+    """True if TEXT has 2+ consecutive plain words and any of them is not in LOG_VOCABULARY."""
+    run: list[str] = []
+    for word in [*_words(text), None]:
+        if word is not None:
+            run.append(word)
+            continue
+        if len(run) >= 2 and not all(_known(w) for w in run):
+            return True
+        run = []
+    return False
 
 
 def looks_like_sentence(text: str, strict: bool = True) -> bool:
-    """True if TEXT may carry sentence text. strict (log lines) also flags any run of 7+ lowercase words."""
+    """True if TEXT may carry sentence text: a labelled field with any words, or quoted text of 2+ words.
+    strict (log lines, machine text) also flags a run of 2+ plain words not all in LOG_VOCABULARY."""
     for m in _FIELDS.finditer(text):
-        if len(_WORD.findall(m.group(2))) >= 3:
+        if any(_words(m.group(2))):
             return True
     for _, inner in _QUOTED.findall(text):
-        if len(_WORD.findall(inner)) >= 4:
+        if sum(w is not None for w in _words(inner)) >= 2:
             return True
-    return strict and bool(_LOWER_RUN.search(text))
+    return strict and _unknown_run(text)
 
 
 def safe_text(value, limit: int = MAX_TEXT, strict: bool = True):
@@ -592,6 +684,7 @@ TOOLS = [
             "offset": {"type": "integer", "minimum": 0, "default": 0}},
             "additionalProperties": False},
         func=tool_list_runs,
+        scope=B2T_READ,
     ),
     McpTool(
         name="get_run_summary",
@@ -604,6 +697,7 @@ TOOLS = [
             "per_session": {"type": "boolean", "default": False, "description": "Also return WER per recording session."}},
             "required": ["run_id"], "additionalProperties": False},
         func=tool_get_run_summary,
+        scope=B2T_READ,
     ),
     McpTool(
         name="compare_runs",
@@ -617,6 +711,7 @@ TOOLS = [
             "per_session": {"type": "boolean", "default": False}},
             "required": ["run_ids"], "additionalProperties": False},
         func=tool_compare_runs,
+        scope=B2T_READ,
     ),
     McpTool(
         name="get_registry",
@@ -631,6 +726,7 @@ TOOLS = [
             "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 30}},
             "additionalProperties": False},
         func=tool_get_registry,
+        scope=B2T_READ,
     ),
     McpTool(
         name="train_status",
@@ -644,6 +740,7 @@ TOOLS = [
             "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10}},
             "additionalProperties": False},
         func=tool_train_status,
+        scope=B2T_READ,
     ),
     McpTool(
         name="list_jobs",
@@ -657,6 +754,7 @@ TOOLS = [
             "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 15}},
             "additionalProperties": False},
         func=tool_list_jobs,
+        scope=B2T_READ,
     ),
     McpTool(
         name="get_job",
@@ -668,6 +766,7 @@ TOOLS = [
             "job_id": {"type": "string", "description": "Job id from list_jobs."}},
             "required": ["job_id"], "additionalProperties": False},
         func=tool_get_job,
+        scope=B2T_READ,
     ),
     McpTool(
         name="job_log",
@@ -680,6 +779,7 @@ TOOLS = [
             "tail": {"type": "integer", "minimum": 1, "maximum": MAX_LOG_TAIL, "default": 60}},
             "required": ["job_id"], "additionalProperties": False},
         func=tool_job_log,
+        scope=B2T_READ,
     ),
     McpTool(
         name="gpu_status",
@@ -689,5 +789,6 @@ TOOLS = [
         "run at a time.",
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
         func=tool_gpu_status,
+        scope=B2T_READ,
     ),
 ]

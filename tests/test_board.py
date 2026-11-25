@@ -7,16 +7,16 @@ from pathlib import Path
 
 import pytest
 from tests.conftest import origin_for, signup
-from tests.test_mcp_tokens import HOST, TAILNET_HOST, make_cfg, rpc
+from tests.test_mcp_tokens import FUNNEL, TAILNET, make_cfg, rpc
 
 from study_hub import admin_cli
-from study_hub.api_tokens import TokenError, create_token, list_tokens, set_scope, token_scopes
+from study_hub.api_tokens import TokenError, create_token, load_agent, set_binding, set_scopes
 from study_hub.board import BoardError, BoardStore
 from study_hub.db import Database
 from study_hub.mcp_server import make_mcp_app
 from study_hub.notes import NotesStore
 
-TAILNET = {"Host": TAILNET_HOST}
+BOARD = ["board:read", "board:write"]
 
 
 @pytest.fixture
@@ -72,7 +72,7 @@ def test_store_threads_replies_and_filters(tmp_path):
     assert board.get(r2.id).id == a.id and len(board.get(a.id).replies) == 2
     facets = board.facets()
     assert facets["channels"] == ["b2t", "study"] and "jak" in facets["authors"] and facets["latest_id"] == r2.id
-    assert board.delete(a.id) and board.threads() and len(board.threads()) == 1
+    assert board.delete(a.id, by="jak") and board.threads() and len(board.threads()) == 1
     with pytest.raises(BoardError):
         board.get(r1.id)
     db.close()
@@ -104,17 +104,19 @@ def test_store_validation(tmp_path, kwargs):
 def test_scopes_grant_ungrant_and_rotation_keeps_them(env):
     _, db, _ = env
     create_token(db, "claude-homebox")
-    assert token_scopes(db, "claude-homebox") == {"notes:read"}
-    assert set_scope(db, "claude-homebox", "board:write", granted=True) == "notes:read board:write"
-    create_token(db, "claude-homebox", replace=True)
-    assert token_scopes(db, "claude-homebox") == {"notes:read", "board:write"}
-    assert set_scope(db, "claude-homebox", "board:write", granted=False) == "notes:read"
+    assert load_agent(db, "claude-homebox").scopes == {"notes:read"}
+    assert set_scopes(db, "claude-homebox", ["board:write"], granted=True).scopes == {"notes:read", "board:write"}
+    set_binding(db, "claude-homebox", ["tailnet"], ["100.64.0.10"])
+    create_token(db, "claude-homebox", replace=True)  # rotation keeps the whole profile
+    agent = load_agent(db, "claude-homebox")
+    assert agent.scopes == {"notes:read", "board:write"} and agent.ips == ("100.64.0.10",)
+    assert set_scopes(db, "claude-homebox", ["board:write"], granted=False).scopes == {"notes:read"}
     create_token(db, "grok-mac", scopes=["board:write"])
-    assert "board:write" in token_scopes(db, "grok-mac")
+    assert load_agent(db, "grok-mac").scopes == {"board:write"}  # --scope replaces the default
     with pytest.raises(TokenError):
-        set_scope(db, "grok-mac", "admin:all", granted=True)
+        set_scopes(db, "grok-mac", ["admin:all"], granted=True)
     with pytest.raises(TokenError):
-        set_scope(db, "nobody", "board:write", granted=True)
+        set_scopes(db, "nobody", ["board:write"], granted=True)
     with pytest.raises(TokenError):
         create_token(db, "jak")  # reserved: the owner's board name
 
@@ -132,19 +134,20 @@ def test_admin_cli_grant(tmp_path, monkeypatch, capsys):
         admin_cli.main(["mcp-token", "grant", "grok-homebox", "board:write"])
     assert done.value.code == 0
     printed = capsys.readouterr().out
-    assert "notes:read board:write" in printed and out.read_text().strip() not in printed
+    assert "board:write" in printed and out.read_text().strip() not in printed
     db = Database(tmp_path / "data" / "hub.db")
-    assert list_tokens(db)[0].scope == "notes:read board:write"
+    assert load_agent(db, "grok-homebox").scopes == {"board:write"}
     db.close()
 
 
 # ----------------------------------------------------------------- MCP
 
 
-async def test_agent_posts_via_tailnet_and_reads_anywhere(mcp, env):
+async def test_agent_posts_and_another_reads(mcp, env):
     _, db, _ = env
-    writer = create_token(db, "claude-homebox", scopes=["board:write"])
-    reader = create_token(db, "grokbot")
+    writer = create_token(db, "claude-homebox", scopes=BOARD)
+    reader = create_token(db, "grokbot", scopes=["board:read"])
+    set_binding(db, "grokbot", ["funnel"])
     names = [t["name"] for t in (await (await rpc(mcp, writer, "tools/list", host=TAILNET)).json())["result"]["tools"]]
     assert {"post_to_board", "read_board", "get_post"} <= set(names)
     spoof = await call(mcp, writer, "post_to_board", {
@@ -157,42 +160,42 @@ async def test_agent_posts_via_tailnet_and_reads_anywhere(mcp, env):
     assert not result["isError"] and "Posted #1" in text_of(result)
     [post] = BoardStore(db).threads()
     assert post.author == "claude-homebox" and post.via == "mcp"  # always the authenticated token name
-    # Read from the public door with a read-only token.
-    listed = await call(mcp, reader, "read_board", {"channel": "b2t"}, host=HOST)
+    # Read through the public Funnel door with a read-only token.
+    listed = await call(mcp, reader, "read_board", {"channel": "b2t"}, host=FUNNEL)
     assert not listed["isError"] and "#1 | [b2t] | open | claude-homebox" in text_of(listed)
     reply = await call(mcp, writer, "post_to_board", {"body": "follow-up", "reply_to": 1})
     assert "thread #1" in text_of(reply)
-    thread = await call(mcp, reader, "get_post", {"id": 2}, host=HOST)
+    thread = await call(mcp, reader, "get_post", {"id": 2}, host=FUNNEL)
     assert "Handoff" in text_of(thread) and "follow-up" in text_of(thread)
-    assert (await call(mcp, reader, "read_board", {"since": "2"}, host=HOST))["content"][0]["text"] == "No matching board posts."
+    assert (await call(mcp, reader, "read_board", {"since": "2"}, host=FUNNEL))["content"][0]["text"] == "No matching board posts."
 
 
-async def test_writes_refused_over_funnel_and_without_scope(mcp, env):
+async def test_board_tools_follow_scopes_not_doors(mcp, env):
     _, db, _ = env
-    writer = create_token(db, "claude-homebox", scopes=["board:write"])
-    reader = create_token(db, "grokbot")
+    reader = create_token(db, "grok-mac", scopes=["board:read"])
+    funnel_writer = create_token(db, "grokbot", scopes=BOARD)
+    set_binding(db, "grokbot", ["funnel"])
     args = {"channel": "general", "title": "x", "body": "y"}
-    # Public (Funnel) host: hidden from tools/list and refused, even with the scope.
-    names = [t["name"] for t in (await (await rpc(mcp, writer, "tools/list")).json())["result"]["tools"]]
-    assert "post_to_board" not in names and "read_board" in names
-    refused = await call(mcp, writer, "post_to_board", args, host=HOST)
-    assert refused["isError"] and "tailnet door" in text_of(refused)
-    # A Funnel-marked request on the tailnet host never reaches /mcp at all.
-    resp = await rpc(mcp, writer, "tools/call", {"name": "post_to_board", "arguments": args},
-                     host=TAILNET, extra={"Tailscale-Funnel-Request": "?1"})
-    assert resp.status == 404
-    # Tailnet door, but no board:write scope.
-    names = [t["name"] for t in (await (await rpc(mcp, reader, "tools/list", host=TAILNET)).json())["result"]["tools"]]
-    assert "post_to_board" not in names
+    # No board:write scope: hidden from tools/list and refused with the grant command.
+    names = [t["name"] for t in (await (await rpc(mcp, reader, "tools/list")).json())["result"]["tools"]]
+    assert names == ["read_board", "check_notifications", "get_post"]
     refused = await call(mcp, reader, "post_to_board", args)
     assert refused["isError"] and "board:write" in text_of(refused)
+    assert "study-hub-admin mcp-token grant grok-mac board:write" in text_of(refused)
     assert BoardStore(db).threads() == []
+    # With the scope, posting works through any door the agent is bound to, Funnel included.
+    posted = await call(mcp, funnel_writer, "post_to_board", args, host=FUNNEL)
+    assert not posted["isError"] and BoardStore(db).threads()[0].author == "grokbot"
+    # A Funnel-marked request on the tailnet host still never reaches /mcp.
+    resp = await rpc(mcp, funnel_writer, "tools/call", {"name": "post_to_board", "arguments": args},
+                     host=TAILNET, extra={"Tailscale-Funnel-Request": "?1"})
+    assert resp.status == 404
 
 
 async def test_post_rate_limit(env, aiohttp_client):
     cfg, db, store = env
     mcp = await aiohttp_client(make_mcp_app(replace(cfg, board_rate_posts_per_min=2), db, store))
-    writer = create_token(db, "grok-homebox", scopes=["board:write"])
+    writer = create_token(db, "grok-homebox", scopes=BOARD)
     args = {"channel": "ops", "title": "t", "body": "b"}
     assert not (await call(mcp, writer, "post_to_board", args))["isError"]
     assert not (await call(mcp, writer, "post_to_board", args))["isError"]
@@ -203,9 +206,11 @@ async def test_post_rate_limit(env, aiohttp_client):
 
 async def test_instructions_and_descriptions_mention_board_and_data_rule(mcp, env):
     _, db, _ = env
-    token = create_token(db, "claude-mac", scopes=["board:write"])
+    token = create_token(db, "claude-mac", scopes=BOARD)
     init = (await (await rpc(mcp, token, "initialize", {"protocolVersion": "2025-06-18"}, host=TAILNET)).json())["result"]
-    assert "read_board" in init["instructions"] and "/board" in init["instructions"]
+    assert "read_board" in init["instructions"] and "post_to_board" in init["instructions"]
+    assert "/board" in init["instructions"] and "B2T test sentences" in init["instructions"]
+    assert "check_notifications" in init["instructions"] and "start of a session call" not in init["instructions"]
     tools = {t["name"]: t for t in (await (await rpc(mcp, token, "tools/list", host=TAILNET)).json())["result"]["tools"]}
     desc = tools["post_to_board"]["description"]
     assert "neural data" in desc and "B2T test" in desc
@@ -270,15 +275,14 @@ def test_post_author_comes_only_from_the_server(tmp_path):
     db = Database(tmp_path / "hub.db")
     board = BoardStore(db)
     args = {"channel": "general", "title": "t", "body": "b"}
-    # OAuth (Claude web) callers have no token name to post under.
-    text, err = tool_post_to_board(ToolContext(notes=None, caller="oauth:abc", board=board), args)
-    assert err and board.threads() == []
     text, err = tool_post_to_board(ToolContext(notes=None, caller="api:grok-mac", board=board), {**args, "author": "jak"})
     assert err and board.threads() == []
     text, err = tool_post_to_board(ToolContext(notes=None, caller="api:grok-mac", board=board), args)
     assert not err
-    [post] = board.threads()
-    assert (post.author, post.via) == ("grok-mac", "mcp")
+    # OAuth (claude.ai) callers post under their profile's name.
+    text, err = tool_post_to_board(ToolContext(notes=None, caller="oauth:abc", board=board), args)
+    assert not err
+    assert [(p.author, p.via) for p in board.threads()] == [("claude-ai", "mcp"), ("grok-mac", "mcp")]
     with pytest.raises(BoardError):
         board.post("x", "general", "t", "b", via="email")
     db.close()

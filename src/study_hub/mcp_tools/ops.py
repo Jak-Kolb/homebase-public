@@ -17,6 +17,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from study_hub.api_tokens import OPS_READ
 from study_hub.mcp_tools import McpTool, ToolContext
 
 CMD_TIMEOUT_S = 5
@@ -203,5 +204,6 @@ TOOLS = [
         "service seems down, or to answer 'is homebox ok / busy'. Read-only; takes a few seconds.",
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
         func=tool_homebox_status,
+        scope=OPS_READ,
     ),
 ]

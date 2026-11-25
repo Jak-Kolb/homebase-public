@@ -1,25 +1,38 @@
-"""Admin tasks: list users, reset a PIN, delete a user, grant admin, manage MCP connector and agent tokens."""
+"""Admin tasks: list users, reset a PIN, delete a user, grant admin, manage MCP connector and agent tokens,
+decide approval requests, and export the agent board."""
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import json
+import os
 import shutil
 import sys
 from pathlib import Path
 
 from study_hub.api_tokens import (
-    EXTRA_SCOPES,
+    DOORS,
+    OAUTH_PROFILE,
+    SCOPES,
+    Agent,
     TokenError,
+    agent_uids,
     check_name,
     create_token,
-    list_tokens,
+    list_agents,
+    load_agent,
     revoke_all_api,
     revoke_token,
-    set_scope,
+    set_binding,
+    set_honor,
+    set_scopes,
+    set_uid,
     write_secret_file,
 )
+from study_hub.approvals import DURATIONS, ApprovalError, ApprovalStore
 from study_hub.auth import Auth, AuthError
+from study_hub.board import BoardStore
 from study_hub.config import Config
 from study_hub.db import Database
 from study_hub.oauth import revoke_all
@@ -40,9 +53,10 @@ def cmd_list(_: argparse.Namespace) -> int:
     if not users:
         print("No users.")
         return 0
-    print(f"{'id':<6} {'username':<32} {'admin':<6} created")
+    print(f"{'id':<6} {'username':<32} {'admin':<6} {'materials':<10} created")
     for user in users:
-        print(f"{user.id:<6} {user.username:<32} {'yes' if user.is_admin else 'no':<6} {user.created_at}")
+        reads = "yes" if user.can_read_materials else "no"
+        print(f"{user.id:<6} {user.username:<32} {'yes' if user.is_admin else 'no':<6} {reads:<10} {user.created_at}")
     return 0
 
 
@@ -85,6 +99,20 @@ def cmd_delete(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_materials(args: argparse.Namespace) -> int:
+    auth, _, db = _auth()
+    try:
+        user = auth.set_materials(args.username, allowed=not args.revoke)
+        state = "can now read" if user.materials else "can no longer read"
+        print(f"{user.username} {state} Materials (with their own highlights, notes and tutor chat).")
+        return 0
+    except AuthError as exc:
+        print(exc.message, file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+
+
 def cmd_make_admin(args: argparse.Namespace) -> int:
     auth, _, db = _auth()
     try:
@@ -108,19 +136,64 @@ def cmd_mcp_revoke(args: argparse.Namespace) -> int:
         db.close()
     print(f"Removed {clients} OAuth clients and {tokens} tokens. Claude must reconnect the notes connector.")
     if args.all:
-        print(f"Removed {api} agent API tokens. Create new ones with: study-hub-admin mcp-token create <name>")
+        print(f"Removed {api} agent API tokens and their profiles ({OAUTH_PROFILE} stays). "
+              "Create new ones with: study-hub-admin mcp-token create <name>")
     else:
         print("Agent API tokens were kept (see: study-hub-admin mcp-token list; --all removes them too).")
     return 0
 
 
 DEFAULT_SECRETS_DIR = Path.home() / ".config" / "secrets"
+MCP_TOKEN_HELP = f"""\
+Each MCP agent has a token and a profile; the claude.ai connector (OAuth) uses the profile
+named {OAUTH_PROFILE}, managed with the same commands (it has no token to create or revoke).
+
+scopes   each tool needs one: {", ".join(SCOPES)}.
+         An agent sees and can call only the tools its scopes allow.
+binding  the doors it may connect through -- tailnet (tailscale serve, :8444), loopback
+         (a direct connection on homebox), funnel (the public Funnel URL), socket (homebox's
+         local socket, as the agent's own Unix user) -- and optionally the only client IPs
+         it may use (IPs do not apply to loopback or socket).
+uid      the Unix user that is this agent on the socket door; the kernel names the caller,
+         so the agent needs no token there (mcp-token uid NAME UID).
+honor    on: the binding is not enforced; uses outside it are allowed but logged (service
+         log and audit file). off: uses outside the binding are refused (403).
+
+New tokens get notes:read and the tailnet door from any address.
+Examples:
+  study-hub-admin mcp-token grant claude-mac all
+  study-hub-admin mcp-token bind claude-mac tailnet --ip 100.64.0.20
+  study-hub-admin mcp-token honor {OAUTH_PROFILE} on
+  study-hub-admin mcp-token uid claude-homebox 1101
+"""
 
 
 def token_file(args: argparse.Namespace) -> Path:
     if args.out:
         return Path(args.out).expanduser()
     return DEFAULT_SECRETS_DIR / f"studyhub_mcp_{check_name(args.name)}.token"
+
+
+def profile_row(agent: Agent, uid: int | None = None) -> dict[str, str]:
+    scopes = " ".join(s for s in SCOPES if s in agent.scopes)
+    return {
+        "name": agent.name,
+        "kind": "oauth" if agent.name == OAUTH_PROFILE else "token" if uid is None else f"uid {uid}",
+        "scopes": "all" if agent.scopes >= set(SCOPES) else scopes or "none",
+        "doors": " ".join(d for d in DOORS if d in agent.doors) or "none",
+        "IPs": " ".join(agent.ips) or "any",
+        "honor": "on" if agent.honor else "off",
+        "last used": agent.last_used_at or "never",
+        "last IP": agent.last_ip or "-",
+    }
+
+
+def print_profiles(agents: list[Agent], uids: dict[str, int] | None = None) -> None:
+    rows = [profile_row(a, (uids or {}).get(a.name)) for a in agents]
+    widths = {k: max(len(k), *(len(r[k]) for r in rows)) for k in rows[0]}
+    print("  ".join(k.ljust(widths[k]) for k in widths).rstrip())
+    for row in rows:
+        print("  ".join(row[k].ljust(widths[k]) for k in widths).rstrip())
 
 
 def cmd_mcp_token_create(args: argparse.Namespace) -> int:
@@ -135,6 +208,7 @@ def cmd_mcp_token_create(args: argparse.Namespace) -> int:
         except Exception:
             revoke_token(db, args.name)
             raise
+        agent = load_agent(db, args.name)
     except TokenError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -142,35 +216,45 @@ def cmd_mcp_token_create(args: argparse.Namespace) -> int:
         db.close()
     # The token itself is never printed; agents read it from the file.
     print(f"{'Rotated' if args.rotate else 'Created'} MCP token {args.name!r}; saved to {path} (mode 600).")
+    print_profiles([agent])
+    if not args.rotate:
+        print(f"Change where it may connect from with: study-hub-admin mcp-token bind {args.name} DOOR [--ip IP]")
     return 0
 
 
 def cmd_mcp_token_list(_: argparse.Namespace) -> int:
     _, _, db = _auth()
     try:
-        tokens = list_tokens(db)
+        agents, uids = list_agents(db), agent_uids(db)
     finally:
         db.close()
-    if not tokens:
-        print("No agent API tokens.")
-        return 0
-    print(f"{'name':<24} {'scope':<24} {'created':<27} last used")
-    for t in tokens:
-        print(f"{t.name:<24} {t.scope:<24} {t.created_at:<27} {t.last_used_at or 'never'}")
+    print_profiles(agents, uids)  # never empty: the claude-ai profile always exists
     return 0
 
 
-def cmd_mcp_token_scope(args: argparse.Namespace) -> int:
+def _change_profile(change) -> int:
     _, _, db = _auth()
     try:
-        text = set_scope(db, args.name, args.scope, granted=args.token_cmd == "grant")
+        agent = change(db)
     except TokenError as exc:
         print(str(exc), file=sys.stderr)
         return 1
     finally:
         db.close()
-    print(f"MCP token {args.name!r} now has scope: {text}")
+    print_profiles([agent])
     return 0
+
+
+def cmd_mcp_token_scope(args: argparse.Namespace) -> int:
+    return _change_profile(lambda db: set_scopes(db, args.name, args.scopes, granted=args.token_cmd == "grant"))
+
+
+def cmd_mcp_token_bind(args: argparse.Namespace) -> int:
+    return _change_profile(lambda db: set_binding(db, args.name, args.doors, args.ip or ()))
+
+
+def cmd_mcp_token_honor(args: argparse.Namespace) -> int:
+    return _change_profile(lambda db: set_honor(db, args.name, args.state == "on"))
 
 
 def cmd_mcp_token_revoke(args: argparse.Namespace) -> int:
@@ -189,6 +273,65 @@ def cmd_mcp_token_revoke(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp_token_uid(args: argparse.Namespace) -> int:
+    uid = None if args.uid == "none" else int(args.uid) if args.uid.isdigit() else -1
+    if uid == -1:
+        print("Give a numeric uid (id -u agent-claude), or none to remove it.", file=sys.stderr)
+        return 1
+    return _change_profile(lambda db: set_uid(db, args.name, uid))
+
+
+def cmd_approvals(args: argparse.Namespace) -> int:
+    _, _, db = _auth()
+    store = ApprovalStore(db)
+    try:
+        if args.approvals_cmd == "list":
+            items = store.list("pending" if args.pending else None, args.limit)
+            if not items:
+                print("No approval requests.")
+            for a in items:
+                decided = f"{a.status} by {a.decided_by} at {a.decided_at}" if a.decided_at else a.status
+                print(f"#{a.id}  {a.kind}  {a.subject}  asked by {a.requester} ({a.asks}x, last {a.last_asked_at})  "
+                      f"{decided}{'  ' + a.note if a.note else ''}")
+        elif args.approvals_cmd in ("approve", "deny"):
+            a = store.decide(args.id, args.approvals_cmd, duration=getattr(args, "duration", "day"),
+                             everyone=getattr(args, "everyone", False))
+            print(f"#{a.id} {a.status}{': ' + a.note if a.note else ''}.")
+        elif args.approvals_cmd == "rules":
+            rules = store.rules()
+            if not rules:
+                print("No approved sites (beyond the proxy's built-in allowlist).")
+            for r in rules:
+                print(f"{r['host']}  {'every agent' if r['agent'] == '*' else r['agent']}  until {r['until'] or 'always'}"
+                      f"  (approval #{r['approval_id']})")
+        elif args.approvals_cmd == "unrule":
+            if not store.revoke_rule(args.host, args.agent):
+                print(f"No rule for {args.host} and {args.agent}.", file=sys.stderr)
+                return 1
+            print(f"Removed {args.host} for {args.agent}.")
+    except ApprovalError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+    return 0
+
+
+def cmd_board_export(args: argparse.Namespace) -> int:
+    _, _, db = _auth()
+    try:
+        data = BoardStore(db).export()
+    finally:
+        db.close()
+    out = Path(args.path).expanduser()
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+    os.chmod(out, 0o600)
+    print(f"Wrote {len(data['posts'])} posts and {len(data['deleted'])} deleted posts to {out} (mode 600).")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="study-hub-admin")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -204,6 +347,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("username")
     p.set_defaults(func=cmd_delete)
 
+    p = sub.add_parser("materials", help="let a user read Materials with their own highlights and tutor (or --revoke)")
+    p.add_argument("username")
+    p.add_argument("--revoke", action="store_true")
+    p.set_defaults(func=cmd_materials)
+
     p = sub.add_parser("make-admin", help="grant (or revoke) admin")
     p.add_argument("username")
     p.add_argument("--revoke", action="store_true", help="remove admin instead")
@@ -213,23 +361,69 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--all", action="store_true", help="also revoke every agent API token")
     p.set_defaults(func=cmd_mcp_revoke)
 
-    p = sub.add_parser("mcp-token", help="per-agent API tokens for the notes MCP endpoint")
+    p = sub.add_parser(
+        "mcp-token",
+        help="per-agent tokens and profiles (scopes, binding, honor) for the notes MCP endpoint",
+        description=MCP_TOKEN_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     tok = p.add_subparsers(dest="token_cmd", required=True)
     t = tok.add_parser("create", help="create a token and write it to a 0600 file (never printed)")
     t.add_argument("name", help="agent and machine, e.g. claude-mac")
     t.add_argument("--out", help="token file (default ~/.config/secrets/studyhub_mcp_<name>.token)")
-    t.add_argument("--rotate", action="store_true", help="replace an existing token and file")
-    t.add_argument("--scope", action="append", choices=EXTRA_SCOPES, help="extra scope (repeatable), e.g. board:write")
+    t.add_argument("--rotate", action="store_true", help="replace an existing token and file (keeps its profile)")
+    t.add_argument("--scope", action="append", choices=[*SCOPES, "all"],
+                   help="scope for a new agent (repeatable; default notes:read)")
     t.set_defaults(func=cmd_mcp_token_create)
     for verb, what in (("grant", "add"), ("ungrant", "remove")):
-        t = tok.add_parser(verb, help=f"{what} an extra scope (e.g. board:write) on an existing token")
+        t = tok.add_parser(verb, help=f"{what} scopes on an agent (or the {OAUTH_PROFILE} profile)")
         t.add_argument("name")
-        t.add_argument("scope", choices=EXTRA_SCOPES)
+        t.add_argument("scopes", nargs="+", metavar="SCOPE", choices=[*SCOPES, "all"],
+                       help=f"{', '.join(SCOPES)}, or all")
         t.set_defaults(func=cmd_mcp_token_scope)
-    tok.add_parser("list", help="names, scope, created, last used").set_defaults(func=cmd_mcp_token_list)
-    t = tok.add_parser("revoke", help="delete one token")
+    t = tok.add_parser("bind", help="set where an agent may connect from: its doors and, optionally, IPs")
+    t.add_argument("name")
+    t.add_argument("doors", nargs="+", metavar="DOOR", choices=list(DOORS), help=", ".join(DOORS))
+    t.add_argument("--ip", action="append", help="allowed client IP (repeatable); none given = any address")
+    t.set_defaults(func=cmd_mcp_token_bind)
+    t = tok.add_parser("honor", help="on: allow and log uses outside the binding; off: refuse them")
+    t.add_argument("name")
+    t.add_argument("state", choices=("on", "off"))
+    t.set_defaults(func=cmd_mcp_token_honor)
+    tok.add_parser("list", help="every agent's scopes, doors, IPs, honor, last use and last IP").set_defaults(
+        func=cmd_mcp_token_list
+    )
+    t = tok.add_parser("revoke", help="delete one token and its profile")
     t.add_argument("name")
     t.set_defaults(func=cmd_mcp_token_revoke)
+    t = tok.add_parser("uid", help="make a Unix user this agent on the socket door (none removes it)")
+    t.add_argument("name")
+    t.add_argument("uid", help="numeric uid (id -u agent-claude), or none")
+    t.set_defaults(func=cmd_mcp_token_uid)
+
+    p = sub.add_parser("approvals", help="Jak's approvals inbox: connector sign-ins and agents' new download sites")
+    ap = p.add_subparsers(dest="approvals_cmd", required=True)
+    t = ap.add_parser("list", help="requests, pending first")
+    t.add_argument("--pending", action="store_true", help="only pending requests")
+    t.add_argument("--limit", type=int, default=50)
+    t.set_defaults(func=cmd_approvals)
+    t = ap.add_parser("approve", help="approve a request (a site: for an hour, a day or always)")
+    t.add_argument("id", type=int)
+    t.add_argument("--for", dest="duration", choices=list(DURATIONS), default="day", help="sites only (default day)")
+    t.add_argument("--everyone", action="store_true", help="sites only: every agent, not just the one that asked")
+    t.set_defaults(func=cmd_approvals)
+    t = ap.add_parser("deny", help="deny a request (a site stays denied for a day)")
+    t.add_argument("id", type=int)
+    t.set_defaults(func=cmd_approvals)
+    ap.add_parser("rules", help="sites approved beyond the proxy's allowlist").set_defaults(func=cmd_approvals)
+    t = ap.add_parser("unrule", help="remove an approved site")
+    t.add_argument("host")
+    t.add_argument("agent", help="agent name, or * for every agent")
+    t.set_defaults(func=cmd_approvals)
+
+    p = sub.add_parser("board-export", help="write every board post, deleted ones included, to a JSON file (mode 600)")
+    p.add_argument("path")
+    p.set_defaults(func=cmd_board_export)
 
     args = parser.parse_args(argv)
     raise SystemExit(args.func(args))

@@ -2,10 +2,11 @@
 
 To add an area (b2t runs, jobs, an agent notes board, ...): create
 study_hub/mcp_tools/<area>.py with functions `(ctx: ToolContext, args: dict) -> (text, is_error)`
-and a TOOLS list, then add the module to AREAS below. Tool functions run in a worker
-thread, must validate their own arguments, and return errors as (message, True) rather
-than raising. Anything that is not read-only must set read_only=False; see README
-"Adding MCP tools" before adding one.
+and a TOOLS list, then add the module to AREAS below. Every tool names exactly one
+scope (api_tokens.SCOPES); an agent sees and can call only the tools its scopes allow.
+Tool functions run in a worker thread, must validate their own arguments, and return
+errors as (message, True) rather than raising. Anything that is not read-only must set
+read_only=False; see README "Adding MCP tools" before adding one.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from study_hub.api_tokens import SCOPES
 from study_hub.board import BoardStore
 from study_hub.config import Config
 from study_hub.notes import NotesStore
@@ -25,8 +27,6 @@ class ToolContext:
     notes: NotesStore
     caller: str = "-"  # 'api:<token name>' or 'oauth:<client id>'
     board: BoardStore | None = None
-    # 'private' on the tailnet door (an extra host, never Funnel traffic), else 'public'.
-    door: str = "public"
     cfg: Config | None = None
     # Tools may set meta["results"] (a count) for the audit log. Never echo raw
     # arguments such as search queries back in responses; the audit log keeps them.
@@ -43,14 +43,13 @@ class McpTool:
     description: str
     input_schema: dict
     func: ToolFunc
+    # The one scope (api_tokens.SCOPES) a caller needs; tools/list hides the tool from others.
+    scope: str
     read_only: bool = True
-    # A token scope the caller must hold (e.g. "board:write"). Scoped tools also only
-    # work through a private (tailnet) door, never over Funnel, and are hidden from
-    # tools/list for callers that cannot use them.
-    scope: str | None = None
     annotations: dict = field(default_factory=dict)
-    # Hidden from tools/list and refused on the public (Funnel) host; tailnet door only.
-    private_only: bool = False
+
+    def allows(self, agent) -> bool:
+        return self.scope in agent.scopes
 
     def spec(self) -> dict:
         hints = {
@@ -78,5 +77,7 @@ def load_tools() -> dict[str, McpTool]:
         for tool in area.TOOLS:
             if tool.name in tools:
                 raise ValueError(f"duplicate MCP tool name: {tool.name}")
+            if tool.scope not in SCOPES:
+                raise ValueError(f"MCP tool {tool.name} has unknown scope {tool.scope!r}")
             tools[tool.name] = tool
     return tools

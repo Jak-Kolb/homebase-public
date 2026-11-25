@@ -14,7 +14,9 @@ from study_hub.notes_grounding import (
     TUTOR_RULES,
     build_grounding,
     note_url,
+    pick_focus,
     resolve_subject,
+    wants_summary,
 )
 from study_hub.server import make_app
 from tests.test_chat import _as, _origin, _sse, _stub_server
@@ -212,3 +214,82 @@ def test_widget_renders_citations_as_note_links_only():
     js = (Path(__file__).resolve().parents[1] / "static" / "chat_widget.js").read_text()
     assert 'url.indexOf("/notes#view=") !== 0' in js
     assert 'payload.mode = tutorOn ? "tutor" : "ask"' in js
+
+
+# ------------------------------------------------------------------ one material ("chapter 14")
+
+
+def _chapters(store: NotesStore) -> None:
+    # Other chapters say "summarize", "chapter" and "14" in their text, which used to outrank
+    # every section of chapter 14 itself.
+    for n in (1, 4, 6):
+        store.save_text(
+            f"SCI 101/CHAPTER {n}.md",
+            f"# CHAPTER {n}\n\n## Review\nTo summarize this chapter: see Figure 14 and Table 14 for phonation.\n",
+        )
+    parts = "".join(
+        f"## Part {i}\n" + f"Discourse topic {i}: narrative structure, cohesion and story grammar. " * 3 + "\n\n"
+        for i in range(1, 21)
+    )
+    store.save_text("SCI 101/CHAPTER 14.md", "# CHAPTER 14\n\n" + parts)
+
+
+def test_summarize_named_chapter_reads_that_chapter(tmp_path: Path):
+    store = NotesStore(tmp_path / "notes", tmp_path / "cache")
+    _chapters(store)
+    msg = "summarize chapter 14 for me"
+    assert wants_summary(msg)
+    focus = pick_focus(store, msg)
+    assert focus == "SCI 101/CHAPTER 14.md"
+    g = build_grounding(store, msg, None, False, None, focus, True)
+    paths = {s.path for s in g.sources}
+    assert g.covered and paths == {"SCI 101/CHAPTER 14.md"}
+    wheres = [s.where for s in g.sources]
+    assert len(wheres) == 8 and wheres[0] == "Part 1" and wheres[-1] == "Part 20"  # whole chapter, no tiny header
+    assert "do not say his notes don't cover it" in g.prompt and "Section headings, in order" in g.prompt
+    # Before: plain ranking put the other chapters first.
+    assert build_grounding(store, msg).sources[0].path != "SCI 101/CHAPTER 14.md"
+
+
+def test_chapter_names_match_exactly(tmp_path: Path):
+    store = NotesStore(tmp_path / "notes", tmp_path / "cache")
+    _chapters(store)
+    assert pick_focus(store, "yes do you in materials chapter 14") == "SCI 101/CHAPTER 14.md"
+    assert pick_focus(store, "what is ch. 1 about?") == "SCI 101/CHAPTER 1.md"
+    assert pick_focus(store, "explain narrative cohesion") is None
+    assert wants_summary("yes do you in materials chapter 14") and not wants_summary("explain narrative cohesion")
+    g = build_grounding(store, "yes do you in materials chapter 14", focus=pick_focus(store, "yes do you in materials chapter 14"))
+    assert g.covered and {s.path for s in g.sources} == {"SCI 101/CHAPTER 14.md"}
+
+
+def test_this_chapter_uses_the_open_material(tmp_path: Path):
+    store = NotesStore(tmp_path / "notes", tmp_path / "cache")
+    _chapters(store)
+    here = "SCI 101/CHAPTER 14.md"
+    assert pick_focus(store, "summarize this chapter", here) == here
+    assert pick_focus(store, "summarize", here) == here
+    assert pick_focus(store, "summarize this chapter") is None  # not on a material page
+    assert pick_focus(store, "summarize this chapter", "../../etc/passwd") is None
+    assert pick_focus(store, "what is phonation", here) is None  # a real question searches everything
+
+
+async def test_chat_this_chapter_from_material_page(config, aiohttp_server, aiohttp_client):
+    _chapters(_store(config))
+    server, captured = await _stub_server(aiohttp_server)
+    client = await aiohttp_client(make_app(replace(config, llm_url=str(server.make_url("/v1/chat/completions")))))
+    await _as(client, "jak", "1111")
+    body = {"message": "summarize this chapter", "notes_subject": "", "notes_path": "SCI 101/CHAPTER 14.md"}
+    events = _events(await (await client.post("/api/chat/demo", json=body, headers=_origin(client))).text())
+    notes = events[0]["d"]
+    assert notes["covered"] and {s["path"] for s in notes["sources"]} == {"SCI 101/CHAPTER 14.md"}
+    system = _system(captured)
+    assert "story grammar" in system and 'one of his own materials, "CHAPTER 14"' in system
+    body = {"message": "summarize chapter 14 for me", "notes_subject": ""}
+    events = _events(await (await client.post("/api/chat/demo", json=body, headers=_origin(client))).text())
+    assert {s["path"] for s in events[0]["d"]["sources"]} == {"SCI 101/CHAPTER 14.md"}
+
+
+def test_widget_sends_the_open_material():
+    js = (Path(__file__).resolve().parents[1] / "static" / "chat_widget.js").read_text()
+    assert "payload.notes_path = decodeURIComponent(viewing[1])" in js
+    assert "sh-chat-cite" in js and "NOT_COVERED" in js  # inline [n] links, no list under answers

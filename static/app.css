@@ -203,6 +203,22 @@ button.danger { background: #3a2427; color: var(--danger); }
 .note-body table { display: block; overflow-x: auto; border-collapse: collapse; }
 .note-body th, .note-body td { padding: 4px 8px; border: 1px solid var(--line); }
 .note-body blockquote { margin: 0; padding-left: 14px; border-left: 3px solid var(--line); color: var(--muted); }
+/* Agent text: Formatted / Raw toggle and readable rendered Markdown in the dark theme. */
+.agent-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.seg { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: 9px; background: #12161c; }
+.seg button { padding: 4px 12px; border-radius: 7px; background: transparent; color: var(--muted); font-weight: 600; }
+.seg button[aria-pressed="true"] { background: #2a3340; color: var(--text); }
+.note-body .md { line-height: 1.6; }
+.note-body .md :is(h1, h2, h3, h4, h5, h6) { margin: 1.2em 0 0.4em; line-height: 1.25; }
+.note-body .md h1 { font-size: 1.5rem; } .note-body .md h2 { font-size: 1.25rem; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.note-body .md h3 { font-size: 1.08rem; } .note-body .md :is(h4, h5, h6) { font-size: 1rem; color: var(--muted); }
+.note-body .md :is(ul, ol) { padding-left: 1.5em; } .note-body .md li { margin: 0.2em 0; }
+.note-body .md :not(pre) > code { padding: 1px 5px; border-radius: 5px; background: #12161c; border: 1px solid var(--line); }
+.note-body .md pre code { padding: 0; border: 0; background: none; }
+.note-body .md table { margin: 0.8em 0; } .note-body .md th { background: #1b2129; text-align: left; }
+.note-body .md tr:nth-child(even) td { background: rgba(255, 255, 255, 0.02); }
+.note-body .md hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
+.note-body .md input[type="checkbox"] { display: inline-block; width: auto; min-height: 0; margin: 0 6px 0 0; vertical-align: -2px; }
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 560px) {
   .split { grid-template-columns: 1fr; }
@@ -284,6 +300,237 @@ button:disabled { opacity: 0.55; cursor: not-allowed; filter: none; }
   border: 1px solid var(--line);
   border-radius: 12px;
   background: #12161c;
+}
+/* Materials PDF viewer (notes-pdf.js). The document scrolls inside .pv-scroll; the page
+   itself stays put while a PDF is open (body.pdf-open). */
+body.pdf-open { height: 100vh; height: 100dvh; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+body.pdf-open > .top { flex: none; padding-top: 8px; padding-bottom: 8px; }
+body.pdf-open #noteView {
+  flex: 1 1 auto; min-height: 0; width: 100%; display: flex; flex-direction: column; padding: 8px 14px 10px;
+}
+body.pdf-open #noteView .crumbs { margin: 0 0 2px; font-size: 0.9rem; }
+body.pdf-open #noteView .viewer-head { align-items: center; gap: 6px 12px; }
+body.pdf-open #noteView .viewer-head h1 { font-size: 1.15rem; margin: 0; }
+body.pdf-open #noteView .viewer-head .meta { margin: 0; font-size: 0.82rem; }
+body.pdf-open #noteView .viewer-head .row { margin-top: 0; gap: 8px; }
+body.pdf-open #noteView .viewer-head .row > * { padding: 6px 12px; font-size: 0.88rem; border-radius: 8px; }
+body.pdf-open #noteView .status:empty { display: none; }
+body.pdf-open #viewBody { flex: 1 1 auto; min-height: 0; display: flex; margin-top: 8px; padding: 0; border: 0; background: none; }
+body.pdf-open #viewBody[hidden] { display: none; }
+body.pdf-open #agentBody { flex: 1 1 auto; min-height: 0; overflow: auto; }
+html.pv-locked, html.pv-locked body { overflow: hidden; }
+
+.pv {
+  position: relative; flex: 1 1 auto; min-height: 0; width: 100%; display: flex; flex-direction: column;
+  background: #12161c; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+}
+.pv:fullscreen { border: 0; border-radius: 0; }
+.pv.pv-full { position: fixed; inset: 0; z-index: 2147483000; border: 0; border-radius: 0; height: 100dvh; }
+.pv-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px;
+  background: var(--panel); border-bottom: 1px solid var(--line); font-size: 0.88rem;
+}
+.pv-group { display: inline-flex; align-items: center; gap: 2px; }
+.pv-btn {
+  padding: 5px 10px; border-radius: 8px; background: #2a3340; color: var(--text); font-weight: 600; font-size: 0.88rem;
+  line-height: 1.2; min-width: 32px; min-height: 32px;
+}
+.pv-btn svg { vertical-align: -2px; }
+.pv-btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.pv-zoom { min-width: 48px; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pv-pagebox { gap: 4px; color: var(--muted); }
+.pv-page-in {
+  display: inline-block; width: 3.4em; margin: 0; padding: 4px 6px; border-radius: 8px; text-align: center; font-size: 0.88rem;
+}
+.pv-status { flex: 1 1 120px; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.pv-progress { height: 3px; background: #1b2028; flex: none; }
+.pv-progress span { display: block; height: 100%; width: 4%; background: var(--accent); transition: width 0.2s; }
+.pv-main { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+.pv-scroll {
+  position: relative; flex: 1 1 auto; min-width: 0; overflow: auto; outline: none;
+  overscroll-behavior: contain; touch-action: pan-x pan-y; -webkit-overflow-scrolling: touch;
+}
+.pv-doc { position: relative; display: flex; justify-content: center; width: max-content; min-width: 100%; }
+.pv-pages {
+  position: relative; display: flex; flex-direction: column; align-items: center; gap: 12px;
+  flex: none; padding: 12px; --scale-round-x: 1px; --scale-round-y: 1px;
+}
+/* Comment column beside the pages (Google Docs style); cards are placed by notes-pdf.js. */
+.pv-margin { position: relative; flex: none; width: 280px; margin: 0 12px 0 4px; }
+.pv-margin[hidden] { display: none; }
+.pv-card {
+  position: absolute; left: 0; right: 0; padding: 8px 10px; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3); font-size: 0.86rem;
+  cursor: pointer; transition: top 0.15s ease, transform 0.15s ease, border-color 0.15s;
+}
+.pv-card.pv-hot { border-color: #5b6778; }
+.pv-card.pv-active { transform: translateX(-12px); border-color: var(--accent); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45); z-index: 2; cursor: default; }
+.pv-card-head { position: relative; display: flex; align-items: center; gap: 6px; }
+.pv-card-meta { flex: 1; color: var(--muted); font-size: 0.76rem; font-variant-numeric: tabular-nums; }
+.pv-card-more {
+  min-width: 0; min-height: 0; width: 24px; height: 22px; padding: 0; border-radius: 6px; background: none;
+  color: var(--muted); font-size: 1rem; line-height: 1; opacity: 0.6;
+}
+.pv-card:hover .pv-card-more, .pv-card.pv-active .pv-card-more, .pv-card-more:focus-visible { opacity: 1; }
+.pv-card-more:hover { background: #2a3340; filter: none; }
+.pv-card-menu {
+  position: absolute; right: 0; top: 24px; z-index: 3; display: flex; flex-direction: column; min-width: 96px; padding: 4px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+.pv-card-menu[hidden] { display: none; }
+.pv-card-menu button { padding: 4px 8px; background: none; color: var(--text); text-align: left; font-weight: 400; font-size: 0.85rem; border-radius: 6px; }
+.pv-card-menu button:hover { background: #2a3340; filter: none; }
+.pv-card-menu button.danger { color: var(--danger); }
+.pv-card-quote {
+  margin: 4px 0 0; padding-left: 8px; border-left: 3px solid #ffd600; color: var(--muted); font-style: italic;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
+.pv-card-quote.pv-green { border-left-color: #50d26e; }
+.pv-card-quote.pv-blue { border-left-color: #50a0ff; }
+.pv-card-quote.pv-pink { border-left-color: #ff6eb4; }
+.pv-card-note { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
+.pv-card:not(.pv-active) .pv-card-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.pv-page { position: relative; flex: none; background: #fff; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); }
+.pv-page.pv-front { z-index: 5; }
+.pv-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.pv-ph { position: absolute; inset: 0; display: grid; place-items: center; color: #8a8f98; font-size: 0.95rem; }
+.pv-ph.loading span::after {
+  content: ""; display: inline-block; width: 14px; height: 14px; margin-left: 8px; vertical-align: -2px;
+  border: 2px solid #c8ccd2; border-top-color: #5a6270; border-radius: 50%; animation: pv-spin 0.8s linear infinite;
+}
+@keyframes pv-spin { to { transform: rotate(360deg); } }
+.pv-fail { margin: 16px; color: var(--muted); }
+.pv-pages .pdf-frame { width: min(900px, 90vw); height: 75vh; }
+
+/* pdf.js text layer (from pdfjs-dist web/pdf_viewer.css, trimmed): invisible text over the
+   canvas so selection matches the page. */
+.pv .textLayer {
+  position: absolute; inset: 0; overflow: clip; opacity: 1; line-height: 1; text-align: initial;
+  -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none;
+  transform-origin: 0 0; caret-color: CanvasText; z-index: 2;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pv .textLayer :is(span, br) {
+  color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%;
+  -webkit-user-select: text; user-select: text;
+}
+.pv .textLayer > :not(.markedContent),
+.pv .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pv .textLayer .markedContent { display: contents; }
+.pv .textLayer span[role="img"] { -webkit-user-select: none; user-select: none; cursor: default; }
+.pv .textLayer ::selection { background: rgba(0, 100, 255, 0.3); color: transparent; }
+.pv .textLayer br::selection { background: transparent; }
+.pv .textLayer .endOfContent {
+  display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; -webkit-user-select: none; user-select: none;
+}
+.pv .textLayer.selecting .endOfContent { top: 0; }
+.pv.pv-placing .textLayer, .pv.pv-placing .textLayer span { cursor: crosshair; }
+
+/* Highlights sit under the text layer and multiply onto the page like a marker. */
+.pv-hl, .pv-pins { position: absolute; inset: 0; pointer-events: none; }
+.pv-hl { z-index: 1; }
+.pv-pins { z-index: 3; }
+.pv-mark { position: absolute; mix-blend-mode: multiply; border-radius: 2px; }
+.pv-mark.pv-yellow, .pv-swatch.pv-yellow, .pv-dot.pv-yellow { background: rgba(255, 214, 0, 0.5); }
+.pv-mark.pv-green, .pv-swatch.pv-green, .pv-dot.pv-green { background: rgba(80, 210, 110, 0.45); }
+.pv-mark.pv-blue, .pv-swatch.pv-blue, .pv-dot.pv-blue { background: rgba(80, 160, 255, 0.45); }
+.pv-mark.pv-pink, .pv-swatch.pv-pink, .pv-dot.pv-pink { background: rgba(255, 110, 180, 0.45); }
+.pv-swatch.pv-yellow, .pv-dot.pv-yellow, .pv-pin.pv-yellow { background: #ffd600; }
+.pv-swatch.pv-green, .pv-dot.pv-green, .pv-pin.pv-green { background: #50d26e; }
+.pv-swatch.pv-blue, .pv-dot.pv-blue, .pv-pin.pv-blue { background: #50a0ff; }
+.pv-swatch.pv-pink, .pv-dot.pv-pink, .pv-pin.pv-pink { background: #ff6eb4; }
+.pv-mark.pv-flash { animation: pv-flash 1.2s ease-out; }
+.pv-mark.pv-hot, .pv-mark.pv-active { filter: saturate(1.8) brightness(0.88); box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35); }
+.pv-mark.pv-pending { background: rgba(255, 214, 0, 0.35); outline: 1px dashed rgba(170, 130, 0, 0.9); }
+.pv-pin.pv-hot, .pv-pin.pv-active { box-shadow: 0 0 0 2px var(--accent), 0 1px 4px rgba(0, 0, 0, 0.35); }
+@keyframes pv-flash { 0%, 40% { outline: 3px solid #ff7a00; } 100% { outline: 3px solid transparent; } }
+.pv-pin {
+  position: absolute; pointer-events: auto; width: 24px; height: 24px; margin: -12px 0 0 -12px; padding: 0;
+  border-radius: 6px 6px 6px 0; border: 1px solid rgba(0, 0, 0, 0.35); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.pv-pin::after { content: "✎"; color: #222; font-size: 13px; line-height: 22px; }
+.pv-pin.pv-flash { animation: pv-flash 1.2s ease-out; }
+.pv-pin-mini { width: 16px; height: 16px; margin: -8px 0 0 2px; }
+.pv-pin-mini::after { font-size: 10px; line-height: 14px; }
+
+.pv-pop, .pv-editor {
+  position: absolute; z-index: 10; background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); font-size: 0.88rem;
+}
+.pv-pop { display: flex; align-items: center; gap: 6px; padding: 6px; white-space: nowrap; }
+.pv-pop[hidden], .pv-editor[hidden] { display: none; }
+.pv-swatch { width: 26px; height: 26px; min-width: 0; padding: 0; border-radius: 50%; border: 2px solid transparent; }
+.pv-swatch.on { border-color: #fff; }
+.pv-pop-btn { padding: 4px 10px; border-radius: 8px; background: #2a3340; color: var(--text); font-size: 0.85rem; }
+.pv-pop-btn.danger { background: #3a2427; color: var(--danger); }
+.pv-editor { width: min(320px, 86vw); padding: 10px; }
+.pv-editor.pv-in-margin {
+  left: 0; right: 0; width: auto; z-index: 4; transform: translateX(-12px); border-color: var(--accent); transition: top 0.15s ease;
+}
+/* Overrides the global 50vh textarea: starts at two lines and grows with the text (notes-pdf.js). */
+.pv-editor textarea {
+  display: block; width: 100%; min-height: 0; max-height: 220px; margin: 6px 0 8px; padding: 6px 9px; border-radius: 8px;
+  border: 1px solid var(--line); background: #12161c; color: var(--text); font: inherit; line-height: 1.4;
+  resize: none; overflow-y: hidden;
+}
+.pv-editor .pv-submit:disabled { opacity: 0.45; cursor: default; filter: none; }
+.pv-editor-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pv-quote { margin: 0; color: var(--muted); font-style: italic; max-height: 4.5em; overflow: hidden; }
+.pv-hint { margin: 6px 0 0; color: var(--muted); font-size: 0.74rem; }
+
+.pv-side {
+  flex: none; width: 300px; overflow: auto; background: var(--panel); border-left: 1px solid var(--line); padding: 8px 10px;
+}
+.pv-side[hidden] { display: none; }
+.pv-side-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.pv-list { list-style: none; margin: 0; padding: 0; }
+.pv-list li { border-bottom: 1px solid var(--line); padding: 6px 0; }
+.pv-item {
+  display: grid; grid-template-columns: 12px auto 1fr; gap: 2px 8px; align-items: baseline; width: 100%; padding: 4px;
+  background: none; color: var(--text); font-weight: 400; text-align: left; font-size: 0.88rem; border-radius: 6px;
+}
+.pv-item:hover { background: #222a35; filter: none; }
+.pv-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.pv-item-page { color: var(--muted); font-variant-numeric: tabular-nums; }
+.pv-item-quote { font-style: italic; overflow-wrap: anywhere; }
+.pv-item-note { grid-column: 2 / -1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pv-item-acts { display: flex; gap: 4px; padding-left: 24px; }
+.pv-item-acts button { font-size: 0.8rem; padding: 2px 6px; }
+.pv-empty { color: var(--muted); font-size: 0.88rem; }
+.pv-help {
+  position: absolute; right: 10px; top: 52px; z-index: 20; width: min(380px, 92vw); padding: 10px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+  font-size: 0.85rem;
+}
+.pv-help[hidden] { display: none; }
+.pv-help dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 8px 0 0; }
+.pv-help dt { color: var(--muted); }
+.pv-help dd { margin: 0; }
+
+@media (max-width: 700px) {
+  body.pdf-open #noteView { padding: 6px 6px 6px; }
+  body.pdf-open > .top { padding: 6px 10px; font-size: 0.9rem; }
+  body.pdf-open #noteView .crumbs { display: none; }
+  body.pdf-open #noteView .viewer-head .meta { display: none; }
+  body.pdf-open #noteView .viewer-head h1 { font-size: 1rem; }
+  body.pdf-open #noteView .viewer-head .row > * { padding: 4px 8px; font-size: 0.8rem; }
+  .pv-bar [data-act="page"], .pv-bar [data-act="help"], .pv-full-label, .pv-zoom { display: none; }
+  .pv { border-radius: 8px; }
+  .pv-bar { gap: 4px; padding: 4px; }
+  .pv-status { display: none; }
+  .pv-side { position: absolute; right: 0; top: 0; bottom: 0; width: min(320px, 88vw); z-index: 15; box-shadow: -6px 0 20px rgba(0, 0, 0, 0.5); }
+  .pv-editor { position: fixed; left: 8px !important; right: 8px; bottom: 8px; top: auto !important; width: auto; z-index: 2147483001; }
+  .pv-hint { display: none; }
+  .pv-pages { padding: 6px; gap: 8px; }
 }
 .preview-image { max-width: 100%; height: auto; border-radius: 12px; }
 .index {
@@ -371,3 +618,15 @@ button.toggle { margin: 8px 0 0; padding: 4px 0; }
   .board-filters label.filter { flex-basis: calc(50% - 6px); }
   .board-filters label.filter.search { flex-basis: 100%; }
 }
+
+/* Board @mention autocomplete (mention-autocomplete.js) */
+.mention-menu { position: absolute; z-index: 50; margin: 0; padding: 4px; list-style: none; min-width: 220px; max-width: 320px; max-height: 240px; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.4); font-size: 0.9rem; }
+.mention-menu li { padding: 5px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mention-menu li.active, .mention-menu li:hover { background: var(--accent); color: var(--accent-ink); }
+.mention-menu .mention-label { color: var(--muted); }
+.mention-menu li.active .mention-label, .mention-menu li:hover .mention-label { color: inherit; opacity: .8; }
+
+/* Board: seen threads (being worked on) get a soft amber border; done threads live in the archive */
+.thread.status-ack { border-color: rgba(253, 214, 99, 0.35); }
+.thread.status-ack:not(.unread) { border-left-color: rgba(253, 214, 99, 0.65); }
+.marked { color: var(--muted); font-size: 0.8rem; }

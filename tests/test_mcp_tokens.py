@@ -1,4 +1,4 @@
-"""Agent API tokens, rate limits, private doors, and what the logs keep."""
+"""Agent API tokens, rate limits, private hosts, and what the logs keep."""
 
 from __future__ import annotations
 
@@ -12,7 +12,15 @@ from pathlib import Path
 import pytest
 
 from study_hub import admin_cli
-from study_hub.api_tokens import TokenError, create_token, list_tokens, revoke_all_api, revoke_token
+from study_hub.api_tokens import (
+    TokenError,
+    create_token,
+    list_agents,
+    load_agent,
+    revoke_all_api,
+    revoke_token,
+    set_binding,
+)
 from study_hub.config import Config
 from study_hub.db import Database
 from study_hub.mcp_server import make_mcp_app
@@ -23,6 +31,11 @@ from study_hub.ratelimit import SlidingWindowLimiter
 PUBLIC = "https://notes.example.test:10000"
 HOST = {"Host": "notes.example.test:10000"}
 TAILNET_HOST = "homebox.example.ts.net:8444"
+TAILNET_IP = "100.64.0.30"
+# How each door looks to the app: tailscale serve forwards a tailnet client; Funnel marks its requests.
+TAILNET = {"Host": TAILNET_HOST, "X-Forwarded-For": TAILNET_IP}
+FUNNEL = {**HOST, "Tailscale-Funnel-Request": "?1", "X-Forwarded-For": "203.0.113.50"}
+LOOPBACK = {"Host": "127.0.0.1:8811"}
 SECRET_QUERY = "zebracornflux"
 
 
@@ -61,21 +74,23 @@ async def mcp(env, aiohttp_client):
 
 
 async def rpc(mcp, token: str, method: str, params: dict | None = None, host: dict | None = None, extra: dict | None = None):
+    """A JSON-RPC call; through the tailnet door unless host says otherwise."""
     body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
-    headers = {**(host or HOST), "Authorization": f"Bearer {token}", **(extra or {})}
+    headers = {**(host or TAILNET), "Authorization": f"Bearer {token}", **(extra or {})}
     return await mcp.post("/mcp", json=body, headers=headers)
 
 
 async def test_api_token_lists_and_searches(mcp, env):
     _, db, _ = env
-    token = create_token(db, "claude-mac")
+    token = create_token(db, "claude-mac")  # a new token: notes:read, tailnet door
     tools = (await (await rpc(mcp, token, "tools/list")).json())["result"]["tools"]
-    assert [t["name"] for t in tools][:3] == ["list_subjects", "search_notes", "get_note"]
+    assert [t["name"] for t in tools] == ["list_subjects", "search_notes", "get_note"]
     resp = await rpc(mcp, token, "tools/call", {"name": "search_notes", "arguments": {"query": "neuron velocity"}})
     result = (await resp.json())["result"]
     assert not result["isError"] and "BCI papers/review.md > Decoders" in result["content"][0]["text"]
-    [row] = list_tokens(db)
-    assert row.name == "claude-mac" and row.scope == "notes:read" and row.last_used_at
+    agent = load_agent(db, "claude-mac")
+    assert agent.scopes == {"notes:read"} and agent.doors == {"tailnet"} and not agent.honor
+    assert agent.last_used_at and agent.last_ip == TAILNET_IP
 
 
 async def test_tokens_are_hashed_and_names_checked(env):
@@ -105,6 +120,7 @@ async def test_revoke_and_unknown_tokens(mcp, env):
     other = create_token(db, "grokbot")
     assert revoke_all_api(db) == 1
     assert (await rpc(mcp, other, "ping")).status == 401
+    assert [a.name for a in list_agents(db)] == ["claude-ai"]  # the OAuth profile is not a token
 
 
 async def test_per_token_rate_limit_returns_429(env, aiohttp_client):
@@ -171,6 +187,7 @@ async def test_audit_log_is_opt_in_private_and_rotates(env, aiohttp_client, tmp_
     entry = json.loads(audit.read_text().splitlines()[0])
     assert entry["tool"] == "search_notes" and entry["args"] == {"query": "neurons"}
     assert entry["caller"] == "api:claude-mac" and entry["results"] == 1 and entry["status"] == "ok"
+    assert entry["door"] == "tailnet" and entry["ip"] == TAILNET_IP
     assert stat.S_IMODE(audit.stat().st_mode) == 0o600
     for _ in range(10):
         await rpc(mcp, token, "tools/call", {"name": "list_subjects"})
@@ -180,16 +197,16 @@ async def test_audit_log_is_opt_in_private_and_rotates(env, aiohttp_client, tmp_
     await rpc(off, token, "tools/call", {"name": "list_subjects"})
 
 
-async def test_private_doors_serve_mcp_only(mcp, env):
+async def test_private_hosts_serve_mcp_only(mcp, env):
     _, db, _ = env
     token = create_token(db, "claude-homebox")
-    tail = {"Host": TAILNET_HOST}
-    assert (await rpc(mcp, token, "ping", host=tail)).status == 200
-    assert (await rpc(mcp, token, "ping", host={"Host": "127.0.0.1:8811"})).status == 200
-    assert (await rpc(mcp, "nope", "ping", host=tail)).status == 401  # tokens still required
-    assert (await mcp.get("/authorize", headers=tail)).status == 404  # OAuth stays on the public host
+    set_binding(db, "claude-homebox", ["tailnet", "loopback"])
+    assert (await rpc(mcp, token, "ping", host=TAILNET)).status == 200
+    assert (await rpc(mcp, token, "ping", host=LOOPBACK)).status == 200
+    assert (await rpc(mcp, "nope", "ping", host=TAILNET)).status == 401  # tokens still required
+    assert (await mcp.get("/authorize", headers=TAILNET)).status == 404  # OAuth stays on the public host
     funnel = {"Tailscale-Funnel-Request": "?1"}
-    assert (await rpc(mcp, token, "ping", host=tail, extra=funnel)).status == 404
+    assert (await rpc(mcp, token, "ping", host=TAILNET, extra=funnel)).status == 404
     assert (await rpc(mcp, token, "ping", host={"Host": "evil.example"})).status == 403
 
 
@@ -223,7 +240,7 @@ def test_admin_cli_writes_0600_file_and_never_prints_token(tmp_path, monkeypatch
         admin_cli.main(["mcp-token", "revoke", "claude-mac"])
     assert rev.value.code == 0
     db = Database(tmp_path / "data" / "hub.db")
-    assert list_tokens(db) == []
+    assert [a.name for a in list_agents(db)] == ["claude-ai"]
     db.close()
 
 
@@ -239,3 +256,16 @@ def test_config_reads_mcp_env(monkeypatch, tmp_path):
     assert cfg.mcp_audit_log == (tmp_path / "a.jsonl").resolve()
     monkeypatch.delenv("STUDY_HUB_MCP_AUDIT_LOG")
     assert Config.from_env().mcp_audit_log is None
+
+
+async def test_alias_host_serves_mcp_to_funnel(aiohttp_client, env):
+    cfg, db, store = env
+    cfg = replace(cfg, mcp_alias_hosts=("old.example:10000",))
+    client = await client_for(aiohttp_client, cfg, db, store)
+    token = create_token(db, "grokbot")
+    set_binding(db, "grokbot", ["funnel"])
+    old = {"Host": "old.example:10000", "Tailscale-Funnel-Request": "?1", "X-Forwarded-For": "203.0.113.50"}
+    assert (await rpc(client, token, "ping", host=old)).status == 200
+    assert (await rpc(client, "nope", "ping", host=old)).status == 401
+    assert (await client.get("/authorize", headers=old)).status == 404  # OAuth only on the public host
+    assert (await client.get("/.well-known/oauth-authorization-server", headers=old)).status == 404

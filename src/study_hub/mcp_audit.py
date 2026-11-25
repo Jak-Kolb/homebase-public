@@ -1,9 +1,11 @@
 """Opt-in audit log of MCP tool calls: one JSON object per line, mode 0600, size-capped.
 
 The main hub log records only the tool name, caller, outcome and duration. This file
-also keeps the arguments (search terms, note paths) and result counts, for the owner to
-read if he wants. Turn it on with STUDY_HUB_MCP_AUDIT_LOG=<path>; it rotates to
-<path>.1 .. <path>.<backups> when it passes max_bytes.
+also keeps the arguments (search terms, note paths), result counts, and the door and
+client IP of each call, for the owner to read if he wants. Requests from outside an
+agent's binding get an "outside_binding" entry too (allowed on honor, or refused). Turn
+it on with STUDY_HUB_MCP_AUDIT_LOG=<path>; it rotates to <path>.1 .. <path>.<backups>
+when it passes max_bytes.
 """
 
 from __future__ import annotations
@@ -37,16 +39,34 @@ class AuditLog:
         self.backups = backups
         self._lock = threading.Lock()
 
-    def record(self, *, caller: str, tool: str, args: dict, status: str, duration_ms: float, results=None) -> None:
-        entry = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+    def record(
+        self, *, caller: str, door: str, ip: str, tool: str, args: dict, status: str, duration_ms: float,
+        results=None,
+    ) -> None:
+        self._write({
             "caller": caller,
+            "door": door,
+            "ip": ip,
             "tool": tool,
             "args": _clip(args),
             "status": status,
             "duration_ms": round(duration_ms, 1),
             "results": results,
-        }
+        })
+
+    def outside_binding(self, *, caller: str, door: str, ip: str, problem: str, allowed: bool) -> None:
+        """A request from outside the caller's binding: allowed (honor on) or refused."""
+        self._write({
+            "caller": caller,
+            "door": door,
+            "ip": ip,
+            "event": "outside_binding",
+            "problem": problem,
+            "outcome": "allowed (honor)" if allowed else "refused",
+        })
+
+    def _write(self, entry: dict) -> None:
+        entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), **entry}
         line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
         try:
             with self._lock:

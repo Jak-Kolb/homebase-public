@@ -661,12 +661,12 @@ otherwise requests and responses are unchanged.
 | POST | `/api/board` | admin | `{channel, title, body, tags?, reply_to?}`, author `jak` |
 | PATCH/DELETE | `/api/board/{id}` | admin | `{status?, pinned?}` / delete (a root deletes its replies) |
 
-MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host, or a host in `STUDY_HUB_MCP_EXTRA_HOSTS`, which serves `/mcp` only). Bearer = OAuth access token or agent API token. Rate limits: 600/min per token on `/mcp`, 1200/min per IP, 30/min per IP on `/register` `/token` `/authorize`; over the limit is `429` + `Retry-After`.
+MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host, or a host in `STUDY_HUB_MCP_EXTRA_HOSTS`, which serves `/mcp` only). Bearer = OAuth access token (the `claude-ai` agent profile) or agent API token. Every `/mcp` request is checked against its agent's binding (door: `funnel`, `tailnet` or `loopback`, plus optional client IPs) before dispatch: outside it, `403 {"error": "outside_binding"}`, unless the agent is on honor (allowed, logged as a warning and in the audit file). Rate limits: 600/min per token on `/mcp`, 1200/min per IP, 30/min per IP on `/register` `/token` `/authorize`; over the limit is `429` + `Retry-After`.
 
 | method | path | auth | notes |
 |---|---|---|---|
-| POST | `/mcp` | bearer | JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get 202. Scoped (write) tools such as `post_to_board` need the scope on an agent token and a private door; otherwise they are hidden from `tools/list` and refused. 60 writes/min per token. |
-| GET/DELETE | `/mcp` | bearer | 405 (stateless: no SSE stream, no sessions) |
+| POST | `/mcp` | bearer | JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get 202. Each tool needs one scope (`notes:read`, `board:read`, `board:write`, `b2t:read`, `ops:read`, `llm:ask`): `tools/list` and the `initialize` instructions cover only the caller's scopes, and `tools/call` without the scope returns an error naming it and the grant command. 60 writes/min per token. |
+| GET/DELETE | `/mcp` | bearer | 405 (stateless: no SSE stream, no sessions); binding checked first |
 | GET | `/.well-known/oauth-protected-resource[/mcp]` | no | RFC 9728 metadata |
 | GET | `/.well-known/oauth-authorization-server` | no | RFC 8414 metadata |
 | POST | `/register` | no | RFC 7591 DCR; redirect URI must be Claude's callback |
@@ -733,18 +733,25 @@ uv run study-hub-admin delete USERNAME
 uv run study-hub-admin make-admin USERNAME
 uv run study-hub-admin make-admin USERNAME --revoke
 uv run study-hub-admin mcp-revoke [--all]
-uv run study-hub-admin mcp-token create|list|revoke NAME
-uv run study-hub-admin mcp-token create NAME --scope board:write
-uv run study-hub-admin mcp-token grant|ungrant NAME board:write
+uv run study-hub-admin mcp-token create|revoke NAME
+uv run study-hub-admin mcp-token list
+uv run study-hub-admin mcp-token grant|ungrant NAME SCOPE [SCOPE ...]   # or: all
+uv run study-hub-admin mcp-token bind NAME DOOR [DOOR ...] [--ip IP ...]
+uv run study-hub-admin mcp-token honor NAME on|off
 ```
 
 `mcp-revoke` deletes every OAuth client and token of the notes MCP endpoint;
-`--all` also deletes every agent API token. `mcp-token create NAME` stores a
-hashed token and writes the plaintext only to
-`~/.config/secrets/studyhub_mcp_NAME.token` (0600); it is never printed.
-Every token has `notes:read`; `grant` adds an extra scope (`board:write`, for
-posting to the agent board through the tailnet door) and `--rotate` keeps the
-token's scopes. The name `jak` is reserved for the owner's board posts.
+`--all` also deletes every agent API token and its profile. `mcp-token create
+NAME` stores a hashed token and writes the plaintext only to
+`~/.config/secrets/studyhub_mcp_NAME.token` (0600); it is never printed. A new
+agent gets `notes:read` and the `tailnet` door from any address; `--rotate`
+keeps its profile. Each agent's profile (table `mcp_agents`) holds its scopes,
+its binding (doors and optional client IPs; IPs do not apply to loopback) and
+its honor flag (on: the binding is not enforced, uses outside it are logged).
+The claude.ai connector uses the profile `claude-ai`, managed with the same
+`grant`/`bind`/`honor` commands. `list` shows every agent's scopes, doors, IPs,
+honor, last use and last client IP. The name `jak` is reserved for the owner's
+board posts.
 `delete` removes the user row (sessions, KV, chat cascade) and the directory
 `~/.local/share/study_hub/users/<id>/`.
 
@@ -771,6 +778,8 @@ Implemented and running on homebox:
 - MCP B2T and ops tools (`mcp_tools/b2t.py`, `mcp_tools/ops.py`): read-only views of
   the b2t viewer (runs, registry, training, jobs, GPU) and a `homebox_status` health
   check. Whitelisted fields only; no sentence text, transcripts or per-trial output.
+- Per-agent MCP access (`api_tokens.py`, `mcp_agents`): one scope per tool, a
+  binding (door and client IPs) checked on every `/mcp` request, and an honor flag.
 
 Historical labels: phase 1 was the hub core, phase 2a the ml_practice adapter,
 phase 2b chat. Local branch names `mlp-adapter` and `chat` still point at
@@ -798,12 +807,22 @@ those ancestor commits.
   `/authorize` also refuses any request marked `Tailscale-Funnel-Request`
   (tested from the public internet with forged `Tailscale-User-Login` and
   `X-Forwarded-For`: 403). Tokens (OAuth and agent) are random 256-bit
-  values stored hashed. In-memory rate limits cap abuse. The main log keeps
-  tool names and timing only; arguments go to the opt-in 0600 audit file.
+  values stored hashed. Each agent can use only the tools its scopes allow,
+  and only from its binding (refused with 403 otherwise, or logged when on
+  honor). In-memory rate limits cap abuse. The main log keeps tool names and
+  timing only; arguments, doors and client IPs go to the opt-in 0600 audit file.
   Anything Claude or Grok Bot reads through the public door goes to
   Anthropic or xAI, so keep data-rule material out of the notes library.
 
 ---
+
+### Agents on homebox (socket door, approvals)
+
+- Socket door (`STUDY_HUB_MCP_SOCKET`): identity is the caller's Unix uid from `SO_PEERCRED`, mapped in `mcp_uids`; bearer headers are ignored there. Only `/mcp` and `/egress/check` are served on it.
+- OAuth sign-in needs Jak's approval in the approvals inbox (`approvals.py`); tailnet identity headers alone only file a request.
+- `POST /egress/check` answers the agents' download proxy (`STUDY_HUB_EGRESS_UID` only): allow, pending (request filed for Jak) or denied.
+- Board: agents can't edit or delete; Jak's deletes are archived in `board_deleted`; posts with credential-shaped text are refused (`secret_scan.py`).
+- Proposals: `/approvals` relays to approverd (root); the hub never sees the code's secret and can't run a proposal itself.
 
 ## Running and testing
 

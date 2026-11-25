@@ -1,10 +1,9 @@
 """ask_local_llm: one prompt to homebox's local LLM gateway (homebox_llm_api, port 8800).
 
-Tailnet door only. The gateway runs on Jak's GPU, so this tool is hidden from and refused
-on the public Funnel host (claude.ai and anything else on the internet); see mcp_server.py.
-It is not read-only in the sense of being free: each call can load a model, so calls are
-rate-limited per token (30/min), capped at two at a time, and time out. The prompt and the
-answer are never written to the service log; the opt-in MCP audit file keeps the arguments.
+Needs the `llm:ask` scope. The gateway runs on Jak's GPU, so the tool is not read-only in
+the sense of being free: each call can load a model, so calls are rate-limited per token
+(30/min), capped at two at a time, and time out. The prompt and the answer are never
+written to the service log; the opt-in MCP audit file keeps the arguments.
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 
+from study_hub.api_tokens import LLM_ASK
 from study_hub.mcp_tools import McpTool, ToolContext
 from study_hub.ratelimit import SlidingWindowLimiter
 
@@ -92,8 +92,6 @@ def available_models(ctx: ToolContext, key: str) -> list[str]:
 
 
 def tool_ask_local_llm(ctx: ToolContext, args: dict) -> tuple[str, bool]:
-    if ctx.door != "private":
-        return "ask_local_llm is only available on the tailnet door, not the public URL.", True
     if ctx.cfg is None:
         return "The local LLM isn't configured on this server.", True
     prompt = args.get("prompt")
@@ -161,7 +159,7 @@ TOOLS = [
             "Send one prompt to the LLM running on Jak's PC (homebox_llm_api) and get its answer. "
             "Single turn, no tools, up to 1024 output tokens. Use it for a cheap second opinion or "
             "bulk text work; it may take a while if the model has to load, and it is refused while "
-            "Jak has the LLM turned off. Tailnet door only."
+            "Jak has the LLM turned off."
         ),
         input_schema={
             "type": "object",
@@ -183,8 +181,8 @@ TOOLS = [
             "additionalProperties": False,
         },
         func=tool_ask_local_llm,
+        scope=LLM_ASK,
         read_only=True,
-        private_only=True,
         annotations={"idempotentHint": False, "openWorldHint": False},
     ),
 ]

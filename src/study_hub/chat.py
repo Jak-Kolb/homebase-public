@@ -17,7 +17,7 @@ from study_hub.auth import User, iso, now
 from study_hub.config import Config
 from study_hub.db import Database
 from study_hub.notes import NotesStore
-from study_hub.notes_grounding import Grounding, build_grounding, resolve_subject
+from study_hub.notes_grounding import Grounding, build_grounding, pick_focus, resolve_subject, wants_summary
 from study_hub.retrieval import retrieve
 from study_hub.tools import Tool, ToolContext, resolve_callable
 
@@ -336,8 +336,8 @@ def build_system_prompt(
 
 
 def notes_enabled_for(user: User, tool: Tool, runtime: ChatRuntime) -> bool:
-    """Notes grounding is for the admin account only, like the notes library itself."""
-    return bool(user.is_admin and tool.chat.notes and runtime.notes is not None)
+    """Notes grounding is for accounts that can read the notes library (the admin and readers)."""
+    return bool(user.can_read_materials and tool.chat.notes and runtime.notes is not None)
 
 
 async def grounding_for(
@@ -360,7 +360,11 @@ async def grounding_for(
         if last:
             query = f"{message}\n{last[:1500]}"
     try:
-        return await asyncio.to_thread(build_grounding, store, query, subject, tutor)
+        # The panel on a material page sends that material's path as notes_path.
+        focus = await asyncio.to_thread(pick_focus, store, message, body.get("notes_path"))
+        return await asyncio.to_thread(
+            build_grounding, store, query, subject, tutor, None, focus, wants_summary(message)
+        )
     except Exception:
         log.warning("notes grounding failed for tool %s", tool.id, exc_info=True)
         return Grounding()

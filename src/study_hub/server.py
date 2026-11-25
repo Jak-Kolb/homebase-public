@@ -14,8 +14,12 @@ from urllib.parse import quote, urlparse
 
 from aiohttp import web
 
+from study_hub.annotations import AnnotationError, AnnotationStore
+from study_hub.approvals import ApprovalError, ApprovalStore
+from study_hub import approverd_client
 from study_hub.auth import Auth, AuthError, User
 from study_hub.board import JAK, MAX_BODY_BYTES, BoardError, BoardStore
+from study_hub.mentions import mentionables
 from study_hub.chat import close_chat, delete_history, get_history, post_chat, setup_chat
 from study_hub.config import COOKIE_NAME, Config
 from study_hub.proxy_protocol import ProxyProtocolTLSSite
@@ -39,6 +43,8 @@ AUTH = web.AppKey("auth", Auth)
 TOOLS = web.AppKey("tools", list)
 NOTES = web.AppKey("notes", NotesStore)
 BOARD = web.AppKey("board", BoardStore)
+ANNOTATIONS = web.AppKey("annotations", AnnotationStore)
+APPROVALS = web.AppKey("approvals", ApprovalStore)
 REQ_USER = web.RequestKey("user", User | None)
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -61,10 +67,23 @@ def require_admin(request: web.Request) -> User:
     return user
 
 
+def require_materials(request: web.Request) -> User:
+    """Reading the Materials page: the admin, or a user granted it (study-hub-admin materials)."""
+    user = require_user(request)
+    if not user.can_read_materials:
+        raise web.HTTPForbidden(text=json.dumps({"error": "no access to Materials"}), content_type="application/json")
+    return user
+
+
 def materials_nav(user: User | None) -> str:
-    if user is None or not user.is_admin:
+    if user is None or not user.can_read_materials:
         return ""
-    return "<a class='materials' href='/notes'>Materials</a> <a class='materials' href='/board'>Board</a>"
+    if not user.is_admin:
+        return "<a class='materials' href='/notes'>Materials</a>"
+    return (
+        "<a class='materials' href='/notes'>Materials</a> <a class='materials' href='/board'>Board</a>"
+        " <a class='materials' href='/approvals'>Approvals</a>"
+    )
 
 
 def hostname_of(request: web.Request) -> str:
@@ -345,7 +364,7 @@ def notes_chat_tool(cfg: Config) -> Tool:
 
 def _require_chat_tool(request: web.Request, user: User) -> Tool:
     if request.match_info["tool_id"] == NOTES_CHAT_ID and get_tool(request.app[TOOLS], NOTES_CHAT_ID) is None:
-        if not user.is_admin:
+        if not user.can_read_materials:
             raise web.HTTPNotFound(text=json.dumps({"error": "unknown tool"}), content_type="application/json")
         return notes_chat_tool(request.app[CFG])
     return _require_tool(request)
@@ -380,10 +399,20 @@ async def page_notes(request: web.Request) -> web.StreamResponse:
     user = current_user(request)
     if user is None:
         raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
-    if not user.is_admin:
-        raise web.HTTPForbidden(text="The notes library is open to the admin account only.")
+    if not user.can_read_materials:
+        raise web.HTTPForbidden(text="Materials is open to the admin and to accounts the admin has added.")
+    # Readers get the library, viewer, agent text and tutor; adding, editing and trashing
+    # stay with the admin (and are refused server-side for everyone else).
+    reader = not user.is_admin
     return web.Response(
-        text=render("notes.html", username=_esc(user.username), materials=materials_nav(user)),
+        text=render(
+            "notes.html",
+            username=_esc(user.username),
+            materials=materials_nav(user),
+            role_pill="" if reader else "<span class=\"pill\">admin</span>",
+            body_class="reader" if reader else "",
+            add_hidden="hidden" if reader else "",
+        ),
         content_type="text/html",
     )
 
@@ -402,7 +431,7 @@ async def _read_capped(request: web.Request, limit: int) -> bytes:
 
 
 async def api_notes_list(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_materials(request)
     store = request.app[NOTES]
     subjects, notes = await asyncio.to_thread(lambda: (store.subjects(), store.notes()))
     groups: dict[str, list[dict]] = {name: [] for name in subjects}
@@ -412,7 +441,7 @@ async def api_notes_list(request: web.Request) -> web.Response:
 
 
 async def api_notes_search(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_materials(request)
     query = request.query.get("q", "")
     subject = request.query.get("subject") or None
     hits = await asyncio.to_thread(request.app[NOTES].search, query, subject, 20)
@@ -434,18 +463,28 @@ async def api_notes_search(request: web.Request) -> web.Response:
 
 
 async def api_notes_file_get(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_materials(request)
     store = request.app[NOTES]
     path = request.query.get("path", "")
     try:
-        info, text = await asyncio.to_thread(lambda: (store.info(path), store.text(path)))
+        info = await asyncio.to_thread(store.info, path)
+        if info.preview == "pdf" and info.index_status == "indexing":
+            text = ""  # the viewer reads the original; don't wait for the agent-text conversion
+        else:
+            text = await asyncio.to_thread(store.text, path)
+        # Which bytes the PDF viewer should ask for. Fixed per page load, so range
+        # requests never switch files when a viewing copy finishes mid-read.
+        view = None
+        if info.kind == "pdf":
+            ready = await asyncio.to_thread(store.viewing_copy, info.path, False)
+            view = "copy" if ready is not None else "original"
     except NoteError as exc:
         return _note_error(exc)
-    return web.json_response({**info.public(), "text": text})
+    return web.json_response({**info.public(), "text": text, "view": view})
 
 
 async def api_notes_raw(request: web.Request) -> web.StreamResponse:
-    require_admin(request)
+    require_materials(request)
     try:
         path = request.app[NOTES].resolve(request.query.get("path", ""))
     except NoteError as exc:
@@ -461,9 +500,19 @@ async def api_notes_raw(request: web.Request) -> web.StreamResponse:
         "X-Content-Type-Options": "nosniff",
     }
     if kind == "pdf" and inline:
-        # Allow the Materials page to embed the PDF in an iframe.
+        # Allow the Materials page to embed the PDF in an iframe fallback.
         headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'self'"
         headers["X-Frame-Options"] = "SAMEORIGIN"
+        # variant=original pins the original; otherwise use the viewing copy if it is
+        # already built (never build it here: that blocked the first page for seconds).
+        if request.query.get("variant") != "original":
+            store = request.app[NOTES]
+            rel = path.relative_to(store.root.resolve()).as_posix()
+            view = await asyncio.to_thread(store.viewing_copy, rel, False)
+            if view is not None:
+                path = view
+            else:
+                store.enqueue_view(rel)
     else:
         headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
         headers["X-Frame-Options"] = "DENY"
@@ -538,6 +587,79 @@ async def api_notes_file_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "trashed": moved})
 
 
+# --------------------------------------------------------------------------- highlights and notes on originals (admin only)
+
+
+def _annotation_error(exc: AnnotationError) -> web.Response:
+    return web.json_response({"error": str(exc)}, status=400)
+
+
+def _annotation_id(request: web.Request) -> int:
+    try:
+        return int(request.match_info["ann_id"])
+    except ValueError:
+        raise web.HTTPNotFound(text=json.dumps({"error": "no such annotation"}), content_type="application/json") from None
+
+
+async def _annotation_json(request: web.Request) -> dict:
+    try:
+        body = json.loads(await _read_capped(request, 256 * 1024))
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(text=json.dumps({"error": "JSON object body required"}), content_type="application/json")
+    return body
+
+
+async def api_annotations_list(request: web.Request) -> web.Response:
+    user = require_materials(request)
+    try:
+        info = await asyncio.to_thread(request.app[NOTES].info, request.query.get("path", ""))
+    except NoteError as exc:
+        return _note_error(exc)
+    items = await asyncio.to_thread(lambda: request.app[ANNOTATIONS].list(info.path, user_id=user.id))
+    return web.json_response({"path": info.path, "annotations": [a.public() for a in items]})
+
+
+async def api_annotations_create(request: web.Request) -> web.Response:
+    user = require_materials(request)
+    body = await _annotation_json(request)
+    try:
+        info = await asyncio.to_thread(request.app[NOTES].info, str(body.get("path") or ""))
+        ann = await asyncio.to_thread(
+            lambda: request.app[ANNOTATIONS].create(
+                info.path, body.get("page"), body.get("kind"), body.get("rects"),
+                body.get("color"), body.get("quote"), body.get("note"), user_id=user.id,
+            )
+        )
+    except NoteError as exc:
+        return _note_error(exc)
+    except AnnotationError as exc:
+        return _annotation_error(exc)
+    return web.json_response({"ok": True, "annotation": ann.public()}, status=201)
+
+
+async def api_annotations_update(request: web.Request) -> web.Response:
+    user = require_materials(request)
+    body = await _annotation_json(request)
+    try:
+        ann = await asyncio.to_thread(
+            lambda: request.app[ANNOTATIONS].update(
+                _annotation_id(request), user_id=user.id, color=body.get("color"), note=body.get("note")
+            )
+        )
+    except AnnotationError as exc:
+        return _annotation_error(exc)
+    return web.json_response({"ok": True, "annotation": ann.public()})
+
+
+async def api_annotations_delete(request: web.Request) -> web.Response:
+    user = require_materials(request)
+    if not await asyncio.to_thread(lambda: request.app[ANNOTATIONS].delete(_annotation_id(request), user_id=user.id)):
+        return web.json_response({"error": "no such annotation"}, status=404)
+    return web.json_response({"ok": True})
+
+
 # --------------------------------------------------------------------------- agent board (admin only)
 
 
@@ -591,6 +713,12 @@ async def api_board_list(request: web.Request) -> web.Response:
     return web.json_response({"threads": [t.public() for t in threads], **facets})
 
 
+async def api_board_mentionables(request: web.Request) -> web.Response:
+    """Handles the composer offers after @ (the mentions allowlist); [] when pings are off."""
+    require_admin(request)
+    return web.json_response(mentionables(request.app[BOARD].mentions))
+
+
 async def api_board_post(request: web.Request) -> web.Response:
     require_admin(request)
     body = await _board_json(request)
@@ -622,7 +750,7 @@ async def api_board_update(request: web.Request) -> web.Response:
     if pinned is not None and not isinstance(pinned, bool):
         return web.json_response({"error": "pinned must be true or false"}, status=400)
     try:
-        post = await asyncio.to_thread(request.app[BOARD].update, _post_id(request), status=body.get("status"), pinned=pinned)
+        post = await asyncio.to_thread(request.app[BOARD].update, _post_id(request), status=body.get("status"), pinned=pinned, by=JAK)
     except BoardError as exc:
         return _board_error(exc)
     return web.json_response({"ok": True, "post": post.public()})
@@ -630,9 +758,139 @@ async def api_board_update(request: web.Request) -> web.Response:
 
 async def api_board_delete(request: web.Request) -> web.Response:
     require_admin(request)
-    if not await asyncio.to_thread(request.app[BOARD].delete, _post_id(request)):
+    if not await asyncio.to_thread(lambda: request.app[BOARD].delete(_post_id(request), by=JAK)):  # admin = Jak
         return web.json_response({"error": "no such post"}, status=404)
     return web.json_response({"ok": True})
+
+
+# --------------------------------------------------------------------------- approvals inbox (admin only)
+
+
+async def page_approvals(request: web.Request) -> web.StreamResponse:
+    user = current_user(request)
+    if user is None:
+        raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
+    if not user.is_admin:
+        raise web.HTTPForbidden(text="Approvals are open to the admin account only.")
+    return web.Response(
+        text=render("approvals.html", username=_esc(user.username), materials=materials_nav(user)),
+        content_type="text/html",
+    )
+
+
+async def api_approvals_list(request: web.Request) -> web.Response:
+    require_admin(request)
+    store = request.app[APPROVALS]
+    status = request.query.get("status") or None
+    items, rules, blocks = await asyncio.to_thread(
+        lambda: ([a.public() for a in store.list(status)], store.rules(), [a.public() for a in store.blocks()])
+    )
+    return web.json_response({"approvals": items, "rules": rules, "blocks": blocks})
+
+
+async def api_approvals_decide(request: web.Request) -> web.Response:
+    require_admin(request)
+    body = await _board_json(request)
+    try:
+        approval = await asyncio.to_thread(
+            request.app[APPROVALS].decide,
+            int(request.match_info["approval_id"]),
+            str(body.get("decision") or ""),
+            duration=str(body.get("duration") or "day"),
+            everyone=body.get("everyone") is True,
+            by=JAK,
+        )
+    except (ApprovalError, ValueError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"ok": True, "approval": approval.public()})
+
+
+async def api_approvals_rule_edit(request: web.Request) -> web.Response:
+    require_admin(request)
+    body = await _board_json(request)
+    try:
+        rule = await asyncio.to_thread(
+            request.app[APPROVALS].set_rule, str(body.get("host") or ""), str(body.get("agent") or ""),
+            str(body.get("duration") or ""), body.get("everyone") is True,
+        )
+    except ApprovalError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"ok": True, "rule": rule})
+
+
+async def api_approvals_block_lift(request: web.Request) -> web.Response:
+    require_admin(request)
+    try:
+        gone = await asyncio.to_thread(request.app[APPROVALS].lift_block, int(request.match_info["approval_id"]))
+    except ValueError:
+        return web.json_response({"error": "bad id"}, status=400)
+    return web.json_response({"ok": gone}, status=200 if gone else 404)
+
+
+async def api_approvals_rule_delete(request: web.Request) -> web.Response:
+    require_admin(request)
+    try:
+        gone = await asyncio.to_thread(
+            request.app[APPROVALS].revoke_rule, request.query.get("host", ""), request.query.get("agent", "")
+        )
+    except ApprovalError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"ok": gone}, status=200 if gone else 404)
+
+
+# --------------------------------------------------------------------------- agents' proposals (approverd relay)
+
+
+async def _approverd(request: web.Request, req: dict) -> dict:
+    return await asyncio.to_thread(approverd_client.call, request.app[CFG].approverd_socket, req)
+
+
+async def api_proposals_list(request: web.Request) -> web.Response:
+    """Proposals and switches from approverd; available=false (with why) when it isn't running."""
+    require_admin(request)
+    try:
+        listed = await _approverd(request, {"op": "list", "status": request.query.get("status") or None})
+        switches = await _approverd(request, {"op": "switches"})
+    except approverd_client.Unavailable as exc:
+        return web.json_response({"available": False, "error": str(exc), "proposals": [], "switches": []})
+    except approverd_client.ApproverdError as exc:
+        return web.json_response({"error": str(exc)}, status=502)
+    return web.json_response({"available": True, "proposals": listed["proposals"],
+                              "switches": switches["switches"], "enrolled": switches["enrolled"]})
+
+
+async def api_proposals_decide(request: web.Request) -> web.Response:
+    """Approve (fingerprint + code; runs the proposal and waits for it) or deny one proposal."""
+    require_admin(request)
+    body = await _board_json(request)
+    try:
+        pid = int(request.match_info["proposal_id"])
+    except ValueError:
+        return web.json_response({"error": "bad proposal id"}, status=400)
+    if body.get("decision") == "approve":
+        req = {"op": "approve", "id": pid, "fingerprint": str(body.get("fingerprint") or ""),
+               "code": str(body.get("code") or "")}
+    elif body.get("decision") == "deny":
+        req = {"op": "deny", "id": pid, "note": str(body.get("note") or "")}
+    else:
+        return web.json_response({"error": "decision must be approve or deny"}, status=400)
+    try:
+        reply = await _approverd(request, req)
+    except approverd_client.ApproverdError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"ok": True, "proposal": reply["proposal"]})
+
+
+async def api_proposals_switch(request: web.Request) -> web.Response:
+    """Turn proposals off (no code) or on (code) for all, agent:<name> or kind:<kind>."""
+    require_admin(request)
+    body = await _board_json(request)
+    try:
+        reply = await _approverd(request, {"op": "switch", "scope": str(body.get("scope") or "all"),
+                                           "on": body.get("on") is True, "code": str(body.get("code") or "")})
+    except approverd_client.ApproverdError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"ok": True, **{k: v for k, v in reply.items() if k != "ok"}})
 
 
 # --------------------------------------------------------------------------- tools
@@ -768,7 +1026,9 @@ def make_app(config: Config | None = None) -> web.Application:
         request[REQ_USER] = auth.resolve_session(request.cookies.get(COOKIE_NAME))
         response = await handler(request)
         if not (upgrade or response.prepared):
-            response.headers.setdefault("Cache-Control", "no-store")
+            # Static files may be cached but are revalidated (ETag/Last-Modified -> 304), so the
+            # 1.7 MB pdf.js bundle isn't downloaded again on every Materials visit.
+            response.headers.setdefault("Cache-Control", "no-cache" if request.path.startswith("/static/") else "no-store")
             inline = any(
                 t.allow_inline_scripts and request.path.startswith(f"/t/{t.id}/")
                 for t in tools
@@ -784,6 +1044,8 @@ def make_app(config: Config | None = None) -> web.Application:
     app[TOOLS] = tools
     app[NOTES] = notes
     app[BOARD] = BoardStore(db)
+    app[ANNOTATIONS] = AnnotationStore(db)
+    app[APPROVALS] = ApprovalStore(db)
     setup_chat(app, cfg, notes)
 
     app.add_routes(
@@ -813,11 +1075,25 @@ def make_app(config: Config | None = None) -> web.Application:
             web.delete("/api/notes/file", api_notes_file_delete),
             web.get("/api/notes/raw", api_notes_raw),
             web.post("/api/notes/upload", api_notes_upload),
+            web.get("/api/notes/annotations", api_annotations_list),
+            web.post("/api/notes/annotations", api_annotations_create),
+            web.patch("/api/notes/annotations/{ann_id}", api_annotations_update),
+            web.delete("/api/notes/annotations/{ann_id}", api_annotations_delete),
             web.get("/board", page_board),
             web.get("/api/board", api_board_list),
+            web.get("/api/board/mentionables", api_board_mentionables),
             web.post("/api/board", api_board_post),
             web.patch("/api/board/{post_id}", api_board_update),
             web.delete("/api/board/{post_id}", api_board_delete),
+            web.get("/approvals", page_approvals),
+            web.get("/api/approvals", api_approvals_list),
+            web.post("/api/approvals/{approval_id}", api_approvals_decide),
+            web.delete("/api/approvals/rules", api_approvals_rule_delete),
+            web.patch("/api/approvals/rules", api_approvals_rule_edit),
+            web.delete("/api/approvals/blocks/{approval_id}", api_approvals_block_lift),
+            web.get("/api/proposals", api_proposals_list),
+            web.post("/api/proposals/switch", api_proposals_switch),
+            web.post("/api/proposals/{proposal_id}", api_proposals_decide),
             web.static("/static", STATIC_DIR),
         ]
     )
@@ -873,6 +1149,8 @@ def main(argv: list[str] | None = None) -> None:
 
         mcp_app = make_mcp_app(cfg, app[DB], app[NOTES], app[BOARD])
         urls.append(f"http://{cfg.mcp_bind}:{cfg.mcp_port}/mcp (MCP, public as {cfg.mcp_public_url}/mcp)")
+        if cfg.mcp_socket is not None:
+            urls.append(f"unix:{cfg.mcp_socket} (MCP socket door)")
     elif cfg.mcp_public_url:
         log.warning("STUDY_HUB_MCP_PUBLIC_URL is set without STUDY_HUB_MCP_OWNER_LOGIN; MCP stays off")
     log.info("study-hub listening on %s (data=%s)", ", ".join(urls), cfg.data_dir)
@@ -908,6 +1186,10 @@ def main(argv: list[str] | None = None) -> None:
             mcp_runner = web.AppRunner(mcp_app, access_log_class=PathOnlyAccessLogger)
             await mcp_runner.setup()
             await web.TCPSite(mcp_runner, cfg.mcp_bind, cfg.mcp_port).start()
+            if cfg.mcp_socket is not None:
+                await web.UnixSite(mcp_runner, str(cfg.mcp_socket)).start()
+                # Group members (agents) may connect; the hub learns who each caller is from the kernel.
+                os.chmod(cfg.mcp_socket, 0o660)
         try:
             await asyncio.Event().wait()
         finally:

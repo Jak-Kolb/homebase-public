@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import urllib.error
 
 import pytest
@@ -150,6 +151,7 @@ def test_all_b2t_tools_registered_read_only():
                  "list_jobs", "get_job", "job_log", "gpu_status", "homebox_status"):
         assert tools[name].read_only, name
         assert len(tools[name].description) > 60
+        assert tools[name].scope == ("ops:read" if name == "homebox_status" else "b2t:read")
 
 
 def test_list_runs_filters_sorts_paginates(viewer):
@@ -273,16 +275,72 @@ def test_viewer_down(viewer):
         assert err and "not reachable" in text
 
 
-@pytest.mark.parametrize("line,hidden", [
-    ("stage rescore: done", False),
-    ("Sweep point {'acoustic_scale': 0.5}", False),
-    ("ref: the cat sat on the mat", True),
-    ("   hyp  : the cat sat", True),
-    ('pred_sentence="we will go home now"', True),
-    ("'we will go home now' scored", True),
-    ("i think we should go to the store today", True),
-    ("Epoch 3: loss 0.41, val PER 0.12", False),
-    ("RuntimeError: CUDA unknown error; this may be asynchronously reported", False),
-])
-def test_sentence_filter(line, hidden):
-    assert b2t.looks_like_sentence(line) is hidden
+# Every sentence here is made up; none is B2T participant text.
+HIDDEN_LINES = [
+    # Short unlabelled sentences next to log noise (these all passed the old length thresholds).
+    "[trial 0412] WER 0.25 | the cat sat down",
+    "session t15.2023.08.11 block 3: purple monkey dishwasher",
+    "decode -> blue river stone",
+    "row 12: green door",
+    "the cat is on the mat",
+    "i think we should go to the store today",
+    # Labelled fields, whatever their length.
+    "ref: the cat sat on the mat",
+    "   hyp  : the cat sat",
+    "hyp: hello",
+    "sentence = yes",
+    'pred_sentence="we will go home now"',
+    # Quoted text of two or more words.
+    "'we will go home now' scored",
+    "trial 7 'green door'",
+    'note "blue sky"',
+]
+SHOWN_LINES = [
+    "stage rescore: done",
+    "stage train: start",
+    "[2026-11-24T01:00:00Z] stage bench: FAILED exit 1",
+    "Sweep point {'acoustic_scale': 0.5}",
+    "Epoch 3: loss 0.41, val PER 0.12",
+    "Train batch 1200: loss: 0.532",
+    "Val batch 1200: PER (avg): 0.1873",
+    "Time-mask coverage of valid time steps (512 trials): mean 0.118",
+    "waiting for PID 4242",
+    "waiting for job.lock held by pid 1234",
+    "got the GPU job lock",
+    "Another GPU job (a harness benchmark or training run) holds the job lock; wait for it to finish",
+    "Could not create a fresh run directory near results/harness/runs/x",
+    "Traceback (most recent call last):",
+    'File "x.py", line 12, in main',
+    'File "/x/torch/nn/modules/module.py", line 1511, in _wrapped_call_impl',
+    "RuntimeError: CUDA out of memory",
+    "RuntimeError: CUDA unknown error; this may be asynchronously reported",
+    "KeyError: 'acoustic_scale'",
+    "FileNotFoundError: [Errno 2] No such file or directory: 'results/x.json'",
+    "The above exception was the direct cause of the following exception:",
+    "UserWarning: the epoch loop finished; consider raising max-steps.",
+    "NVIDIA GeForce RTX 5070 Ti",
+]
+
+
+@pytest.mark.parametrize("line", HIDDEN_LINES)
+def test_sentence_filter_hides(line):
+    assert b2t.looks_like_sentence(line)
+    assert b2t.filter_log_lines([line]) == (["[line hidden: may contain sentence text]"], 1)
+
+
+@pytest.mark.parametrize("line", SHOWN_LINES)
+def test_sentence_filter_keeps_log_lines(line):
+    assert not b2t.looks_like_sentence(line)
+    assert b2t.filter_log_lines([line]) == ([line], 0)
+
+
+def test_prose_mode_hides_only_labelled_or_quoted_text():
+    assert not b2t.looks_like_sentence("does a wider model help with unseen sentences at all", strict=False)
+    assert b2t.looks_like_sentence('said "go home"', strict=False)
+    assert b2t.looks_like_sentence("ref: yes", strict=False)
+    assert not b2t.looks_like_sentence("label smoothing 0.1 on G2", strict=False)
+
+
+def test_vocabulary_is_plain_lowercase_words():
+    assert all(re.fullmatch(r"[a-z]+(?:['-][a-z]+)*", w) for w in b2t.LOG_VOCABULARY)
+    assert not {"i", "you", "we", "he", "she", "they", "me", "my", "your"} & b2t.LOG_VOCABULARY

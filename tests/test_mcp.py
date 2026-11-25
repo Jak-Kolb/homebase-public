@@ -7,14 +7,16 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from study_hub.api_tokens import set_honor, set_scopes
 from study_hub.config import Config
 from study_hub.db import Database
 from study_hub.mcp_server import make_mcp_app
 from study_hub.notes import NotesStore
-from study_hub.oauth import pkce_s256, revoke_all
+from study_hub.oauth import APPROVALS, pkce_s256, revoke_all
 
 PUBLIC = "https://notes.example.test:10000"
 HOST = {"Host": "notes.example.test:10000"}
+FUNNEL = {**HOST, "Tailscale-Funnel-Request": "?1", "X-Forwarded-For": "203.0.113.50"}  # claude.ai's calls
 OWNER = {**HOST, "Tailscale-User-Login": "Owner@Example.com", "X-Forwarded-For": "100.64.0.30"}
 CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 
@@ -71,7 +73,12 @@ def hidden_fields(html: str) -> dict:
 async def approve(mcp, client_id: str, verifier: str) -> str:
     page = await mcp.get("/authorize", params=auth_params(client_id, verifier), headers=OWNER)
     assert page.status == 200
-    fields = {**hidden_fields(await page.text()), "decision": "approve"}
+    html = await page.text()
+    fields = {**hidden_fields(html), "decision": "approve"}
+    # Continue before Jak approves the request in his inbox issues nothing.
+    resp = await mcp.post("/authorize", data=fields, headers=OWNER, allow_redirects=False)
+    assert resp.status == 200 and "Not approved yet" in await resp.text()
+    mcp.app[APPROVALS].decide(int(re.search(r"request #(\d+)", html).group(1)), "approve")
     resp = await mcp.post("/authorize", data=fields, headers=OWNER, allow_redirects=False)
     assert resp.status == 303
     location = resp.headers["Location"]
@@ -101,9 +108,9 @@ async def get_tokens(mcp) -> tuple[str, dict]:
     return client_id, await resp.json()
 
 
-async def rpc(mcp, token: str, method: str, params: dict | None = None, msg_id: int = 1):
+async def rpc(mcp, token: str, method: str, params: dict | None = None, msg_id: int = 1, host: dict = FUNNEL):
     body = {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params or {}}
-    headers = {**HOST, "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+    headers = {**host, "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
     return await mcp.post("/mcp", json=body, headers=headers)
 
 
@@ -242,6 +249,42 @@ async def test_full_flow_tools_and_refresh_rotation(mcp, env):
 
     revoke_all(db)
     assert (await rpc(mcp, rotated["access_token"], "ping")).status == 401
+
+
+async def test_approval_page_describes_the_claude_ai_profile(mcp, env):
+    _, db, _ = env
+    client_id = await register(mcp)
+    page = await (await mcp.get("/authorize", params=auth_params(client_id, "v" * 50), headers=OWNER)).text()
+    assert "<strong>claude-ai</strong> profile" in page
+    assert "<li>list, search and read the notes library</li>" in page and "post to the agent" not in page
+    assert "the public internet (the Tailscale Funnel URL)" in page and "Honor is on" in page
+    set_scopes(db, "claude-ai", ["board:write"], granted=True)
+    set_honor(db, "claude-ai", False)
+    page = await (await mcp.get("/authorize", params=auth_params(client_id, "v" * 50), headers=OWNER)).text()
+    assert "<li>post to the agent message board</li>" in page and "anywhere else are refused" in page
+    set_scopes(db, "claude-ai", ["all"], granted=False)
+    page = await (await mcp.get("/authorize", params=auth_params(client_id, "v" * 50), headers=OWNER)).text()
+    assert "It can't use any tools yet" in page
+
+
+async def test_oauth_callers_use_the_claude_ai_profile(mcp, env):
+    _, db, _ = env
+    _, tokens = await get_tokens(mcp)
+    access = tokens["access_token"]
+    names = [t["name"] for t in (await (await rpc(mcp, access, "tools/list")).json())["result"]["tools"]]
+    assert "list_runs" in names and "read_board" in names
+    assert "post_to_board" not in names and "ask_local_llm" not in names  # the default profile only reads
+    set_scopes(db, "claude-ai", ["b2t:read", "ops:read", "board:read"], granted=False)
+    names = [t["name"] for t in (await (await rpc(mcp, access, "tools/list")).json())["result"]["tools"]]
+    assert names == ["list_subjects", "search_notes", "get_note"]
+    init = (await (await rpc(mcp, access, "initialize")).json())["result"]["instructions"]
+    assert "search_notes" in init and "read_board" not in init and "list_runs" not in init
+    # Honor off and bound to Funnel: the same token from the tailnet is refused.
+    set_honor(db, "claude-ai", False)
+    tailnet = {**HOST, "X-Forwarded-For": "100.64.0.30"}
+    refused = await rpc(mcp, access, "ping", host=tailnet)
+    assert refused.status == 403 and (await refused.json())["error"] == "outside_binding"
+    assert (await rpc(mcp, access, "ping")).status == 200
 
 
 async def test_origin_header_must_match(mcp):
