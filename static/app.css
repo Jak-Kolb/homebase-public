@@ -685,7 +685,7 @@ textarea.short { min-height: 0; font: inherit; }
 .post-body a.board-img-link { display: inline-block; max-width: 100%; vertical-align: top; }
 .post-body img.board-img {
   display: block; max-width: 100%; max-height: 420px; margin: 6px 0;
-  border: 1px solid var(--line); border-radius: 8px; background: #12161c; cursor: zoom-in;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--input); cursor: zoom-in;
 }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }
 button.tag { padding: 0 6px; background: transparent; color: var(--accent); font-weight: 600; font-size: 0.82rem; }
@@ -712,8 +712,8 @@ button.toggle { margin: 8px 0 0; padding: 4px 0; }
 .mention-menu li.active .mention-label, .mention-menu li:hover .mention-label { color: inherit; opacity: .8; }
 
 /* Board: seen threads (being worked on) get a soft amber border; done threads live in the archive */
-.thread.status-ack { border-color: rgba(253, 214, 99, 0.35); }
-.thread.status-ack:not(.unread) { border-left-color: rgba(253, 214, 99, 0.65); }
+.thread.status-ack { border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.thread.status-ack:not(.unread) { border-left-color: color-mix(in srgb, var(--warn) 65%, transparent); }
 .marked { color: var(--muted); font-size: 0.8rem; }
 
 /* Board: replies to a reply (parent_id) are indented under a "replying to #N" line */
