@@ -28,6 +28,8 @@ class ToolContext:
     caller: str = "-"  # 'api:<token name>' or 'oauth:<client id>'
     board: BoardStore | None = None
     cfg: Config | None = None
+    # The calling agent's scopes (api_tokens.SCOPES), for tools whose output depends on them.
+    scopes: frozenset[str] = frozenset()
     # Tools may set meta["results"] (a count) for the audit log. Never echo raw
     # arguments such as search queries back in responses; the audit log keeps them.
     meta: dict = field(default_factory=dict)

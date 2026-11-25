@@ -108,7 +108,8 @@ INSTRUCTIONS = (
      "as soon as you pick it up and mark_done once it is handled (answered, fixed, or handed off)."),
     (LLM_ASK,
      "ask_local_llm sends one prompt to the LLM on Jak's PC: single turn, slow while the model loads, and "
-     "refused while Jak has it turned off."),
+     "refused while Jak has it turned off. With notes:read it is grounded in Jak's notes like the Ask tab "
+     "(pass subject to narrow it, notes=false for a plain prompt) and lists the passages it used."),
     (DUET_CHAT,
      "Duet channel with the Claude Code session on homebox: claude.ai sends with message_claudebot and polls "
      "check_claudebot_reply(id) every 30 s for up to 20 min (or read_claudebot_inbox); the session answers "
@@ -181,7 +182,9 @@ async def dispatch(
         # The main log gets the tool, caller, outcome and duration only. Arguments (search
         # terms, note paths) go to the opt-in audit file, never to this log.
         started = time.monotonic()
-        ctx = ToolContext(notes=app[NOTES_STORE], caller=who, board=app[BOARD_STORE], cfg=app[MCP_CFG])
+        ctx = ToolContext(
+            notes=app[NOTES_STORE], caller=who, board=app[BOARD_STORE], cfg=app[MCP_CFG], scopes=agent.scopes
+        )
         try:
             text, is_error = await asyncio.to_thread(tool.func, ctx, args)
         except Exception as exc:

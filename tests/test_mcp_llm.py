@@ -9,15 +9,29 @@ import pytest
 from aiohttp import web
 
 from study_hub.api_tokens import create_token, set_binding
+from study_hub.chat import GENERIC_TUTOR
 from study_hub.db import Database
 from study_hub.mcp_server import make_mcp_app
 from study_hub.mcp_tools import llm
 from study_hub.notes import NotesStore
+from study_hub.notes_grounding import ANSWER_RULES
 from study_hub.ratelimit import SlidingWindowLimiter
 from tests.test_mcp_tokens import FUNNEL, TAILNET, make_cfg, rpc
 
 LLM = ["llm:ask"]
 PROMPT = "summarize quokkafluxcapacitor in one line"
+GROUNDED = ["llm:ask", "notes:read"]
+# Made-up notes (never real course material).
+NOTES = {
+    "Bio 101/Chapter 8.md": (
+        "# Chapter 8\n\n## Zorbel glands\nZorbel glands secrete frimase, which breaks down quibbles "
+        "in the lower gut. Without frimase the quibbles pile up and cause blorting.\n\n"
+        "## Frimase regulation\nFrimase output rises after meals and falls during sleep; the vagal "
+        "zorbel reflex controls it.\n"
+    ),
+    "Bio 101/Chapter 1.md": "# Chapter 1\n\n## Cells\nCells are the basic unit of life; each has a membrane.\n",
+    "Stats/tests.md": "# Tests\n\n## Paired tests\nA paired t-test compares two related samples by their mean difference.\n",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +63,7 @@ async def gateway(aiohttp_server, mode: str = "ok"):
     return await aiohttp_server(app), seen
 
 
-async def setup(tmp_path, aiohttp_server, aiohttp_client, mode="ok"):
+async def setup(tmp_path, aiohttp_server, aiohttp_client, mode="ok", notes=None):
     server, seen = await gateway(aiohttp_server, mode)
     tmp_path.mkdir(parents=True, exist_ok=True)
     key = tmp_path / "llm.key"
@@ -57,6 +71,8 @@ async def setup(tmp_path, aiohttp_server, aiohttp_client, mode="ok"):
     cfg = make_cfg(tmp_path, llm_url=str(server.make_url("/v1/chat/completions")), llm_key_file=key)
     db = Database(cfg.db_path)
     store = NotesStore(cfg.notes_root, cfg.notes_cache_dir)
+    for path, text in (notes or {}).items():
+        store.save_text(path, text)
     client = await aiohttp_client(make_mcp_app(cfg, db, store))
     return client, db, seen
 
@@ -154,3 +170,53 @@ async def test_unreachable_gateway(tmp_path, aiohttp_client, monkeypatch):
     token = create_token(db, "claude-homebox", scopes=LLM)
     result = (await call(client, token, {"prompt": "hi"}))["result"]
     assert result["isError"] and "Couldn't reach" in result["content"][0]["text"]
+
+
+def text_of(out) -> str:
+    return out["result"]["content"][0]["text"]
+
+
+async def test_grounded_like_the_ask_tab(tmp_path, aiohttp_server, aiohttp_client):
+    client, db, seen = await setup(tmp_path, aiohttp_server, aiohttp_client, notes=NOTES)
+    token = create_token(db, "claude-homebox", scopes=GROUNDED)
+    out = await call(client, token, {"prompt": "Write 3 MCQs on chapter 8 of Bio 101"})
+    assert not out["result"]["isError"]
+    system, user = seen["bodies"][0]["messages"]
+    assert system["role"] == "system" and system["content"].startswith(GENERIC_TUTOR)
+    assert ANSWER_RULES in system["content"] and "frimase" in system["content"]
+    assert "Cells are the basic unit" not in system["content"]  # only the material the prompt names
+    assert user == {"role": "user", "content": "Write 3 MCQs on chapter 8 of Bio 101"}
+    text = text_of(out)
+    assert text.startswith("A short answer.") and "Notes passages used:\n[1] Bio 101/Chapter 8.md > " in text
+    assert "Bio 101/Chapter 1.md" not in text and text.endswith("(model: osgilai)")
+
+    # No material named: the best BM25 passages across subjects, as in the Ask tab.
+    out = await call(client, token, {"prompt": "how does a paired t-test work?"})
+    assert "mean difference" in seen["bodies"][-1]["messages"][0]["content"]
+    assert "[1] Stats/tests.md > " in text_of(out)
+
+
+async def test_subject_narrows_and_misses_are_said(tmp_path, aiohttp_server, aiohttp_client):
+    client, db, seen = await setup(tmp_path, aiohttp_server, aiohttp_client, notes=NOTES)
+    token = create_token(db, "claude-homebox", scopes=GROUNDED)
+    out = await call(client, token, {"prompt": "how does a paired t-test work?", "subject": "bio 101"})
+    assert "matched this prompt" in text_of(out) and "No notes in Bio 101" in text_of(out)
+    system = seen["bodies"][0]["messages"][0]["content"]
+    assert "none of them match this question in Bio 101" in system and "mean difference" not in system
+    bad = (await call(client, token, {"prompt": "x", "subject": "Chemistry"}))["result"]
+    assert bad["isError"] and "Unknown subject. Subjects: Bio 101, Stats" in bad["content"][0]["text"]
+    assert len(seen["bodies"]) == 1
+
+
+async def test_plain_prompt_without_notes_scope_or_with_notes_false(tmp_path, aiohttp_server, aiohttp_client):
+    client, db, seen = await setup(tmp_path, aiohttp_server, aiohttp_client, notes=NOTES)
+    asker = create_token(db, "grokbot", scopes=LLM)  # no notes:read: never sees notes text
+    reader = create_token(db, "claude-homebox", scopes=GROUNDED)
+    prompt = "Write 3 MCQs on chapter 8 of Bio 101"
+    for token, args in ((asker, {"prompt": prompt}), (reader, {"prompt": prompt, "notes": False})):
+        out = await call(client, token, args)
+        assert seen["bodies"][-1]["messages"] == [{"role": "user", "content": prompt}]
+        assert "Notes passages" not in text_of(out) and "Bio 101/" not in text_of(out)
+    bad = (await call(client, reader, {"prompt": "x", "notes": "yes"}))["result"]
+    assert bad["isError"] and "notes must be true or false" in bad["content"][0]["text"]
+    assert len(seen["bodies"]) == 2

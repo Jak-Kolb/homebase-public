@@ -4,19 +4,29 @@ Needs the `llm:ask` scope. The gateway runs on Jak's GPU, so the tool is not rea
 the sense of being free: each call can load a model, so calls are rate-limited per token
 (30/min), capped at two at a time, and time out. The prompt and the answer are never
 written to the service log; the opt-in MCP audit file keeps the arguments.
+
+Callers that also hold `notes:read` get the Ask tab's notes grounding (notes_grounding.py):
+the same material pick ("chapter 8"), BM25 passages and answer rules, sent as the system
+prompt after the hub's generic tutor prompt, with the passages it used listed after the
+answer. notes=false skips it; callers without notes:read never see notes text this way.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import urllib.error
 import urllib.request
 
-from study_hub.api_tokens import LLM_ASK
+from study_hub.api_tokens import LLM_ASK, NOTES_READ
+from study_hub.chat import GENERIC_TUTOR
 from study_hub.mcp_tools import McpTool, ToolContext
+from study_hub.notes_grounding import Grounding, build_grounding, pick_focus, resolve_subject, wants_summary
 from study_hub.ratelimit import SlidingWindowLimiter
+
+log = logging.getLogger("study_hub.mcp_tools.llm")
 
 MAX_PROMPT_CHARS = 32_000
 MAX_TOKENS_CAP = 1024
@@ -91,6 +101,27 @@ def available_models(ctx: ToolContext, key: str) -> list[str]:
     return models
 
 
+def _grounding(ctx: ToolContext, prompt: str, subject: str | None) -> Grounding:
+    """The Ask tab's notes grounding for one prompt (chat.grounding_for, minus tutor mode and the
+    viewer's open material), or an inactive Grounding if it fails."""
+    try:
+        focus = pick_focus(ctx.notes, prompt, None)
+        return build_grounding(ctx.notes, prompt, subject, False, None, focus, wants_summary(prompt))
+    except Exception as exc:  # grounding must never break the call; never log the prompt
+        log.warning("ask_local_llm notes grounding failed: %s", type(exc).__name__)
+        return Grounding()
+
+
+def _sources_note(grounding: Grounding) -> str:
+    if not grounding.active:
+        return ""
+    if not grounding.sources:
+        scope = f" in {grounding.subject}" if grounding.subject else ""
+        return f"\n\n[No notes{scope} matched this prompt.]"
+    lines = [f"[{s.n}] {s.path}" + (f" > {s.where}" if s.where else "") for s in grounding.sources]
+    return "\n\nNotes passages used:\n" + "\n".join(lines)
+
+
 def tool_ask_local_llm(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     if ctx.cfg is None:
         return "The local LLM isn't configured on this server.", True
@@ -112,6 +143,21 @@ def tool_ask_local_llm(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     model = args.get("model") or ctx.cfg.llm_model
     if not isinstance(model, str) or model not in models:
         return f"Unknown model. Available: {', '.join(models)}.", True
+    use_notes = args.get("notes", True)
+    if not isinstance(use_notes, bool):
+        return "notes must be true or false.", True
+    grounding = Grounding()
+    if use_notes and NOTES_READ in ctx.scopes:
+        raw_subject = args.get("subject")
+        subject = None
+        if raw_subject not in (None, ""):
+            subject = resolve_subject(ctx.notes, raw_subject)
+            if subject is None:
+                return f"Unknown subject. Subjects: {', '.join(ctx.notes.subjects()) or 'none'}.", True
+        grounding = _grounding(ctx, prompt, subject)
+    messages = [{"role": "user", "content": prompt}]
+    if grounding.active:
+        messages.insert(0, {"role": "system", "content": f"{GENERIC_TUTOR}\n\n{grounding.prompt}"})
     if not _SLOTS.acquire(blocking=False):
         return "The local LLM is busy with other calls. Try again in a moment.", True
     try:
@@ -121,7 +167,7 @@ def tool_ask_local_llm(ctx: ToolContext, args: dict) -> tuple[str, bool]:
             "max_tokens": raw_max,
             "reasoning_effort": "low",
             "docs": False,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
         }
         try:
             data = _request(_base_url(ctx) + "/chat/completions", key, body, TIMEOUT_SEC)
@@ -148,7 +194,7 @@ def tool_ask_local_llm(ctx: ToolContext, args: dict) -> tuple[str, bool]:
             True,
         )
     suffix = "\n\n[Stopped at max_tokens.]" if finish == "length" else ""
-    return f"{text}{suffix}\n\n(model: {model})", False
+    return f"{text}{suffix}{_sources_note(grounding)}\n\n(model: {model})", False
 
 
 TOOLS = [
@@ -157,7 +203,10 @@ TOOLS = [
         title="Ask the local LLM",
         description=(
             "Send one prompt to the LLM running on Jak's PC (homebox_llm_api) and get its answer. "
-            "Single turn, no tools, up to 1024 output tokens. Use it for a cheap second opinion or "
+            "Single turn, no tools, up to 1024 output tokens. If you also hold notes:read, the prompt is "
+            "grounded in Jak's notes library the way the hub's Ask tab does it (a material named in the "
+            "prompt, like 'chapter 8', or the best-matching passages), and the passages used are listed "
+            "after the answer; set notes=false for a plain prompt. Use it for a cheap second opinion or "
             "bulk text work; it may take a while if the model has to load, and it is refused while "
             "Jak has the LLM turned off."
         ),
@@ -175,6 +224,15 @@ TOOLS = [
                 "model": {
                     "type": "string",
                     "description": "Optional model from the gateway's list (default: osgilai).",
+                },
+                "subject": {
+                    "type": "string",
+                    "description": "Optional notes subject to ground in (see list_subjects); default all subjects.",
+                },
+                "notes": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Ground the prompt in Jak's notes (needs notes:read). false sends it as is.",
                 },
             },
             "required": ["prompt"],
