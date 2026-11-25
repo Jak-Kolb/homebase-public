@@ -131,8 +131,9 @@ def _tmux(*args: str, input_text: str | None = None) -> str:
 
 
 def _is_rule(line: str) -> bool:
-    s = line.strip()
-    return len(s) >= 10 and set(s) == {"─"}
+    """A horizontal rule. The one above the input box ends with the session name when Claude Code
+    runs with --name (claudebot does: "────… homebox_claudebot ─"), so only the start is checked."""
+    return line.strip().startswith("─" * 10)
 
 
 def _screen(history: bool = False) -> list[str]:

@@ -43,6 +43,9 @@ IDLE = f"""\
   ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents
 """
 
+# claude --name homebox_claudebot puts the session name at the end of the rule above the box.
+IDLE_NAMED = IDLE.replace(f"{RULE}\n❯", f"{'─' * 140} homebox_claudebot ─\n❯", 1)
+
 
 def screen_after(*transcript: str, box: str = "❯", busy: bool = True) -> str:
     footer = "esc to interrupt · " if busy else ""
@@ -174,11 +177,13 @@ def test_send_keys_refuses_unsafe_panes(monkeypatch):
     monkeypatch.setattr(duet, "ENTER_PAUSE", 0)
     monkeypatch.setattr(duet, "CONFIRM_POLL", 0)
     in_box = screen_after(box="❯\u00a0[from Duet #1] hi")
-    # Idle, or busy (Claude Code queues it); Enter only once the box shows the text (a long one as [Pasted text).
-    for screens in ((IDLE, in_box), (screen_after("❯ an earlier prompt"), IDLE, in_box), (IDLE, screen_after(box="❯\u00a0[Pasted text #1]"))):
+    # Idle (also with claude --name, as claudebot runs), or busy (Claude Code queues it); Enter only once
+    # the box shows the text (a long one as [Pasted text).
+    for screens in ((IDLE, in_box), (IDLE_NAMED, in_box), (screen_after("❯ an earlier prompt"), IDLE, in_box),
+                    (IDLE, screen_after(box="❯\u00a0[Pasted text #1]"))):
         monkeypatch.setattr(duet, "_tmux", fake_tmux("claude", *screens, sent=sent))
         duet.send_keys("[from Duet #1] hi")
-    assert sent == [("send-keys", "-t", "=claudebot:", "-l", "[from Duet #1] hi"), ("send-keys", "-t", "=claudebot:", "Enter")] * 3
+    assert sent == [("send-keys", "-t", "=claudebot:", "-l", "[from Duet #1] hi"), ("send-keys", "-t", "=claudebot:", "Enter")] * 4
     sent.clear()
     monkeypatch.setattr(duet, "CONFIRM_SECONDS", 0.05)
     monkeypatch.setattr(duet, "_tmux", fake_tmux("claude", IDLE, sent=sent))  # the text never shows up
@@ -189,8 +194,9 @@ def test_send_keys_refuses_unsafe_panes(monkeypatch):
 def test_confirm_landed(monkeypatch):
     monkeypatch.setattr(duet, "CONFIRM_POLL", 0)
     submitted = screen_after("❯ [from Duet #7] status? ⏎ short", "  wrapped line")
+    named = IDLE_NAMED.replace("Claude Code v2.1.332", "Claude Code v2.1.332\n❯ [from Duet #7] hi").replace('❯\u00a0Try "edit <filepath> to…"', "❯")
     queued = screen_after("❯ earlier prompt", "  [from Duet #7] queued while busy")
-    for screens in ((submitted,), (IDLE, "", submitted), (queued,)):
+    for screens in ((submitted,), (IDLE, "", submitted), (queued,), (named,)):
         monkeypatch.setattr(duet, "_tmux", fake_tmux("claude", *screens))
         assert duet.confirm_landed("[from Duet #7]")
     monkeypatch.setattr(duet, "CONFIRM_SECONDS", 0.05)
