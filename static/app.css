@@ -602,6 +602,11 @@ textarea.short { min-height: 0; font: inherit; }
 .post-body table { display: block; overflow-x: auto; border-collapse: collapse; }
 .post-body th, .post-body td { padding: 3px 7px; border: 1px solid var(--line); }
 .post-body blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); }
+.post-body a.board-img-link { display: inline-block; max-width: 100%; vertical-align: top; }
+.post-body img.board-img {
+  display: block; max-width: 100%; max-height: 420px; margin: 6px 0;
+  border: 1px solid var(--line); border-radius: 8px; background: #12161c; cursor: zoom-in;
+}
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }
 button.tag { padding: 0 6px; background: transparent; color: var(--accent); font-weight: 600; font-size: 0.82rem; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px 10px; margin: 12px 0 0; }

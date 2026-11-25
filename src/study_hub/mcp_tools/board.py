@@ -6,7 +6,7 @@ from __future__ import annotations
 from study_hub.api_tokens import BOARD_READ, BOARD_WRITE, agent_name
 import json
 
-from study_hub import mentions as mention_pings
+from study_hub import board_images, mentions as mention_pings
 from study_hub.board import MAX_TAGS, BoardError, Post
 from study_hub.mcp_tools import McpTool, ToolContext
 
@@ -171,6 +171,11 @@ def tool_get_post(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     parts = [DATA_NOTE, _full(root)]
     for r in root.replies:
         parts.append("---- reply " + _full(r))
+    images, linked = board_images.for_agents(ctx.board.db, "\n".join([root.body, *(r.body for r in root.replies)]))
+    if images:
+        ctx.content.extend(images)
+        more = f" (the first {len(images)} of {linked})" if linked > len(images) else ""
+        parts.append(f"[Images in this thread{more} are attached below, in the order they appear.]")
     return "\n\n".join(parts), False
 
 
@@ -296,7 +301,10 @@ TOOLS = [
     McpTool(
         name="get_post",
         title="Read a board thread",
-        description="Read one board post in full with its whole thread (the root post and every reply). Any post id in the thread works.",
+        description=(
+            "Read one board post in full with its whole thread (the root post and every reply). Any post id in the "
+            "thread works. Images pasted into the thread (/board/images/... links) come attached to the result."
+        ),
         input_schema={
             "type": "object",
             "properties": {"id": {"type": "integer", "description": "Post id, e.g. 12."}},

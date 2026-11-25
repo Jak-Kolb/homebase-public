@@ -16,7 +16,7 @@ from aiohttp import web
 
 from study_hub.annotations import AnnotationError, AnnotationStore
 from study_hub.approvals import ApprovalError, ApprovalStore
-from study_hub import approverd_client
+from study_hub import approverd_client, board_images
 from study_hub.auth import Auth, AuthError, User
 from study_hub.board import JAK, MAX_BODY_BYTES, BoardError, BoardStore
 from study_hub.mentions import mentionables
@@ -763,6 +763,36 @@ async def api_board_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def api_board_image_upload(request: web.Request) -> web.Response:
+    """An image pasted or dropped into a post on /board (raw bytes); the page links it in the markdown."""
+    require_admin(request)
+    try:
+        data = await _read_capped(request, board_images.MAX_UPLOAD_BYTES)
+        image_id = await asyncio.to_thread(board_images.add, request.app[DB], data, JAK)
+    except web.HTTPRequestEntityTooLarge:
+        return web.json_response({"error": f"Images can be up to {board_images.MAX_UPLOAD_BYTES // (1024 * 1024)} MB."}, status=413)
+    except board_images.ImageError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"ok": True, "id": image_id, "url": board_images.URL_PREFIX + image_id}, status=201)
+
+
+async def board_image(request: web.Request) -> web.Response:
+    require_admin(request)
+    found = await asyncio.to_thread(board_images.get, request.app[DB], request.match_info["image_id"])
+    if found is None:
+        raise web.HTTPNotFound(text="no such image")
+    content_type, data = found
+    return web.Response(
+        body=data,
+        content_type=content_type,
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",  # the id is a hash of the bytes
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Content-Disposition": "inline",
+        },
+    )
+
+
 # --------------------------------------------------------------------------- approvals inbox (admin only)
 
 
@@ -1083,6 +1113,8 @@ def make_app(config: Config | None = None) -> web.Application:
             web.get("/api/board", api_board_list),
             web.get("/api/board/mentionables", api_board_mentionables),
             web.post("/api/board", api_board_post),
+            web.post("/api/board/images", api_board_image_upload),
+            web.get("/board/images/{image_id}", board_image),
             web.patch("/api/board/{post_id}", api_board_update),
             web.delete("/api/board/{post_id}", api_board_delete),
             web.get("/approvals", page_approvals),

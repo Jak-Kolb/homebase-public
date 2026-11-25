@@ -199,7 +199,7 @@ async def dispatch(
                 audit.record, caller=who, door=door, ip=ip, tool=name, args=args, status=status,
                 duration_ms=elapsed_ms, results=ctx.meta.get("results"),
             )
-        return {"content": [{"type": "text", "text": text}], "isError": is_error}
+        return {"content": [{"type": "text", "text": text}, *ctx.content], "isError": is_error}
     raise RpcError(-32601, f"Method not found: {method}")
 
 

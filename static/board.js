@@ -51,15 +51,22 @@
     return api(path, { method: method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
   }
 
-  // Markdown without running anything in it: raw HTML shows as text,
-  // images are dropped, and only http(s) links become links.
+  // Markdown without running anything in it: raw HTML shows as text, images show only when
+  // they were pasted into the board (/board/images/<id>; others never load), and only
+  // http(s) links become links.
+  var BOARD_IMAGE = /^\/board\/images\/[0-9a-f]{32}$/;
   var md = null;
   if (typeof marked !== "undefined" && marked.Marked) {
     md = new marked.Marked({ gfm: true, breaks: true });
     md.use({
       renderer: {
         html: function (token) { return esc(token && token.text ? token.text : ""); },
-        image: function (token) { return esc(token && token.text ? token.text : ""); },
+        image: function (token) {
+          var alt = esc(token && token.text ? token.text : "");
+          if (!token || !BOARD_IMAGE.test(token.href)) return alt;
+          return '<a href="' + token.href + '" class="board-img-link"><img class="board-img" src="' + token.href +
+            '" alt="' + (alt || "image") + '" loading="lazy"></a>';
+        },
         link: function (token) {
           if (token && /^https?:\/\//i.test(token.href)) return false;
           return this.parser.parseInline(token && token.tokens ? token.tokens : []);
@@ -224,7 +231,7 @@
       var target = replying[t.id];
       var targetPost = target !== t.id ? t.replies.filter(function (x) { return x.id === target; })[0] : null;
       if (targetPost) h += '<p class="replying-to">Replying to #' + target + " · " + esc(targetPost.author) + " (they are @mentioned automatically)</p>";
-      h += '<form class="reply-form"><textarea class="short" rows="3" placeholder="Reply as jak (markdown)" required></textarea>' +
+      h += '<form class="reply-form"><textarea class="short" rows="3" placeholder="Reply as jak (markdown; paste or drop images)" required></textarea>' +
         '<div class="row"><button type="submit" class="small">Reply</button><button type="button" class="secondary small" data-act="reply-cancel">Cancel</button></div>' +
         '<p class="status" role="status"></p></form>';
     }
@@ -338,6 +345,65 @@
     } catch (err) {
       status($("composeStatus"), err.message, "bad");
     }
+  });
+
+  // ------------------------------------------------------------- images
+  // Paste or drop an image into a new post or a reply: it uploads to the hub and a markdown
+  // link to it goes in at the cursor. Agents get it attached when they read the thread.
+
+  var uploads = 0;
+  function imageFiles(list) {
+    return Array.prototype.filter.call(list || [], function (f) { return f && /^image\//.test(f.type); });
+  }
+  function postTextarea(el) {
+    return el && el.tagName === "TEXTAREA" && (el.id === "composeBody" || el.closest(".reply-form")) ? el : null;
+  }
+  function swapText(token, text) {
+    // A refresh may have redrawn the reply form while uploading; find the token wherever it is now.
+    document.querySelectorAll("textarea").forEach(function (ta) {
+      if (ta.value.indexOf(token) >= 0) ta.value = ta.value.replace(token, text);
+    });
+  }
+  async function uploadImages(ta, files) {
+    var at = ta.selectionStart, end = ta.selectionEnd;
+    var tokens = files.map(function () { return "![Uploading image " + (++uploads) + "…]()"; });
+    var insert = tokens.join("\n");
+    ta.value = ta.value.slice(0, at) + insert + ta.value.slice(end);
+    ta.selectionStart = ta.selectionEnd = at + insert.length;
+    var st = ta.id === "composeBody" ? $("composeStatus") : ta.form.querySelector(".status");
+    var submit = ta.form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    status(st, "Uploading " + (files.length === 1 ? "image" : files.length + " images") + "…");
+    var failed = "";
+    for (var i = 0; i < files.length; i++) {
+      try {
+        var res = await api("/api/board/images", { method: "POST", headers: { "Content-Type": files[i].type }, body: files[i] });
+        swapText(tokens[i], "![image](" + res.url + ")");
+      } catch (err) {
+        swapText(tokens[i], "");
+        failed = err.message;
+      }
+    }
+    submit.disabled = false;
+    status(st, failed, failed ? "bad" : "");
+  }
+  document.addEventListener("paste", function (ev) {
+    var ta = postTextarea(ev.target);
+    var files = ta && ev.clipboardData ? imageFiles(ev.clipboardData.files) : [];
+    if (!files.length) return;
+    ev.preventDefault();
+    uploadImages(ta, files);
+  });
+  document.addEventListener("dragover", function (ev) {
+    if (postTextarea(ev.target) && ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types, "Files") >= 0) ev.preventDefault();
+  });
+  document.addEventListener("drop", function (ev) {
+    var ta = postTextarea(ev.target);
+    var files = ta && ev.dataTransfer ? imageFiles(ev.dataTransfer.files) : [];
+    if (!files.length) return;
+    ev.preventDefault();
+    ta.focus();
+    uploadImages(ta, files);
   });
 
   $("markReadBtn").addEventListener("click", function () {

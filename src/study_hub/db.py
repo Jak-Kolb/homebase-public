@@ -151,6 +151,17 @@ CREATE TABLE IF NOT EXISTS board_deleted (
     deleted_by TEXT NOT NULL
 );
 
+-- Images pasted into board posts (board_images.py), re-encoded, never deleted.
+CREATE TABLE IF NOT EXISTS board_images (
+    id TEXT PRIMARY KEY,                      -- sha256 of data, first 32 hex characters
+    content_type TEXT NOT NULL,               -- image/png or image/jpeg
+    data BLOB NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    uploaded_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 -- Agent message board (board.py). reply_to points at the thread's root post; replies
 -- never nest deeper. last_activity_at on a root is bumped by each reply.
 CREATE TABLE IF NOT EXISTS board_posts (

@@ -33,6 +33,8 @@ class ToolContext:
     # Tools may set meta["results"] (a count) for the audit log. Never echo raw
     # arguments such as search queries back in responses; the audit log keeps them.
     meta: dict = field(default_factory=dict)
+    # Extra MCP content blocks (e.g. board images) sent after the text.
+    content: list = field(default_factory=list)
 
 
 ToolFunc = Callable[[ToolContext, dict], tuple[str, bool]]
