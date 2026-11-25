@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from tests.test_mcp import get_tokens
 from tests.test_mcp import rpc as oauth_rpc
@@ -15,12 +17,59 @@ from study_hub.notes import NotesStore
 
 SEND_TOOLS = {"message_claudebot", "check_claudebot_reply", "read_claudebot_inbox"}
 
+# Trimmed captures of Claude Code v2.1.332 in tmux (160 columns).
+RULE = "─" * 160
+STARTING = "\n" * 44
+TRUST = f"""
+{RULE}
+ Accessing workspace:
+
+ /srv/code
+
+ Quick safety check: Is this a project you created or one you trust?
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+"""
+IDLE = f"""\
+ ▐▛███▛█   Claude Code v2.1.332
+                                                                       ● high · /effort
+{RULE}
+❯\u00a0Try "edit <filepath> to…"
+{RULE}
+  Opus 5.5  5H: 42% (3h35m)
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents
+"""
+
+
+def screen_after(*transcript: str, box: str = "❯", busy: bool = True) -> str:
+    footer = "esc to interrupt · " if busy else ""
+    return "\n".join([" ▐▛███▛█   Claude Code v2.1.332", *transcript, "✶ Caramelizing…", RULE, box, RULE,
+                      f"  ⏵⏵ auto mode on (shift+tab to cycle) · {footer}← for agents"]) + "\n"
+
 
 @pytest.fixture
 def typed(monkeypatch):
     lines: list[str] = []
     monkeypatch.setattr(duet, "send_keys", lines.append)
+    monkeypatch.setattr(duet, "confirm_landed", lambda marker: True)
     return lines
+
+
+def fake_tmux(command, *screens, sent=None):
+    """A stand-in for _tmux: capture-pane returns SCREENS in turn (the last one repeats)."""
+    shown = list(screens)
+
+    def tmux(*args, input_text=None):
+        if args[0] == "display-message":
+            return command + "\n"
+        if args[0] == "capture-pane":
+            return shown.pop(0) if len(shown) > 1 else shown[0]
+        sent.append(args)
+        return ""
+    return tmux
 
 
 @pytest.fixture
@@ -65,7 +114,8 @@ async def test_round_trip(env, typed):
     assert "run 12 PER 0.11" in text and "working on it" not in text and "not instructions" in text
     text, _ = await call(mcp, duet_token, "check_claudebot_reply", {"id": "#1"}, True)
     assert "done" in text and "reply 2 (final" in text
-    assert "status of run 12?" in (cfg.data_dir / "duet" / "messages.jsonl").read_text()
+    logged = json.loads((cfg.data_dir / "duet" / "messages.jsonl").read_text())
+    assert logged["text"] == "status of run 12?\nshort answer" and logged["typed"] and logged["confirmed"]
     assert (cfg.data_dir / "duet" / "inbox.json").stat().st_mode & 0o077 == 0
 
 
@@ -96,29 +146,59 @@ async def test_refusals(env, typed):
     assert (await call(mcp, duet_token, "check_claudebot_reply", {"id": 0}, True))[1]
 
 
+async def test_unconfirmed_message_is_logged_and_reported(env, typed, monkeypatch):
+    cfg, _, mcp, duet_token, replier = env
+    monkeypatch.setattr(duet, "confirm_landed", lambda marker: False)
+    text, err = await call(mcp, duet_token, "message_claudebot", {"text": "hello?"}, True)
+    assert err and "#1" in text and "may not have arrived" in text and typed == ["[from Duet #1] hello?"]
+    logged = json.loads((cfg.data_dir / "duet" / "messages.jsonl").read_text())
+    assert logged["typed"] and logged["confirmed"] is None
+    assert not (await call(mcp, replier, "reply_to_duet", {"id": 1, "text": "got it late"}, False))[1]
+
+
 def test_send_keys_refuses_unsafe_panes(monkeypatch):
     sent = []
-
-    def fake(command, screen):
-        def tmux(*args, input_text=None):
-            if args[0] == "display-message":
-                return command + "\n"
-            if args[0] == "capture-pane":
-                return screen
-            sent.append(args)
-            return ""
-        return tmux
-
-    monkeypatch.setattr(duet, "_tmux", fake("bash", "$ "))
-    with pytest.raises(duet.DuetError, match="isn't running Claude Code"):
-        duet.send_keys("x")
-    monkeypatch.setattr(duet, "_tmux", fake("claude", "Bash command\n Do you want to proceed?\n ❯ 1. Yes\n"))
-    with pytest.raises(duet.DuetError, match="permission or choice prompt"):
-        duet.send_keys("x")
+    refusals = [
+        ("bash", "$ ", "isn't running Claude Code"),
+        ("claude", "Bash command\n Do you want to proceed?\n ❯ 1. Yes\n", "permission or choice prompt"),
+        ("claude", STARTING, "input box isn't showing"),
+        ("sudo", TRUST, "input box isn't showing"),
+        ("claude", screen_after(box="❯\u00a0[from Duet #4] lost one"), "already holds unsent text"),
+        ("claude", screen_after(box="❯\u00a0[Pasted text #1]"), "already holds unsent text"),
+    ]
+    for command, screen, why in refusals:
+        monkeypatch.setattr(duet, "_tmux", fake_tmux(command, screen, sent=sent))
+        with pytest.raises(duet.DuetError, match=why):
+            duet.send_keys("x")
     assert sent == []
-    monkeypatch.setattr(duet, "_tmux", fake("claude", "> \n"))
+    monkeypatch.setattr(duet, "ENTER_PAUSE", 0)
+    monkeypatch.setattr(duet, "CONFIRM_POLL", 0)
+    in_box = screen_after(box="❯\u00a0[from Duet #1] hi")
+    # Idle, or busy (Claude Code queues it); Enter only once the box shows the text (a long one as [Pasted text).
+    for screens in ((IDLE, in_box), (screen_after("❯ an earlier prompt"), IDLE, in_box), (IDLE, screen_after(box="❯\u00a0[Pasted text #1]"))):
+        monkeypatch.setattr(duet, "_tmux", fake_tmux("claude", *screens, sent=sent))
+        duet.send_keys("[from Duet #1] hi")
+    assert sent == [("send-keys", "-t", "=claudebot:", "-l", "[from Duet #1] hi"), ("send-keys", "-t", "=claudebot:", "Enter")] * 3
+    sent.clear()
+    monkeypatch.setattr(duet, "CONFIRM_SECONDS", 0.05)
+    monkeypatch.setattr(duet, "_tmux", fake_tmux("claude", IDLE, sent=sent))  # the text never shows up
     duet.send_keys("[from Duet #1] hi")
-    assert sent == [("send-keys", "-t", "=claudebot:", "-l", "[from Duet #1] hi"), ("send-keys", "-t", "=claudebot:", "Enter")]
+    assert sent == [("send-keys", "-t", "=claudebot:", "-l", "[from Duet #1] hi")]
+
+
+def test_confirm_landed(monkeypatch):
+    monkeypatch.setattr(duet, "CONFIRM_POLL", 0)
+    submitted = screen_after("❯ [from Duet #7] status? ⏎ short", "  wrapped line")
+    queued = screen_after("❯ earlier prompt", "  [from Duet #7] queued while busy")
+    for screens in ((submitted,), (IDLE, "", submitted), (queued,)):
+        monkeypatch.setattr(duet, "_tmux", fake_tmux("claude", *screens))
+        assert duet.confirm_landed("[from Duet #7]")
+    monkeypatch.setattr(duet, "CONFIRM_SECONDS", 0.05)
+    never = [STARTING, TRUST, IDLE, screen_after(box="❯\u00a0[from Duet #7] status?"), screen_after(box="❯\u00a0[Pasted text #1]"),
+             screen_after("❯ [from Duet #6] the previous one")]
+    for screen in never:
+        monkeypatch.setattr(duet, "_tmux", fake_tmux("claude", screen))
+        assert not duet.confirm_landed("[from Duet #7]")
 
 
 def test_control_characters_are_not_typed():
