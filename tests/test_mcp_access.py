@@ -34,7 +34,11 @@ TOOL_SCOPES = {
     "list_runs": "b2t:read", "get_run_summary": "b2t:read", "compare_runs": "b2t:read", "get_registry": "b2t:read",
     "train_status": "b2t:read", "list_jobs": "b2t:read", "get_job": "b2t:read", "job_log": "b2t:read",
     "gpu_status": "b2t:read", "homebox_status": "ops:read", "ask_local_llm": "llm:ask",
+    "message_claudebot": "duet:chat", "check_claudebot_reply": "duet:chat", "read_claudebot_inbox": "duet:chat",
+    "reply_to_duet": "duet:chat",
 }
+# Duet tools are also pinned to one agent each (test_duet.py), so an agent with `all` doesn't see them.
+DUET_TOOLS = {n for n, s in TOOL_SCOPES.items() if s == "duet:chat"}
 
 
 @pytest.fixture
@@ -71,7 +75,7 @@ def test_every_tool_needs_exactly_one_known_scope():
 async def test_tools_list_and_instructions_follow_scopes(mcp, env):
     _, db, _ = env
     token = create_token(db, "claude-mac", scopes=["all"])
-    assert set(await tool_names(mcp, token)) == set(TOOL_SCOPES)
+    assert set(await tool_names(mcp, token)) == set(TOOL_SCOPES) - DUET_TOOLS
     init = (await (await rpc(mcp, token, "initialize")).json())["result"]["instructions"]
     for name in ("search_notes", "list_runs", "homebox_status", "read_board", "post_to_board", "ask_local_llm"):
         assert name in init
@@ -191,9 +195,9 @@ def test_old_database_migrates_in_place_and_old_tokens_keep_working(tmp_path):
     conn.close()
     db = Database(path)
     writer, reader, oauth = load_agent(db, "claude-homebox"), load_agent(db, "grokbot"), load_agent(db, "claude-ai")
-    assert writer.scopes == set(SCOPES) and writer.doors == {"tailnet", "loopback", "funnel"} and not writer.honor
+    assert writer.scopes == set(SCOPES) - {"duet:chat"} and writer.doors == {"tailnet", "loopback", "funnel"} and not writer.honor
     assert (writer.created_at, writer.last_used_at) == ("c1", "u1")
-    assert reader.scopes == set(SCOPES) - {"board:write"}
+    assert reader.scopes == set(SCOPES) - {"board:write", "duet:chat"}
     assert oauth.scopes == {"notes:read", "board:read", "b2t:read", "ops:read"} and oauth.doors == {"funnel"} and oauth.honor
     with db.connect() as c:
         assert c.execute("SELECT name FROM mcp_api_tokens WHERE token_hash = ?", (token_hash("shm_old-writer"),)).fetchone()

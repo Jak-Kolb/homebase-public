@@ -47,9 +47,11 @@ class McpTool:
     scope: str
     read_only: bool = True
     annotations: dict = field(default_factory=dict)
+    # If set, only these agent profiles see and can call the tool, whatever scopes others hold.
+    agents: frozenset[str] | None = None
 
     def allows(self, agent) -> bool:
-        return self.scope in agent.scopes
+        return self.scope in agent.scopes and (self.agents is None or agent.name in self.agents)
 
     def spec(self) -> dict:
         hints = {
@@ -69,9 +71,9 @@ class McpTool:
 
 
 def load_tools() -> dict[str, McpTool]:
-    from study_hub.mcp_tools import b2t, board, llm, notes, ops
+    from study_hub.mcp_tools import b2t, board, duet, llm, notes, ops
 
-    areas = [notes, b2t, ops, board, llm]  # add new area modules here
+    areas = [notes, b2t, ops, board, llm, duet]  # add new area modules here
     tools: dict[str, McpTool] = {}
     for area in areas:
         for tool in area.TOOLS:

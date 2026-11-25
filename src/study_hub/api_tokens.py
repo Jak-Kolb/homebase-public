@@ -46,8 +46,10 @@ SCOPES = {
     "(numbers and configs, never sentence text)",
     "ops:read": "check homebox's health (services, GPU, memory, disk)",
     "llm:ask": "send prompts to the local LLM on Jak's GPU",
+    "duet:chat": "message the Claude Code session on homebox and read its replies (each tool is also pinned to "
+    "one agent: claude-ai sends and reads, claude-homebox replies)",
 }
-NOTES_READ, BOARD_READ, BOARD_WRITE, B2T_READ, OPS_READ, LLM_ASK = SCOPES
+NOTES_READ, BOARD_READ, BOARD_WRITE, B2T_READ, OPS_READ, LLM_ASK, DUET_CHAT = SCOPES
 # Where a request came from (mcp_server.request_door), in plain words.
 DOORS = {
     "tailnet": "the tailnet (tailscale serve on :8444)",
