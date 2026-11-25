@@ -55,6 +55,13 @@
         btn.focus();
       }
     });
+    // The plain form POST is refused: with Referrer-Policy no-referrer the browser sends
+    // Origin: null, which fails the origin check. fetch sends the real origin.
+    menu.querySelector("form[action='/logout']").addEventListener("submit", function (event) {
+      event.preventDefault();
+      fetch("/api/logout", { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" } })
+        .finally(function () { location.assign("/login"); });
+    });
     menu.addEventListener("focusout", function (event) {
       if (event.relatedTarget && !menu.contains(event.relatedTarget) && event.relatedTarget !== btn) setOpen(false);
     });

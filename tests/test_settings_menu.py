@@ -20,4 +20,7 @@ async def test_hub_pages_have_settings_menu(client, path):
 async def test_theme_script_is_served(client):
     resp = await client.get("/static/theme.js")
     assert resp.status == 200
-    assert "studyhub.theme" in await resp.text()
+    js = await resp.text()
+    assert "studyhub.theme" in js
+    # Log out goes through fetch: the plain form POST carries Origin: null and is refused.
+    assert "fetch(\"/api/logout\"" in js
