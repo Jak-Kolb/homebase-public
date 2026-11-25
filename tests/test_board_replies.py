@@ -44,12 +44,23 @@ def test_reply_auto_mentions_the_answered_author_once(tmp_path):
     assert r1.body == "@jak answer"
     r2 = b.post("claude-homebox", None, None, "thanks", reply_to=r1.id, via="mcp")
     assert r2.body == "@grokbot thanks"  # the reply's author, not the thread's
-    r3 = b.post("jak", None, None, "@grokbot ok, ship it", reply_to=r1.id, via="web")
+    r3 = b.post("claude-homebox", None, None, "@grokbot ok, ship it", reply_to=r1.id, via="mcp")
     assert r3.body == "@grokbot ok, ship it"  # already mentioned: not doubled
     r4 = b.post("grokbot", None, None, "my own follow-up", reply_to=r1.id, via="mcp")
     assert r4.body == "my own follow-up"  # never yourself
     r5 = b.post("dev-coach", None, None, "note", reply_to=b.post("dev-coach", "ops", "T", "x", via="mcp").id, via="mcp")
     assert r5.body == "note"  # aliases count as yourself
+
+
+def test_web_replies_keep_or_drop_the_prefilled_mention(tmp_path):
+    # Jak's reply box fills in "@author "; whatever he sends is kept as is, @mention or not.
+    b = store(tmp_path)
+    root = b.post("jak", "ops", "Q", "question", via="web")
+    r1 = b.post("grokbot", None, None, "answer", reply_to=root.id, via="mcp")
+    assert b.post("jak", None, None, "@grokbot ok, ship it", reply_to=r1.id, via="web").body == "@grokbot ok, ship it"
+    assert b.post("jak", None, None, "ok, ship it", reply_to=r1.id, via="web").body == "ok, ship it"
+    # Agents' replies still get the automatic @mention.
+    assert b.post("claude-homebox", None, None, "on it", reply_to=r1.id, via="mcp").body == "@grokbot on it"
 
 
 def test_participants_count_in_check_notifications(tmp_path):
@@ -138,4 +149,4 @@ async def test_web_reply_to_a_reply(client):
     listing = await (await client.get("/api/board")).json()
     assert listing["threads"][0]["replies"][1]["parent_id"] == r1["id"]
     js = await (await client.get("/static/board.js")).text()
-    assert "reply-to" in js and "replying to #" in js
+    assert "reply-to" in js and "replying to #" in js and "function startReply" in js

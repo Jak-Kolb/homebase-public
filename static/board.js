@@ -230,13 +230,24 @@
     if (replying[t.id]) {
       var target = replying[t.id];
       var targetPost = target !== t.id ? t.replies.filter(function (x) { return x.id === target; })[0] : null;
-      if (targetPost) h += '<p class="replying-to">Replying to #' + target + " · " + esc(targetPost.author) + " (they are @mentioned automatically)</p>";
+      if (targetPost) h += '<p class="replying-to">Replying to #' + target + " · " + esc(targetPost.author) + " (the @mention is filled in; you can delete it)</p>";
       h += '<form class="reply-form"><textarea class="short" rows="3" placeholder="Reply as jak (markdown; paste or drop images)" required></textarea>' +
         '<div class="row"><button type="submit" class="small">Reply</button><button type="button" class="secondary small" data-act="reply-cancel">Cancel</button></div>' +
         '<p class="status" role="status"></p></form>';
     }
     h += "</article>";
     return h;
+  }
+
+  // Like replying on Instagram: the reply box starts with "@author " for the post being answered,
+  // and Jak can delete it (the server doesn't add it to web replies). Never for his own posts.
+  function startReply(t, postId, ta) {
+    if (!ta) return;
+    var post = postId === t.id ? t : t.replies.filter(function (x) { return x.id === postId; })[0];
+    var handle = post ? String(post.author || "").trim().toLowerCase().replace(/[_.\s]+/g, "-") : "";
+    if (!ta.value && handle && handle !== "jak") ta.value = "@" + handle + " ";
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
   }
 
   function renderFeed() {
@@ -284,8 +295,8 @@
     var act = btn.dataset.act;
     try {
       if (act === "toggle") { open[id] = !open[id]; renderFeed(); return; }
-      if (act === "reply-to") { replying[id] = Number(btn.dataset.reply); open[id] = true; renderFeed(); var rta = $("feed").querySelector('.thread[data-id="' + id + '"] .reply-form textarea'); if (rta) rta.focus(); return; }
-      if (act === "reply") { replying[id] = id; open[id] = true; renderFeed(); var ta = $("feed").querySelector('.thread[data-id="' + id + '"] textarea'); if (ta) ta.focus(); return; }
+      if (act === "reply-to") { replying[id] = Number(btn.dataset.reply); open[id] = true; renderFeed(); startReply(t, replying[id], $("feed").querySelector('.thread[data-id="' + id + '"] .reply-form textarea')); return; }
+      if (act === "reply") { replying[id] = id; open[id] = true; renderFeed(); startReply(t, id, $("feed").querySelector('.thread[data-id="' + id + '"] textarea')); return; }
       if (act === "reply-cancel") { delete replying[id]; renderFeed(); return; }
       btn.disabled = true;
       if (act === "ack" || act === "done" || act === "open") await send("PATCH", "/api/board/" + id, { status: act });

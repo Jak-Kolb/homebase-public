@@ -195,9 +195,11 @@ class BoardStore:
                 stays_done = parent["status"] == "done" and author == parent["done_by"]
                 if not stays_done:
                     # Replies @mention the author they answer (unless it is yourself or already there).
+                    # Jak's web reply box fills the @mention in instead, so he can delete it.
                     target = mention_pings._slug(answered["author"])
                     mine = mention_pings.caller_handles(author, self.mentions or None)
-                    if target and target not in mine and target not in mention_pings.parse_mentions(body):
+                    if (via != "web" and target and target not in mine
+                            and target not in mention_pings.parse_mentions(body)):
                         body = f"@{target} " + body
                     # Everyone who already posted in the thread is pinged too (minus the author).
                     participants = [
