@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Study Hub — Approvals</title>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/approvals.css">
 </head>
 <body>
 <header class="top">
@@ -20,32 +21,32 @@
 
 <main class="wrap wide">
   <p class="crumbs"><a href="/">← Your tools</a></p>
-  <h1>Approvals</h1>
-  <p class="lede">What only you can allow: agents' proposals (sudo commands, pushes, deploys, data changes),
-    large downloads from unknown sites, and Claude connector sign-ins. Agents read any site without asking.</p>
-  <div class="row">
-    <button type="button" id="tabWaiting">Waiting for you</button>
-    <button type="button" class="secondary" id="tabExisting">Existing approvals</button>
+  <div class="ap-head">
+    <h1>Approvals</h1>
+    <span class="ap-state" id="state" hidden></span>
   </div>
+  <p class="ap-lede">Agents' proposals, large downloads from unknown sites and Claude connector sign-ins wait here
+    for you. Agents read any site without asking.</p>
+
+  <div id="banner"></div>
   <p class="status" id="status" role="status"></p>
+  <div class="ap-stack" id="waiting"></div>
 
-  <section id="waiting">
-    <div id="switches"></div>
-    <h2>Agents' proposals</h2>
-    <div id="proposals"><p class="empty">Loading…</p></div>
-    <h2>Large downloads and sign-ins</h2>
-    <div id="requests"><p class="empty">Loading…</p></div>
-  </section>
+  <div class="ap-footer">
+    <button type="button" class="secondary" id="toggleExisting" aria-expanded="false">Existing approvals</button>
+    <span class="ap-push"></span>
+    <span id="switchSlot"></span>
+  </div>
 
-  <section id="existing" hidden>
-    <h2>Approved sites</h2>
-    <p class="fine">No size limit for these. Change how long an approval lasts and who it covers, or remove it.</p>
-    <div id="rules"></div>
-    <h2>Blocked for now</h2>
-    <p class="fine">Large transfers you denied; reading still works. A block ends after a day, or lift it now.</p>
-    <div id="blocks"></div>
-    <h2>Past proposals</h2>
-    <div id="history"></div>
+  <section class="ap-existing" id="existing" hidden>
+    <h2>Approved sites <span class="ap-count" id="rulesCount"></span></h2>
+    <p class="ap-hint">No size limit for these. Change how long an approval lasts and who it covers, or remove it.</p>
+    <div class="ap-list" id="rules"></div>
+    <h2>Blocked for now <span class="ap-count" id="blocksCount"></span></h2>
+    <p class="ap-hint">Large transfers you denied. Reading still works; a block ends after a day.</p>
+    <div class="ap-list" id="blocks"></div>
+    <h2>Past proposals <span class="ap-count" id="historyCount"></span></h2>
+    <div class="ap-list" id="history"></div>
   </section>
 </main>
 
