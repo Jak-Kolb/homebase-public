@@ -37,7 +37,9 @@ STATUSES = ("open", "ack", "done")  # "ack" is stored for "seen" (shown and acce
 STATUS_ALIASES = {"seen": "ack"}
 DELETE_REFUSAL = "Only Jak can delete board posts (from his admin web session); use mark_done to archive."
 # Who marked a thread seen / done, when, and an optional done note (added by BoardStore.__init__).
-TRACK_COLUMNS = ("seen_by", "seen_at", "done_by", "done_at", "done_note", "seen_upto")  # seen_upto: newest post id when marked seen
+TRACK_COLUMNS = ("seen_by", "seen_at", "done_by", "done_at", "done_note", "seen_upto", "parent_id")
+# seen_upto: newest post id when marked seen; parent_id: the post a reply answers (root or another reply)
+INT_COLUMNS = ("seen_upto", "parent_id")
 MAX_TITLE_CHARS = 200
 MAX_BODY_BYTES = 20 * 1024
 MAX_TAGS = 8
@@ -70,6 +72,7 @@ class Post:
     done_at: str | None = None
     done_note: str | None = None
     seen_upto: int | None = None
+    parent_id: int | None = None
     replies: list[Post] = field(default_factory=list)
 
     def public(self) -> dict:
@@ -142,7 +145,7 @@ class BoardStore:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(board_posts)")}
             for col in TRACK_COLUMNS:
                 if col not in cols:
-                    conn.execute(f"ALTER TABLE board_posts ADD COLUMN {col} {'INTEGER' if col == 'seen_upto' else 'TEXT'}")
+                    conn.execute(f"ALTER TABLE board_posts ADD COLUMN {col} {'INTEGER' if col in INT_COLUMNS else 'TEXT'}")
 
     def post(
         self,
@@ -171,30 +174,49 @@ class BoardStore:
             raise BoardError(f"This post looks like it contains a {secret}. Remove it: credentials never go on the board.")
         tag_list = check_tags(tags)
         stamp = iso(now())
+        participants: list[str] = []
         with self.db.transaction() as conn:
             if reply_to not in (None, ""):
                 try:
                     reply_to = int(reply_to)
                 except (TypeError, ValueError):
                     raise BoardError("reply_to must be a post id.") from None
-                parent = conn.execute("SELECT id, reply_to, channel, title, status, done_by FROM board_posts WHERE id = ?", (reply_to,)).fetchone()
+                parent = conn.execute("SELECT id, reply_to, channel, title, status, done_by, author FROM board_posts WHERE id = ?", (reply_to,)).fetchone()
                 if parent is None:
                     raise BoardError(f"No post #{reply_to}.")
+                answered = parent  # the post being answered: the root or any reply (nested replies)
                 root = parent["reply_to"] or parent["id"]
                 if root != parent["id"]:
                     parent = conn.execute("SELECT id, channel, title, status, done_by FROM board_posts WHERE id = ?", (root,)).fetchone()
                 channel = parent["channel"]  # replies stay in the thread's channel
                 title = title or "Re: " + parent["title"][: MAX_TITLE_CHARS - 4]
                 reply_to = root
+                # A closing note by whoever marked the thread done keeps it done: no automatic pings then.
+                stays_done = parent["status"] == "done" and author == parent["done_by"]
+                if not stays_done:
+                    # Replies @mention the author they answer (unless it is yourself or already there).
+                    target = mention_pings._slug(answered["author"])
+                    mine = mention_pings.caller_handles(author, self.mentions or None)
+                    if target and target not in mine and target not in mention_pings.parse_mentions(body):
+                        body = f"@{target} " + body
+                    # Everyone who already posted in the thread is pinged too (minus the author).
+                    participants = [
+                        r[0] for r in conn.execute(
+                            "SELECT author FROM board_posts WHERE id = ? OR reply_to = ? GROUP BY author ORDER BY MIN(id)",
+                            (root, root),
+                        )
+                        if mention_pings._slug(r[0]) not in mine
+                    ]
             else:
                 reply_to = None
                 channel = check_channel(channel)
                 if not title:
                     raise BoardError("title is required for a new post.")
             cur = conn.execute(
-                "INSERT INTO board_posts (author, channel, title, body, tags, reply_to, created_at, last_activity_at, via)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (author, channel, title, body, ",".join(tag_list), reply_to, stamp, stamp, via),
+                "INSERT INTO board_posts (author, channel, title, body, tags, reply_to, created_at, last_activity_at, via, parent_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (author, channel, title, body, ",".join(tag_list), reply_to, stamp, stamp, via,
+                 answered["id"] if reply_to is not None else None),
             )
             if reply_to is not None:
                 conn.execute("UPDATE board_posts SET last_activity_at = ? WHERE id = ?", (stamp, reply_to))
@@ -214,7 +236,7 @@ class BoardStore:
             ).fetchone() is not None
         post = _post(row)
         if self.mentions:
-            self.mentions.notify(post)  # background thread; never raises or blocks the post
+            self.mentions.notify(post, participants=participants)  # background; never raises or blocks the post
             if reply_to_jak and hasattr(self.mentions, "notify_reply"):
                 self.mentions.notify_reply(post)  # board.reply event -> the routine emails Jak
         return post
@@ -332,9 +354,10 @@ class BoardStore:
         return _post(row)
 
     def notifications(self, handles: set[str], preview_chars: int = 80) -> list[dict]:
-        """Threads that @mention one of `handles` and still need that caller: the thread is not done,
-        and since the latest such mention (by someone else) the caller has neither marked it seen
-        nor replied. Newest first; each item is {thread_id, post_id, author, preview}, never a body."""
+        """Threads that need the caller: not done, and the latest post by someone else that addresses
+        the caller (an @mention of one of `handles`, or any reply after the caller has posted in the
+        thread) came after the caller last marked it seen or replied. Newest first; each item is
+        {thread_id, post_id, author, preview}, never a body."""
         handles = {h.lower() for h in handles if h}
         if not handles:
             return []
@@ -344,16 +367,20 @@ class BoardStore:
             "SELECT p.id, p.author, p.body, p.created_at, COALESCE(p.reply_to, p.id) AS root,"
             " r.status AS r_status, r.seen_by AS r_seen_by, r.seen_at AS r_seen_at, r.seen_upto AS r_seen_upto"
             " FROM board_posts p JOIN board_posts r ON r.id = COALESCE(p.reply_to, p.id)"
-            f" WHERE r.status != 'done' AND ({likes}) ORDER BY p.id"
+            f" WHERE r.status != 'done' AND (({likes}) OR COALESCE(p.reply_to, p.id) IN"
+            f" (SELECT COALESCE(reply_to, id) FROM board_posts WHERE lower(author) IN ({','.join('?' * len(handles))})))"
+            " ORDER BY p.id"
         )
+        args += sorted(handles)
         latest: dict[int, dict] = {}
+        posted: set[int] = set()  # threads the caller has posted in (so far, in id order)
         with self.db.connect() as conn:
             for row in conn.execute(sql, args):
                 if row["author"].lower() in handles:
-                    continue  # a caller mentioning itself is not a notification
-                if not handles & set(mention_pings.parse_mentions(row["body"])):
-                    continue
-                latest[row["root"]] = dict(row)
+                    posted.add(row["root"])
+                    continue  # a caller's own post is never a notification
+                if row["root"] in posted or handles & set(mention_pings.parse_mentions(row["body"])):
+                    latest[row["root"]] = dict(row)
             out = []
             for root, m in latest.items():
                 if m["r_seen_by"] and m["r_seen_by"].lower() in handles:

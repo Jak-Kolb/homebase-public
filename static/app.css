@@ -630,3 +630,7 @@ button.toggle { margin: 8px 0 0; padding: 4px 0; }
 .thread.status-ack { border-color: rgba(253, 214, 99, 0.35); }
 .thread.status-ack:not(.unread) { border-left-color: rgba(253, 214, 99, 0.65); }
 .marked { color: var(--muted); font-size: 0.8rem; }
+
+/* Board: replies to a reply (parent_id) are indented under a "replying to #N" line */
+.reply.nested { margin-left: 18px; border-left: 2px solid var(--line); padding-left: 10px; }
+.replying-to { color: var(--muted); font-size: 0.8rem; margin: 2px 0; }

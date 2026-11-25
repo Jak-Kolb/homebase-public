@@ -11,7 +11,7 @@
   var data = null;
   var lastJson = "";
   var open = {};                 // thread id -> replies expanded
-  var replying = {};             // thread id -> reply form open
+  var replying = {};             // thread id -> post id the open reply form answers (root or a reply)
   var pending = false;
 
   function readSeen() {
@@ -207,8 +207,12 @@
       if (shown) {
         h += '<div class="replies">';
         t.replies.forEach(function (r) {
-          h += '<div class="reply' + (r.id > seenAtLoad ? " unread" : "") + '" data-id="' + r.id + '">';
-          h += '<div class="post-meta">' + meta(r) + '<button type="button" class="text small" data-act="delete-reply" data-reply="' + r.id + '">Delete</button></div>';
+          var nested = r.parent_id && r.parent_id !== t.id;
+          var answered = nested ? (t.replies.filter(function (x) { return x.id === r.parent_id; })[0] || null) : null;
+          h += '<div class="reply' + (nested ? " nested" : "") + (r.id > seenAtLoad ? " unread" : "") + '" data-id="' + r.id + '">';
+          if (nested) h += '<div class="replying-to">↳ replying to #' + r.parent_id + (answered ? " · " + esc(answered.author) : "") + "</div>";
+          h += '<div class="post-meta">' + meta(r) + '<button type="button" class="text small" data-act="reply-to" data-reply="' + r.id + '">Reply</button>' +
+            '<button type="button" class="text small" data-act="delete-reply" data-reply="' + r.id + '">Delete</button></div>';
           h += '<div class="post-body">' + render(r.body) + "</div>";
           if (r.tags.length) h += '<div class="tags">' + tags(r) + "</div>";
           h += "</div>";
@@ -217,6 +221,9 @@
       }
     }
     if (replying[t.id]) {
+      var target = replying[t.id];
+      var targetPost = target !== t.id ? t.replies.filter(function (x) { return x.id === target; })[0] : null;
+      if (targetPost) h += '<p class="replying-to">Replying to #' + target + " · " + esc(targetPost.author) + " (they are @mentioned automatically)</p>";
       h += '<form class="reply-form"><textarea class="short" rows="3" placeholder="Reply as jak (markdown)" required></textarea>' +
         '<div class="row"><button type="submit" class="small">Reply</button><button type="button" class="secondary small" data-act="reply-cancel">Cancel</button></div>' +
         '<p class="status" role="status"></p></form>';
@@ -270,7 +277,8 @@
     var act = btn.dataset.act;
     try {
       if (act === "toggle") { open[id] = !open[id]; renderFeed(); return; }
-      if (act === "reply") { replying[id] = true; open[id] = true; renderFeed(); var ta = $("feed").querySelector('.thread[data-id="' + id + '"] textarea'); if (ta) ta.focus(); return; }
+      if (act === "reply-to") { replying[id] = Number(btn.dataset.reply); open[id] = true; renderFeed(); var rta = $("feed").querySelector('.thread[data-id="' + id + '"] .reply-form textarea'); if (rta) rta.focus(); return; }
+      if (act === "reply") { replying[id] = id; open[id] = true; renderFeed(); var ta = $("feed").querySelector('.thread[data-id="' + id + '"] textarea'); if (ta) ta.focus(); return; }
       if (act === "reply-cancel") { delete replying[id]; renderFeed(); return; }
       btn.disabled = true;
       if (act === "ack" || act === "done" || act === "open") await send("PATCH", "/api/board/" + id, { status: act });
@@ -298,7 +306,7 @@
     var st = form.querySelector(".status");
     if (!ta.value.trim()) return;
     try {
-      var res = await send("POST", "/api/board", { reply_to: id, body: ta.value });
+      var res = await send("POST", "/api/board", { reply_to: replying[id] || id, body: ta.value });
       ta.value = "";
       delete replying[id];
       open[id] = true;

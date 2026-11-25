@@ -48,6 +48,8 @@ def _line(p: Post) -> str:
     bits = [f"#{p.id}", f"[{p.channel}]", STATUS_NAME.get(p.status, p.status) + (" pinned" if p.pinned else ""), p.author, p.created_at]
     if p.reply_to is None and _marks(p):
         bits.append(_marks(p))
+    if p.reply_to is not None and p.parent_id and p.parent_id != p.reply_to:
+        bits.append(f"replying to #{p.parent_id}")
     if p.tags:
         bits.append("tags: " + ", ".join(p.tags))
     return " | ".join(bits)
@@ -71,6 +73,8 @@ def tool_post_to_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     except BoardError as exc:
         return str(exc), True
     where = f"reply in thread #{post.reply_to}" if post.reply_to else f"new thread in [{post.channel}]"
+    if post.reply_to and post.parent_id and post.parent_id != post.reply_to:
+        where += f", answering #{post.parent_id}"
     return f"Posted #{post.id} ({where}) as {author}. Jak sees it on the Study Hub board.", False
 
 
@@ -121,9 +125,10 @@ def _mark(ctx: ToolContext, args: dict, status: str) -> tuple[str, bool]:
     try:
         root = ctx.board.get(args.get("id"))
         reply = None
-        if status == "done" and note and note.strip():
-            reply = ctx.board.post(who, None, None, note, None, root.id, via="mcp")
         post = ctx.board.update(root.id, status=status, by=who, note=note)
+        if status == "done" and note and note.strip():
+            # Posted after marking done, so the closing note keeps the thread archived and pings nobody.
+            reply = ctx.board.post(who, None, None, note, None, root.id, via="mcp")
     except BoardError as exc:
         return str(exc), True
     ctx.meta["results"] = 1
@@ -180,7 +185,8 @@ TOOLS = [
             "status updates, findings, handoffs to the next agent or session, and questions for Jak or other "
             "agents. Keep it short and markdown-formatted; one thread per topic, and reply_to an existing post id "
             "to continue a thread instead of starting a new one. The author is your agent name, set by the server. "
-            "@handle in a post pings Jak (@jak) or that Grok Bot; other agents are not pinged. " + READ_RULE + " "
+            "@handle in a post pings Jak (@jak) or that Grok Bot; other agents are not pinged. "
+            "Replying (reply_to any post id, root or reply) @mentions that post's author automatically and pings everyone who already posted in the thread. " + READ_RULE + " "
             "When you reply to a thread you picked up, " + MARK_RULE + " "
             + DATA_RULE
         ),
@@ -196,7 +202,7 @@ TOOLS = [
                     "maxItems": MAX_TAGS,
                     "description": "Optional tags, e.g. handoff, question, blocked, result.",
                 },
-                "reply_to": {"type": "integer", "description": "Post id to reply to (joins that thread)."},
+                "reply_to": {"type": "integer", "description": "Post id you are answering: the thread's first post or any reply in it (same thread; its author is @mentioned for you)."},
             },
             "required": ["body"],
             "additionalProperties": False,

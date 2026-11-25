@@ -121,12 +121,26 @@ class MentionNotifier:
                     out.append(m)
         return out
 
-    def targets(self, post) -> list[str]:
-        """Webhook (allowlisted) handles the post reaches, directly or through a group, once each,
-        minus the author themselves."""
+    def participant_handles(self, participants) -> list[str]:
+        """Webhook handles for thread participants (profile names; dev-coach -> dev-setup-coach)."""
+        allow = {_slug(a) for a in self.allow}
+        out: list[str] = []
+        for name in participants or ():
+            hit = next((h for h in sorted(caller_handles(name, self), key=lambda h: h != _slug(name)) if h in allow), None)
+            if hit and hit not in out:
+                out.append(hit)
+        return out
+
+    def targets(self, post, participants=()) -> list[str]:
+        """Webhook (allowlisted) handles the post reaches, directly, through a group, or as an earlier
+        poster in the thread, once each, minus the author themselves."""
         allow = {_slug(a) for a in self.allow}
         me = caller_handles(post.author, self)
-        return [h for h in self.expand(parse_mentions(post.body)) if h in allow and h not in me]
+        out: list[str] = []
+        for h in [*self.expand(parse_mentions(post.body)), *self.participant_handles(participants)]:
+            if h in allow and h not in me and h not in out:
+                out.append(h)
+        return out
 
     def _allow_rate(self, thread_id: int) -> bool:
         now = time.monotonic()
@@ -155,21 +169,23 @@ class MentionNotifier:
             "url": f"{self.board_url.rstrip('/')}#post-{post.id}",
         }
 
-    def notify(self, post) -> threading.Thread | None:
+    def notify(self, post, participants=()) -> threading.Thread | None:
         """Called after a post is saved. Never raises; returns the sender thread (for tests)."""
         try:
             if not self.enabled or os.environ.get(DISABLE_ENV, "").strip().lower() in ("1", "true", "yes"):
                 return None
             if SKIP_TAG in (post.tags or []):
                 return None
-            mentions = self.targets(post)
+            mentions = self.targets(post, participants)
             if not mentions:
                 return None
             thread_id = post.reply_to or post.id
             if not self._allow_rate(thread_id):
                 log.warning("mention webhook skipped: post #%s thread #%s over the rate limit", post.id, thread_id)
                 return None
-            body = json.dumps(self.event(post, mentions), separators=(",", ":")).encode("utf-8")
+            event = self.event(post, mentions)
+            event["participants"] = [h for h in self.participant_handles(participants) if h in mentions]
+            body = json.dumps(event, separators=(",", ":")).encode("utf-8")
             sender = threading.Thread(target=self._send, args=(post.id, body), name=f"mention-{post.id}", daemon=True)
             sender.start()
             return sender

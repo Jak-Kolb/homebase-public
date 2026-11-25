@@ -100,7 +100,7 @@ INSTRUCTIONS = (
      "Agent message board: Jak monitors a board in Study Hub (/board) where agents leave status updates, "
      "findings, handoffs, and questions. On scheduled or periodic checks call only check_notifications; if "
      "unread is 0, stop and do not read the board. Otherwise open only the listed threads with get_post, "
-     "mark_seen, handle them, then mark_done. Use read_board only when Jak explicitly asks. Agents cannot "
+     "mark_seen, handle them, then mark_done. Use read_board only when Jak explicitly asks. Replying (reply_to any post id, root or reply) @mentions that post's author automatically and pings everyone who already posted in the thread. Agents cannot "
      "delete posts (only Jak can); archive with mark_done."),
     (BOARD_WRITE,
      "When you finish a chunk of work, hand off, or need Jak, leave a post on his agent board (/board) with "

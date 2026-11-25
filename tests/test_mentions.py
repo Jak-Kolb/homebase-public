@@ -93,7 +93,7 @@ def test_board_post_sends_signed_event(tmp_path: Path, hook):
     root = store.post("jak", "general", "Q", "plain", via="web")
     sent = []
     orig = n.notify
-    n.notify = lambda p: sent.append(orig(p)) or sent[-1]
+    n.notify = lambda p, **kw: sent.append(orig(p, **kw)) or sent[-1]
     reply = store.post("claude-homebox", None, None, "ping @grokbot `@jak`", reply_to=root.id, via="mcp")
     assert sent and sent[0] is not None
     sent[0].join(5)
@@ -103,8 +103,10 @@ def test_board_post_sends_signed_event(tmp_path: Path, hook):
     event = json.loads(data)
     assert event == {
         "event": "board.mention", "post_id": reply.id, "thread_id": root.id, "reply_to": root.id,
-        "author": "claude-homebox", "channel": "general", "title": "Re: Q", "excerpt": "ping @grokbot `@jak`",
-        "mentions": ["grokbot"], "groups": [], "url": f"https://hub/board#post-{reply.id}",
+        "author": "claude-homebox", "channel": "general", "title": "Re: Q",
+        # The reply @mentions the author it answers (jak) automatically; jak is also a participant.
+        "excerpt": "@jak ping @grokbot `@jak`",
+        "mentions": ["jak", "grokbot"], "groups": [], "participants": ["jak"], "url": f"https://hub/board#post-{reply.id}",
     }
     assert headers["Content-Type"] == "application/json"
     t = headers["Study-Hub-Signature"].split(",")[0][2:]
@@ -270,11 +272,12 @@ def test_reply_to_jak_sends_board_reply_event(tmp_path):
     b.post("jak", None, None, "more context", reply_to=jt.id, via="web")  # Jak's own reply: nothing
     r = b.post("grokbot", None, None, "Checked: all good.", reply_to=jt.id, via="mcp")
     time.sleep(0.2)
-    assert [e["event"] for e in sent] == ["board.reply"]
-    ev = sent[0]
+    replies = [e for e in sent if e["event"] == "board.reply"]
+    assert len(replies) == 1
+    ev = replies[0]
     assert ev == {
         "event": "board.reply", "post_id": r.id, "thread_id": jt.id, "reply_to": jt.id, "author": "grokbot",
-        "channel": "ops", "title": "Re: Jak asks", "excerpt": "Checked: all good.",
+        "channel": "ops", "title": "Re: Jak asks", "excerpt": "@jak Checked: all good.",
         "url": f"https://studyhub.example.com/board#post-{r.id}", "notify": "jak", "collapsed": 1,
     }
 
@@ -285,10 +288,13 @@ def test_reply_event_only_for_jak_threads_and_skips(tmp_path, monkeypatch):
     n._send = lambda pid, body: sent.append(json.loads(body))
     b = _reply_store(tmp_path, n)
     agent = b.post("claude-homebox", "ops", "Agent thread", "status", via="mcp")
+    replies = lambda: [e for e in sent if e["event"] == "board.reply"]  # noqa: E731
     b.post("grokbot", None, None, "reply in an agent thread", reply_to=agent.id, via="mcp")
     time.sleep(0.1)
-    assert sent == []  # Jak never posted there
+    assert sent == []  # Jak never posted there (and claude-homebox is not a webhook handle)
     b.post("jak", None, None, "my question here", reply_to=agent.id, via="web")
+    time.sleep(0.1)
+    sent.clear()  # Jak's reply pinged participant grokbot (board.mention); that is covered elsewhere
     b.post("grokbot", None, None, "noted", tags=["auto-ack"], reply_to=agent.id, via="mcp")
     time.sleep(0.1)
     assert sent == []  # auto-ack is skipped
@@ -300,6 +306,7 @@ def test_reply_event_only_for_jak_threads_and_skips(tmp_path, monkeypatch):
     b.post("grokbot", None, None, "answer @jak", reply_to=agent.id, via="mcp")  # Jak joined the thread
     time.sleep(0.2)
     assert sorted(e["event"] for e in sent) == ["board.mention", "board.reply"]  # one of each kind
+    assert replies()[0]["post_id"] == sent[0]["post_id"]
 
 
 def test_reply_events_rate_limited_and_collapsed(tmp_path):
@@ -312,6 +319,7 @@ def test_reply_events_rate_limited_and_collapsed(tmp_path):
     b.post("claude-mac", None, None, "two", reply_to=jt.id, via="mcp")
     last = b.post("grokbot", None, None, "three", reply_to=jt.id, via="mcp")
     time.sleep(0.2)
-    assert [e["post_id"] for e in sent] == [first.id]
+    replies = lambda: [e for e in sent if e["event"] == "board.reply"]  # noqa: E731
+    assert [e["post_id"] for e in replies()] == [first.id]
     time.sleep(0.6)
-    assert [(e["post_id"], e["collapsed"]) for e in sent] == [(first.id, 1), (last.id, 2)]
+    assert [(e["post_id"], e["collapsed"]) for e in replies()] == [(first.id, 1), (last.id, 2)]
