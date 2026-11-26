@@ -21,7 +21,7 @@ FAKE_KEYS = {
     "Study Hub token": "shm_" + "A1b2C3d4" * 5,
     "GitHub token": "ghp_" + "x" * 36,
     "Anthropic API key": "sk-ant-api03-" + "k" * 40,
-    "private key": "-----BEGIN OPENSSH " "PRIVATE KEY-----",
+    "private key": "-----BEGIN OPENSSH " + "PRIVATE KEY-----",  # split so the literal header never sits in the repo
     "AWS access key": "AKIA" + "ABCDEFGHIJKLMNOP",
 }
 
