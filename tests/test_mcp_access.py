@@ -29,7 +29,7 @@ from study_hub.notes import NotesStore
 
 TOOL_SCOPES = {
     "list_subjects": "notes:read", "search_notes": "notes:read", "get_note": "notes:read",
-    "read_board": "board:read", "get_post": "board:read", "post_to_board": "board:write",
+    "read_board": "board:read", "get_post": "board:read", "get_digest": "board:read", "post_to_board": "board:write",
     "mark_seen": "board:write", "mark_done": "board:write", "check_notifications": "board:read",
     "list_runs": "b2t:read", "get_run_summary": "b2t:read", "compare_runs": "b2t:read", "get_registry": "b2t:read",
     "train_status": "b2t:read", "list_jobs": "b2t:read", "get_job": "b2t:read", "job_log": "b2t:read",

@@ -32,6 +32,8 @@ DEFAULT_LLM_URL = "http://100.64.0.10:8800/v1/chat/completions"
 DEFAULT_LLM_KEY_FILE = Path.home() / ".config" / "homebox_llm_api" / "api_key"
 DEFAULT_LLM_MODEL = "osgilai"
 DEFAULT_LLM_TIMEOUT_SEC = 300.0
+# The Ask panel's API backend (Gemini, OpenAI, or xAI). Separate from the local gateway key.
+DEFAULT_API_SETTINGS = Path.home() / ".config" / "study_hub" / "chat_api.json"
 
 
 def _path_from_env(name: str, default: Path) -> Path:
@@ -72,6 +74,7 @@ class Config:
     llm_key_file: Path = DEFAULT_LLM_KEY_FILE
     llm_model: str = DEFAULT_LLM_MODEL
     llm_timeout_sec: float = DEFAULT_LLM_TIMEOUT_SEC
+    api_settings_path: Path = DEFAULT_API_SETTINGS
     tools_extra_dirs: tuple[Path, ...] = ()
     tls_cert: Path | None = None
     tls_key: Path | None = None
@@ -132,6 +135,7 @@ class Config:
             llm_key_file=_path_from_env("STUDY_HUB_LLM_KEY_FILE", DEFAULT_LLM_KEY_FILE),
             llm_model=os.environ.get("STUDY_HUB_LLM_MODEL", DEFAULT_LLM_MODEL),
             llm_timeout_sec=float(os.environ.get("STUDY_HUB_LLM_TIMEOUT_SEC", str(DEFAULT_LLM_TIMEOUT_SEC))),
+            api_settings_path=_path_from_env("STUDY_HUB_API_SETTINGS", DEFAULT_API_SETTINGS),
             tools_extra_dirs=extra_dirs,
             tls_cert=_optional_path_from_env("STUDY_HUB_TLS_CERT"),
             tls_key=_optional_path_from_env("STUDY_HUB_TLS_KEY"),

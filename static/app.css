@@ -647,6 +647,20 @@ textarea.short { min-height: 0; font: inherit; }
   letter-spacing: 0;
 }
 .board-live { margin: 6px 0 14px; color: var(--muted); font-size: 0.85rem; }
+/* "Waiting on you" strip at the top of /board (hidden when empty) */
+.waiting-strip {
+  margin: 14px 0 6px;
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-left: 3px solid var(--warn);
+  border-radius: 10px;
+  background: var(--warn-bg);
+}
+.waiting-strip h2 { margin: 0 0 4px; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--warn); }
+.waiting-strip ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
+.waiting-strip li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 0.9rem; }
+.waiting-strip li .meta { color: var(--muted); font-size: 0.8rem; }
+.thread.flash { outline: 2px solid var(--warn); outline-offset: 2px; }
 .feed { display: grid; gap: 12px; }
 .thread {
   background: var(--panel);

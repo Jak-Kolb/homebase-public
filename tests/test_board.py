@@ -178,7 +178,7 @@ async def test_board_tools_follow_scopes_not_doors(mcp, env):
     args = {"channel": "general", "title": "x", "body": "y"}
     # No board:write scope: hidden from tools/list and refused with the grant command.
     names = [t["name"] for t in (await (await rpc(mcp, reader, "tools/list")).json())["result"]["tools"]]
-    assert names == ["read_board", "check_notifications", "get_post"]
+    assert names == ["read_board", "check_notifications", "get_post", "get_digest"]
     refused = await call(mcp, reader, "post_to_board", args)
     assert refused["isError"] and "board:write" in text_of(refused)
     assert "study-hub-admin mcp-token grant grok-mac board:write" in text_of(refused)

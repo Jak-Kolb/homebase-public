@@ -12,6 +12,11 @@ Off unless STUDY_HUB_MENTIONS_CONFIG names a TOML file (the service sets it to
     allow = ["jak", "grokbot", ...]     # handles that are sent; anything else is ignored
     rate_per_thread = 5                 # max webhooks per thread per rate_window_sec
     rate_window_sec = 600
+    jak_instant = false                 # true: email Jak on every @jak / reply in his threads (old way)
+
+Jak checks the board himself, so by default he gets no per-post event: @jak is dropped from
+board.mention targets and board.reply is not sent. What still reaches him goes through digest.py:
+one board.reminder per thread once it has waited on him for 24 h, and the daily board.digest.
 
 Signing is Stripe-style: header Study-Hub-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256
 of f"{t}.{body}">. Sending runs in a daemon thread (10 s timeout, 2 retries) and never blocks
@@ -101,6 +106,9 @@ class MentionNotifier:
     # board.reply (email Jak when an agent replies in his thread): at most one event per thread per
     # reply_window_sec; replies inside the window collapse into one trailing event for the latest.
     reply_window_sec: float = 600.0
+    # Per-post events for Jak (@jak in board.mention, and board.reply). load() turns this off unless
+    # the config says jak_instant = true; Jak hears about his threads from digest.py instead.
+    jak_instant: bool = True
     _reply_last: dict = field(default_factory=dict, repr=False)
     _reply_pending: dict = field(default_factory=dict, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -177,6 +185,8 @@ class MentionNotifier:
             if SKIP_TAG in (post.tags or []):
                 return None
             mentions = self.targets(post, participants)
+            if not self.jak_instant:
+                mentions = [h for h in mentions if h != "jak"]
             if not mentions:
                 return None
             thread_id = post.reply_to or post.id
@@ -215,7 +225,8 @@ class MentionNotifier:
         """Called (by BoardStore.post) for a reply by someone else in a thread Jak started or posted in.
         Sends board.reply now, or holds it for the end of the thread's window. Never raises."""
         try:
-            if self._off() or SKIP_TAG in (post.tags or []) or post.reply_to is None or _slug(post.author) == "jak":
+            if self._off() or not self.jak_instant or SKIP_TAG in (post.tags or []) or post.reply_to is None \
+                    or _slug(post.author) == "jak":
                 return None
             tid = post.reply_to
             now = time.monotonic()
@@ -251,6 +262,13 @@ class MentionNotifier:
         sender = threading.Thread(target=self._send, args=(post_id, body), name=f"{kind}-{post_id}", daemon=True)
         sender.start()
         return sender
+
+    def send_event(self, event: dict) -> int | None:
+        """Send one event now (digest.py: board.digest, board.reminder) and return the HTTP status,
+        or None when off or it could not be delivered."""
+        if self._off():
+            return None
+        return self._send(0, json.dumps(event, separators=(",", ":")).encode("utf-8"))
 
     def _secret(self) -> str | None:
         try:
@@ -318,6 +336,7 @@ def load(path: str | os.PathLike | None = None) -> MentionNotifier | None:
         rate_per_thread=int(data.get("rate_per_thread", 5)),
         rate_window_sec=float(data.get("rate_window_sec", 600)),
         aliases={_slug(k): tuple(v if isinstance(v, list) else [v]) for k, v in (data.get("aliases") or {}).items()},
+        jak_instant=bool(data.get("jak_instant", False)),
     )
     log.info("mention pings %s for %d handles", "on" if notifier.enabled else "off (enabled = false)", len(notifier.allow))
     return notifier

@@ -116,7 +116,9 @@
       pending = false;
       $("newBanner").hidden = true;
       fillFilters();
+      renderWaiting();
       renderFeed();
+      if (!jumped && location.hash) { jumped = true; jumpTo(location.hash); }
     } catch (err) {
       status($("boardStatus"), err.message, "bad");
     }
@@ -275,6 +277,52 @@
     $("markReadBtn").hidden = n === 0;
     if (document.visibilityState === "visible") writeSeen(data.latest_id);
   }
+
+  // "Waiting on Jak" strip: open threads that @jak him or carry a question / approval / handoff tag
+  // and that he hasn't answered for 24 h (board.py waiting_on_jak; the daily digest uses the same rule).
+  var jumped = false;
+  function renderWaiting() {
+    var list = (data && data.waiting_on_jak) || [];
+    $("waitingStrip").hidden = list.length === 0;
+    $("waitingCount").textContent = list.length > 1 ? "(" + list.length + ")" : "";
+    $("waitingList").innerHTML = list.map(function (w) {
+      var age = w.hours < 48 ? w.hours + "h" : Math.floor(w.hours / 24) + "d";
+      return '<li><a href="#post-' + w.post_id + '" data-jump="' + w.post_id + '">' + esc(w.title) + "</a>" +
+        ' <span class="chan">' + esc(w.channel) + "</span>" +
+        ' <span class="meta" title="waiting since ' + esc(full(w.since)) + '">' + esc(age) + " · " + esc(w.reason) +
+        " from " + esc(w.author) + "</span></li>";
+    }).join("");
+  }
+  function threadOf(postId) {
+    postId = Number(postId);
+    for (var i = 0; data && i < data.threads.length; i++) {
+      var t = data.threads[i];
+      if (t.id === postId || t.replies.some(function (r) { return r.id === postId; })) return t;
+    }
+    return null;
+  }
+  async function jumpTo(hash) {
+    var m = /^#post-(\d+)$/.exec(hash || "");
+    if (!m) return;
+    var t = threadOf(m[1]);
+    if (!t && ($("fStatus").value !== "" || $("fQuery").value || $("fChannel").value || $("fAuthor").value || $("fTag").value)) {
+      $("fStatus").value = ""; $("fQuery").value = ""; $("fChannel").value = ""; $("fAuthor").value = ""; $("fTag").value = "";
+      await load(true);
+      t = threadOf(m[1]);
+    }
+    if (!t) { status($("boardStatus"), "Post #" + m[1] + " is not in the latest threads.", "bad"); return; }
+    open[t.id] = true;
+    renderFeed();
+    var el = $("feed").querySelector('.thread[data-id="' + t.id + '"]');
+    if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); el.classList.add("flash"); setTimeout(function () { el.classList.remove("flash"); }, 1600); }
+  }
+  $("waitingList").addEventListener("click", function (ev) {
+    var a = ev.target.closest("[data-jump]");
+    if (!a) return;
+    ev.preventDefault();
+    history.replaceState(null, "", "#post-" + a.dataset.jump);
+    jumpTo("#post-" + a.dataset.jump);
+  });
 
   function find(id) {
     id = Number(id);

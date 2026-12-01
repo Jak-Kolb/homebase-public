@@ -20,7 +20,18 @@ from study_hub import approverd_client, board_images
 from study_hub.auth import Auth, AuthError, User
 from study_hub.board import JAK, MAX_BODY_BYTES, BoardError, BoardStore
 from study_hub.mentions import mentionables
-from study_hub.chat import close_chat, delete_history, get_history, post_chat, setup_chat
+from study_hub.chat import (
+    close_chat,
+    delete_history,
+    fetch_api_models,
+    forget_api_settings,
+    get_history,
+    load_api_settings,
+    post_chat,
+    public_api_settings,
+    save_api_settings_request,
+    setup_chat,
+)
 from study_hub.config import COOKIE_NAME, Config
 from study_hub.proxy_protocol import ProxyProtocolTLSSite
 from study_hub.ratelimit import PathOnlyAccessLogger
@@ -386,6 +397,33 @@ async def api_chat_clear(request: web.Request) -> web.Response:
     user = require_user(request)
     tool = _require_chat_tool(request, user)
     return await delete_history(request, user, tool, request.app[DB])
+
+
+async def api_chat_api_settings(request: web.Request) -> web.Response:
+    require_admin(request)
+    return web.json_response(public_api_settings(request.app[CFG]))
+
+
+async def api_chat_api_settings_save(request: web.Request) -> web.Response:
+    require_admin(request)
+    return await save_api_settings_request(request, request.app[CFG])
+
+
+async def api_chat_api_settings_forget(request: web.Request) -> web.Response:
+    require_admin(request)
+    cfg = request.app[CFG]
+    forget_api_settings(cfg)
+    return web.json_response(public_api_settings(cfg))
+
+
+async def api_chat_api_models(request: web.Request) -> web.Response:
+    require_admin(request)
+    cfg = request.app[CFG]
+    saved = load_api_settings(cfg)
+    if not saved:
+        raise web.HTTPConflict(text="Add an API key first.")
+    models = await fetch_api_models(request.app, cfg, saved["provider"], saved["api_key"])
+    return web.json_response({"models": models})
 
 
 async def api_health(request: web.Request) -> web.Response:
@@ -1093,6 +1131,10 @@ def make_app(config: Config | None = None) -> web.Application:
             web.get("/api/tools", api_tools),
             web.get("/api/tools/{tool_id}/store", api_tool_store_get),
             web.put("/api/tools/{tool_id}/store", api_tool_store_put),
+            web.get("/api/chat/api-settings", api_chat_api_settings),
+            web.put("/api/chat/api-settings", api_chat_api_settings_save),
+            web.delete("/api/chat/api-settings", api_chat_api_settings_forget),
+            web.get("/api/chat/api-settings/models", api_chat_api_models),
             web.post("/api/chat/{tool_id}", api_chat),
             web.get("/api/chat/{tool_id}/history", api_chat_history),
             web.delete("/api/chat/{tool_id}/history", api_chat_clear),

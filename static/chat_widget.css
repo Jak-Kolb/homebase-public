@@ -328,3 +328,12 @@ html.sh-chat-resizing iframe { pointer-events: none; }
 .sh-chat-cite { font-size: 0.72em; line-height: 0; margin-left: 1px; color: #8ab4f8; }
 .sh-chat-cite a { color: #8ab4f8; text-decoration: none; font-weight: 650; padding: 0 1px; }
 .sh-chat-cite a:hover { text-decoration: underline; }
+
+/* Math (KaTeX via chat_markdown.js) and highlighted code in answers. */
+.sh-chat-prose .katex { font-size: 1.08em; color: inherit; }
+.sh-chat-prose .cm-math-block { margin: 10px 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.sh-chat-prose .cm-math-block .katex-display { margin: 0; }
+.sh-chat-prose .cm-math-pending { opacity: 0.55; }
+.sh-chat-prose .cm-math-raw { white-space: pre-wrap; }
+.sh-chat-prose pre code.hljs { padding: 0; background: none; }
+.sh-chat-prose table { display: block; overflow-x: auto; }

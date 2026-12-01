@@ -1,12 +1,20 @@
-"""Per-(user, tool) chat against homebox_llm_api. Never warms or preloads the GPU."""
+"""Per-(user, tool) chat against homebox_llm_api. Never warms or preloads the GPU.
+
+The ML Practice Ask panel can send ``backend: "api"`` (admin only). That uses the
+same system prompt, page context, notes grounding, and trimmed history, and posts
+them to the saved OpenAI-compatible provider instead of the local gateway.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import os
+import re
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -34,7 +42,13 @@ GENERIC_TUTOR = (
     "plain prose by default. Use a table, chart, or diagram only when the learner "
     "asks for one or the content is genuinely a side-by-side comparison of several "
     "items across several attributes. Use a list only for real steps or parallel "
-    "items. Do not add headings, summaries, or recaps to short answers."
+    "items. Do not add headings, summaries, or recaps to short answers. Write "
+    "math in LaTeX: $...$ inline and $$...$$ on its own line for display; never "
+    "bare [ ... ] or ( ... ).\n\n"
+    "When the notes and reference material do not answer the question, say so "
+    "briefly, then give a careful general answer. Explain only mechanisms you are "
+    "confident are standard, hedge anything you are unsure of, and do not make up "
+    "reasons, numbers, or sources."
 )
 
 CHAT_DISABLED_MESSAGE = "Chat is turned off right now while Jak uses the PC."
@@ -425,6 +439,179 @@ def build_messages(system: str, history: list[dict], new_user: str) -> list[dict
     return messages
 
 
+# --------------------------------------------------------------------------- API backend (Gemini / OpenAI / xAI)
+# The local gateway fields `docs` and the gateway key stay off this path. URLs are
+# fixed here so a saved key can only be sent to that provider.
+
+
+@dataclass(frozen=True)
+class ApiProvider:
+    label: str
+    default_model: str
+    cheap: str
+    base_url: str  # OpenAI-compatible prefix, with a trailing slash
+
+    def pick(self, models: list[str]) -> str:
+        if self.default_model in models:
+            return self.default_model
+        return next((m for m in models if re.search(self.cheap, m)), models[0])
+
+
+API_PROVIDERS = {
+    "gemini": ApiProvider(
+        "Google (Gemini)",
+        "gemini-3.5-flash-lite",
+        "flash",
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+    ),
+    "openai": ApiProvider("OpenAI", "gpt-6-luna", "luna|nano|mini", "https://api.openai.com/v1/"),
+    "xai": ApiProvider("xAI (Grok)", "grok-4.3", "mini|fast", "https://api.x.ai/v1/"),
+}
+API_KEY_SHAPE = re.compile(r"[\x21-\x7e]{16,512}")
+API_NOT_CHAT = re.compile(
+    r"embed|tts|whisper|dall-e|image|imagine|video|veo|audio|realtime|live|transcri|moderation"
+    r"|sora|search",
+    re.I,
+)
+
+
+def load_api_settings(cfg: Config) -> dict:
+    """Saved API provider, or {} when there isn't one. Never includes a key the page can echo."""
+    path = cfg.api_settings_path
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if path.is_file() and path.stat().st_mode & 0o077:
+        path.chmod(0o600)
+    if (
+        isinstance(raw, dict)
+        and raw.get("provider") in API_PROVIDERS
+        and isinstance(raw.get("api_key"), str)
+        and raw["api_key"]
+        and isinstance(raw.get("model"), str)
+        and raw["model"]
+    ):
+        return raw
+    return {}
+
+
+def public_api_settings(cfg: Config) -> dict:
+    saved = load_api_settings(cfg)
+    key = saved.get("api_key") or ""
+    home = str(Path.home())
+    stored = str(cfg.api_settings_path)
+    if stored.startswith(home):
+        stored = "~" + stored[len(home) :]
+    return {
+        "provider": saved.get("provider"),
+        "model": saved.get("model"),
+        "key_hint": f"…{key[-4:]}" if key else None,
+        "providers": {name: provider.label for name, provider in API_PROVIDERS.items()},
+        "stored_at": stored,
+    }
+
+
+def _write_api_settings(cfg: Config, settings: dict) -> None:
+    path = cfg.api_settings_path
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    tmp = path.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(settings, handle, indent=2)
+    os.replace(tmp, path)
+
+
+def forget_api_settings(cfg: Config) -> None:
+    cfg.api_settings_path.unlink(missing_ok=True)
+
+
+async def _error_detail(resp: aiohttp.ClientResponse, key: str) -> str:
+    try:
+        raw = await resp.text()
+    except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError):
+        return ""
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        body = None
+    if isinstance(body, list) and body:
+        body = body[0]
+    err = body.get("error", body) if isinstance(body, dict) else None
+    detail = err.get("message") if isinstance(err, dict) else None
+    text = str(detail or "").strip()
+    if key:
+        text = text.replace(key, f"…{key[-4:]}")
+    return text[:300]
+
+
+def _chat_model_ids(payload: object) -> list[str]:
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return []
+    ids: list[str] = []
+    for item in data:
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            model_id = item["id"].removeprefix("models/")
+            if model_id and not API_NOT_CHAT.search(model_id):
+                ids.append(model_id)
+    return ids
+
+
+async def fetch_api_models(app: web.Application, cfg: Config, provider_id: str, key: str) -> list[str]:
+    provider = API_PROVIDERS[provider_id]
+    session = await _http(app, cfg)
+    try:
+        resp = await session.get(
+            provider.base_url + "models",
+            headers={"Authorization": f"Bearer {key}"},
+        )
+    except (TimeoutError, aiohttp.ClientError) as exc:
+        raise web.HTTPBadRequest(text=f"Couldn't reach {provider.label}.") from exc
+    async with resp:
+        if resp.status != 200:
+            detail = await _error_detail(resp, key)
+            raise web.HTTPBadRequest(text=detail or f"{provider.label} rejected the API key.")
+        try:
+            payload = await resp.json(content_type=None)
+        except (ValueError, aiohttp.ClientError) as exc:
+            raise web.HTTPBadRequest(text=f"{provider.label} returned no model list.") from exc
+    models = _chat_model_ids(payload)
+    if not models:
+        raise web.HTTPBadRequest(text=f"{provider.label} lists no chat models for this key.")
+    return models
+
+
+async def save_api_settings_request(request: web.Request, cfg: Config) -> web.Response:
+    """Check the key by listing models, then store provider, key, and model."""
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        raise web.HTTPBadRequest(text="request body must be JSON") from None
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(text="request body must be a JSON object")
+    old = load_api_settings(cfg)
+    provider_id = body.get("provider") or old.get("provider")
+    if provider_id not in API_PROVIDERS:
+        raise web.HTTPBadRequest(text="Pick a provider.")
+    key = str(body.get("api_key") or "").strip()
+    if not key:
+        if provider_id != old.get("provider") or not old.get("api_key"):
+            raise web.HTTPBadRequest(text=f"Paste your {API_PROVIDERS[provider_id].label} API key.")
+        key = old["api_key"]
+    elif not API_KEY_SHAPE.fullmatch(key):
+        raise web.HTTPBadRequest(text="That doesn't look like an API key: paste just the key.")
+    models = await fetch_api_models(request.app, cfg, provider_id, key)
+    model = body.get("model") or (old.get("model") if old.get("provider") == provider_id else None)
+    if model not in models:
+        model = API_PROVIDERS[provider_id].pick(models)
+    settings = {"provider": provider_id, "api_key": key, "model": model}
+    _write_api_settings(cfg, settings)
+    return web.json_response({**public_api_settings(cfg), "models": models})
+
+
 def _read_api_key(path: Path) -> str | None:
     try:
         key = path.read_text(encoding="utf-8").strip()
@@ -490,14 +677,26 @@ async def post_chat(
 ) -> web.StreamResponse:
     if not tool.chat.enabled:
         return _json_error("chat is disabled for this tool", 404)
-    if is_chat_disabled(cfg):
-        return _json_error(CHAT_DISABLED_MESSAGE, 503, disabled=True)
     try:
         body = await request.json()
     except (json.JSONDecodeError, ValueError):
         return _json_error("request body must be JSON", 400)
     if not isinstance(body, dict):
         return _json_error("request body must be a JSON object", 400)
+
+    backend = str(body.get("backend") or "local").strip().lower()
+    if backend not in {"local", "api"}:
+        return _json_error("backend must be local or api", 400)
+    # The disabled flag frees the GPU. An API answer doesn't load the local model.
+    if backend == "local" and is_chat_disabled(cfg):
+        return _json_error(CHAT_DISABLED_MESSAGE, 503, disabled=True)
+    api_settings: dict | None = None
+    if backend == "api":
+        if not user.is_admin:
+            return _json_error("The API backend is only available on the admin account.", 403)
+        api_settings = load_api_settings(cfg)
+        if not api_settings:
+            return _json_error("Add an API key in the chat settings first.", 409)
 
     raw = body.get("message")
     if not isinstance(raw, str) or not raw.strip():
@@ -536,25 +735,38 @@ async def post_chat(
         def _save(text: str) -> None:
             save_exchange(db, user.id, tool.id, message, text, notes_event)
 
-        key = _read_api_key(cfg.llm_key_file)
-        if not key:
-            return _json_error("Chat isn't configured on this server.", 503)
-
-        effort = tool.chat.reasoning_effort
-        payload = {
-            "model": cfg.llm_model,
-            "stream": True,
-            "reasoning_effort": effort,
-            "messages": messages,
-            # Disable the gateway's built-in docs-library tools so answers come
-            # from hub context only. Other gateway clients are unchanged.
-            "docs": False,
-        }
+        if backend == "api":
+            assert api_settings is not None
+            provider = API_PROVIDERS[api_settings["provider"]]
+            url = provider.base_url + "chat/completions"
+            key = api_settings["api_key"]
+            payload = {
+                "model": api_settings["model"],
+                "stream": True,
+                "messages": messages,
+            }
+            # Gemini maps this onto its thinking level. The other providers reject it.
+            if api_settings["provider"] == "gemini":
+                payload["reasoning_effort"] = tool.chat.reasoning_effort
+        else:
+            url = cfg.llm_url
+            key = _read_api_key(cfg.llm_key_file)
+            if not key:
+                return _json_error("Chat isn't configured on this server.", 503)
+            payload = {
+                "model": cfg.llm_model,
+                "stream": True,
+                "reasoning_effort": tool.chat.reasoning_effort,
+                "messages": messages,
+                # Disable the gateway's built-in docs-library tools so answers come
+                # from hub context only. Other gateway clients are unchanged.
+                "docs": False,
+            }
 
         session = await _http(request.app, cfg)
         try:
             upstream = await session.post(
-                cfg.llm_url,
+                url,
                 json=payload,
                 headers={
                     "Authorization": f"Bearer {key}",
@@ -563,10 +775,8 @@ async def post_chat(
                 },
             )
         except TimeoutError:
-            return _json_error(
-                "The tutor took too long to answer. The model may be loading; please try again.",
-                504,
-            )
+            loading = "" if backend == "api" else " The model may be loading; please try again."
+            return _json_error(f"The tutor took too long to answer.{loading}", 504)
         except aiohttp.ClientError:
             return _json_error(
                 "The tutor is temporarily unavailable. Please try again shortly.",
@@ -575,8 +785,9 @@ async def post_chat(
 
         async with upstream:
             if upstream.status != 200:
+                detail = await _error_detail(upstream, key) if backend == "api" else ""
                 return _json_error(
-                    "The tutor ran into a problem. Please try again.",
+                    detail or "The tutor ran into a problem. Please try again.",
                     502,
                 )
 

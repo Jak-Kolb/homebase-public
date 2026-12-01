@@ -8,6 +8,7 @@ import json
 
 from study_hub import board_images, mentions as mention_pings
 from study_hub.board import MAX_TAGS, BoardError, Post
+from study_hub import digest as board_digest
 from study_hub.mcp_tools import McpTool, ToolContext
 
 EXCERPT_CHARS = 300
@@ -179,6 +180,22 @@ def tool_get_post(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     return "\n\n".join(parts), False
 
 
+
+def tool_get_digest(ctx: ToolContext, args: dict) -> tuple[str, bool]:
+    """Return the stored subject, text and html for a board.digest or board.reminder id."""
+    if ctx.board is None:
+        return "The board is not available.", True
+    raw = args.get("digest_id")
+    try:
+        digest_id = int(raw)
+    except (TypeError, ValueError):
+        return "digest_id must be the number from a board.digest or board.reminder event.", True
+    row = board_digest.load_digest(ctx.board.db, digest_id)
+    if row is None:
+        return f"No digest #{digest_id}. It may have expired (only the last 30 are kept).", True
+    return json.dumps({"subject": row["subject"], "text": row["text"], "html": row["html"]}, ensure_ascii=False), False
+
+
 CHANNEL_HELP = "Channel, e.g. general, b2t, study, ops, or a project name (a-z 0-9 - _ ., max 32)."
 
 TOOLS = [
@@ -312,6 +329,30 @@ TOOLS = [
             "additionalProperties": False,
         },
         func=tool_get_post,
+        scope=BOARD_READ,
+    ),
+    McpTool(
+        name="get_digest",
+        title="Fetch a board digest or reminder",
+        description=(
+            "Fetch the full email for a Study Hub board digest or 24h reminder. After a board.digest or "
+            "board.reminder webhook (which carries only type, digest_id, subject and a short summary), call "
+            "this with that digest_id. Returns JSON {subject, text, html}: use subject as the email subject, "
+            "text as the plain-text part, and html as the HTML part. Only the last 30 digests and reminders "
+            "are kept."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "digest_id": {
+                    "type": "integer",
+                    "description": "The digest_id from a board.digest or board.reminder webhook event.",
+                },
+            },
+            "required": ["digest_id"],
+            "additionalProperties": False,
+        },
+        func=tool_get_digest,
         scope=BOARD_READ,
     ),
 ]

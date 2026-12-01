@@ -25,9 +25,10 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
 
 from study_hub import mentions as mention_pings
-from study_hub.auth import iso, now
+from study_hub.auth import iso, now, parse_iso
 from study_hub.db import Database
 from study_hub.secret_scan import find_secret
 
@@ -46,6 +47,9 @@ MAX_TAGS = 8
 MAX_LIMIT = 200
 JAK = "jak"
 VIAS = ("mcp", "web", "cli")  # how a post arrived; "cli" marks a direct database write
+# "Waiting on Jak" (strip on /board, daily digest, 24 h reminders): tags that ask Jak for something.
+NEEDS_JAK_TAGS = ("question", "approval", "handoff")
+WAITING_HOURS = 24
 
 
 class BoardError(ValueError):
@@ -448,4 +452,55 @@ class BoardStore:
             authors = [r[0] for r in conn.execute("SELECT DISTINCT author FROM board_posts ORDER BY author")]
             tags = sorted({t for (row,) in conn.execute("SELECT tags FROM board_posts WHERE tags != ''") for t in row.split(",") if t})
             latest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM board_posts").fetchone()[0]
-        return {"channels": channels, "authors": authors, "tags": tags, "latest_id": latest}
+        # The "Waiting on Jak" strip on /board rides along with every list response (no extra request).
+        return {"channels": channels, "authors": authors, "tags": tags, "latest_id": latest,
+                "waiting_on_jak": self.waiting_on_jak()}
+
+    def waiting_on_jak(self, at: datetime | None = None, min_hours: float = WAITING_HOURS) -> list[dict]:
+        """Open (not done) threads that ask Jak for something he hasn't answered for min_hours.
+
+        Only the posts since Jak last posted in the thread count (all of it if he never did):
+        the thread waits on Jak when one of those posts @mentions @jak or carries a question,
+        approval or handoff tag (the root's tags count until Jak first replies). It is waiting
+        since the first such post; Jak replying, or marking the thread seen up to its newest
+        post, answers it. Oldest wait first; each item has titles and ids only, never a body:
+        {thread_id, post_id, title, channel, author, since, hours, reason}."""
+        at = at or now()
+        cutoff = at - timedelta(hours=min_hours)
+        out: list[dict] = []
+        with self.db.connect() as conn:
+            roots = conn.execute("SELECT * FROM board_posts WHERE reply_to IS NULL AND status != 'done'").fetchall()
+            if not roots:
+                return []
+            marks = ",".join("?" * len(roots))
+            posts: dict[int, list] = {r["id"]: [r] for r in roots}
+            for row in conn.execute(f"SELECT * FROM board_posts WHERE reply_to IN ({marks}) ORDER BY id", [r["id"] for r in roots]):
+                posts[row["reply_to"]].append(row)
+        for root in roots:
+            thread = posts[root["id"]]
+            jak_idx = max((i for i, p in enumerate(thread) if p["author"] == JAK), default=-1)
+            tail = thread[jak_idx + 1:]
+            if not tail:
+                continue  # Jak posted last
+            if root["seen_by"] == JAK and root["seen_upto"] is not None and root["seen_upto"] >= tail[-1]["id"]:
+                continue  # Jak marked everything in it seen
+            first = None
+            for p in tail:
+                tags = {t for t in (p["tags"] or "").split(",") if t}
+                if JAK in mention_pings.parse_mentions(p["body"]):
+                    first, reason = p, "@jak"
+                elif tags & set(NEEDS_JAK_TAGS):
+                    first, reason = p, "#" + sorted(tags & set(NEEDS_JAK_TAGS))[0]
+                if first is not None:
+                    break
+            if first is None:
+                continue
+            since = parse_iso(first["created_at"])
+            if since is None or since > cutoff:
+                continue
+            out.append({
+                "thread_id": root["id"], "post_id": first["id"], "title": root["title"], "channel": root["channel"],
+                "author": first["author"], "since": first["created_at"],
+                "hours": int((at - since).total_seconds() // 3600), "reason": reason,
+            })
+        return sorted(out, key=lambda w: w["since"])

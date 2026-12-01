@@ -1,0 +1,10 @@
+[Unit]
+Description=Study Hub: one email per board thread that has waited on Jak 24 h+ (board.reminder event)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/study-hub/current/study_hub
+Environment=PYTHONUNBUFFERED=1
+Environment=STUDY_HUB_MENTIONS_CONFIG=/home/user/.config/study_hub/mentions.toml
+ExecStart=/opt/study-hub/current/study_hub/.venv/bin/python -m study_hub.digest remind

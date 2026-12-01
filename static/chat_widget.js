@@ -1,5 +1,6 @@
 /* Reusable Ask panel. No inline handlers (CSP script-src 'self').
-   Assistant answers are rendered with marked (GFM), with raw HTML escaped. */
+   Assistant answers are rendered with marked (GFM), with raw HTML escaped, plus LaTeX math
+   (KaTeX), DOMPurify and highlight.js through chat_markdown.js when those are loaded. */
 (function () {
   "use strict";
 
@@ -143,11 +144,21 @@
     });
   }
 
-  function renderMarkdown(src) {
-    var html = md ? md.parse(String(src || "")) : fallbackMarkdown(src || "");
+  // streaming: the answer is still arriving, so math that hasn't closed yet is held back.
+  function renderMarkdown(src, streaming) {
+    var html;
+    if (md && window.ChatMarkdown) {
+      html = window.ChatMarkdown.render(String(src || ""), {
+        streaming: Boolean(streaming),
+        parse: function (text) { return md.parse(text); },
+      });
+    } else {
+      html = md ? md.parse(String(src || "")) : fallbackMarkdown(src || "");
+    }
     var wrap = el("div", { class: "sh-chat-prose" });
     wrap.innerHTML = html;
     sanitizeRendered(wrap);
+    if (window.ChatMarkdown) window.ChatMarkdown.highlight(wrap);
     return wrap;
   }
 
@@ -470,7 +481,7 @@
       painting = null;
       if (!bubble.isConnected) return;
       var pinned = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
-      bubble.replaceChildren(renderMarkdown(text));
+      bubble.replaceChildren(renderMarkdown(text, true));
       if (pinned) logEl.scrollTop = logEl.scrollHeight;
     });
   }

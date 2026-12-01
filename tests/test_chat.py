@@ -7,7 +7,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from study_hub.chat import approx_tokens, build_messages, trim_history
+from study_hub.chat import API_PROVIDERS, approx_tokens, build_messages, trim_history
 from study_hub.server import make_app
 from tests.conftest import signup
 
@@ -470,3 +470,111 @@ async def test_runtime_flag_turns_chat_off_without_touching_llm(
     )
     assert posted.status == 200
     assert captured["requests"]
+
+
+async def test_api_backend_keeps_page_context(
+    config, tmp_path: Path, aiohttp_server, aiohttp_client, monkeypatch
+):
+    """backend=api uses the saved provider and the same assembled prompt as local."""
+    captured: dict = {"requests": []}
+    stub = web.Application()
+
+    async def models(_request):
+        return web.json_response(
+            {
+                "data": [
+                    {"id": "models/gemini-3.8-flash"},
+                    {"id": "models/gemini-3.5-flash-lite"},
+                    {"id": "models/veo-4"},
+                ]
+            }
+        )
+
+    async def completions(request):
+        captured["requests"].append(await request.json())
+        captured["auth"] = request.headers.get("Authorization")
+        return await _sse(request, ["From ", "Gemini"])
+
+    stub.router.add_get("/v1/models", models)
+    stub.router.add_post("/v1/chat/completions", completions)
+    server = await aiohttp_server(stub)
+    provider = API_PROVIDERS["gemini"]
+    monkeypatch.setitem(
+        API_PROVIDERS,
+        "gemini",
+        type(provider)(provider.label, provider.default_model, provider.cheap, str(server.make_url("/v1/"))),
+    )
+    cfg = replace(
+        config,
+        api_settings_path=tmp_path / "chat_api.json",
+        llm_url="http://127.0.0.1:9/v1/chat/completions",
+    )
+    client = await aiohttp_client(make_app(cfg))
+    await _as(client, "alice", "1111")
+
+    missing = await client.post(
+        "/api/chat/demo",
+        json={"message": "hi", "backend": "api"},
+        headers=_origin(client),
+    )
+    assert missing.status == 409
+
+    saved = await client.put(
+        "/api/chat/api-settings",
+        json={"provider": "gemini", "api_key": "AIza-test-key-0001"},
+        headers=_origin(client),
+    )
+    saved_text = await saved.text()
+    assert saved.status == 200, saved_text
+    saved_body = json.loads(saved_text)
+    assert "api_key" not in saved_body
+    assert saved_body["provider"] == "gemini"
+    assert saved_body["model"] == "gemini-3.5-flash-lite"
+    assert saved_body["key_hint"] == "…0001"
+    assert saved_body["models"] == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    assert cfg.api_settings_path.stat().st_mode & 0o077 == 0
+
+    await _as(client, "bob", "2222")
+    denied = await client.post(
+        "/api/chat/demo",
+        json={"message": "hi", "backend": "api"},
+        headers=_origin(client),
+    )
+    assert denied.status == 403
+    assert (await client.get("/api/chat/api-settings")).status == 403
+
+    await _as(client, "alice", "1111")
+    flag = cfg.data_dir / "chat_disabled"
+    flag.parent.mkdir(parents=True, exist_ok=True)
+    flag.write_text("disabled\n", encoding="utf-8")
+    local = await client.post(
+        "/api/chat/demo",
+        json={"message": "hi", "backend": "local"},
+        headers=_origin(client),
+    )
+    assert local.status == 503
+
+    posted = await client.post(
+        "/api/chat/demo",
+        json={
+            "message": "help",
+            "backend": "api",
+            "page": {"title": "Pair sum", "text": "find two indices"},
+        },
+        headers=_origin(client),
+    )
+    body = await posted.text()
+    assert posted.status == 200, body
+    lines = [json.loads(line) for line in body.splitlines() if line.strip()]
+    text = "".join(ev["d"] for ev in lines if ev.get("t") == "text")
+    assert text == "From Gemini"
+    assert lines[-1] == {"t": "done"}
+    sent = captured["requests"][0]
+    assert "docs" not in sent
+    assert sent["model"] == "gemini-3.5-flash-lite"
+    assert sent["reasoning_effort"] == "low"
+    assert sent["messages"][-1] == {"role": "user", "content": "help"}
+    system = sent["messages"][0]["content"]
+    assert "Pair sum" in system
+    assert "find two indices" in system
+    assert captured["auth"] == "Bearer AIza-test-key-0001"

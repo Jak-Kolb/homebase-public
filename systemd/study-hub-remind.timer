@@ -1,0 +1,9 @@
+[Unit]
+Description=Study Hub: check for 24 h board reminders hourly, 9:00-21:00 (America/New_York)
+
+[Timer]
+OnCalendar=*-*-* 09..21:10:00 America/New_York
+Persistent=false
+
+[Install]
+WantedBy=timers.target
