@@ -24,6 +24,6 @@ Optional: put your own instructions for every agent in a file and set
 
 ## Full sandbox (agents as Unix users)
 
-An experimental kit (agent-env/, coming separately) runs each agent as its own Unix user behind a
-firewall and a download proxy, with privileged actions approved by a code. It needs root and
-systemd (Ubuntu or WSL2).
+The experimental kit in `agent-env/` runs each agent as its own Unix user behind a firewall and a
+download proxy (agent-env/README.md). It needs root and systemd (Ubuntu or WSL2); every change is
+printed first, and an apply rolls back on its own unless you confirm it.

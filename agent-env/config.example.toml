@@ -1,0 +1,42 @@
+# agent-env config: copy, edit, then: sudo ./agent-env/setup.sh --config my-config.toml   (dry run)
+#                                     sudo ./agent-env/setup.sh --config my-config.toml --apply
+owner = "alice"              # your Unix user: the only one who may start agents
+group = "agents"             # shared group for repos you let agents work in
+gid = 1100
+
+# One Unix user per agent. uid and proxy_port must be unique. Memory caps are systemd units (G = GiB).
+[[agents]]
+name = "claude"              # Unix user agent-claude; `sudo agent-session claude` starts it
+uid = 1101
+proxy_port = 3101
+memory_high = "8G"
+memory_max = "10G"
+command = "claude"           # what `agent-session NAME` runs as that user
+
+[[agents]]
+name = "codex"
+uid = 1102
+proxy_port = 3102
+memory_high = "8G"
+memory_max = "10G"
+command = "codex"
+
+[network]
+# Agents reach only: their own port on the download proxy, these DNS servers, and loopback ports in
+# agent_ports (their own dev servers, and homebase's MCP if you run it on 20000+).
+dns = ["127.0.0.53"]
+agent_ports = "20000-65535"
+proxy_user = "egress"
+proxy_uid = 999
+# Sites agents may download from without limits; anything else gets a small budget and, past it, an
+# approval request (homebase /approvals, or the proxy log if homebase isn't connected).
+allow = ["pypi.org", "files.pythonhosted.org", "github.com", "codeload.github.com",
+         "objects.githubusercontent.com", "api.anthropic.com", "*.anthropic.com"]
+deny = []
+
+[limits]
+tasks_max = 2048
+
+# Optional: homebase's socket door (agents are identified by their Unix user there).
+# [homebase]
+# socket = "/run/homebase/mcp.sock"

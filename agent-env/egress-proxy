@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Agents' download proxy: agents may read any site; large downloads from unknown sites need the owner.
+
+Every agent gets its own port on 127.0.0.1, and nftables lets each agent's Unix user reach
+only its own port, so the port names the agent. HTTPS goes through CONNECT (the proxy sees
+the host name, never the traffic); plain HTTP requests are forwarded.
+
+- Allowlisted sites (and sites the owner approved in homebase) have no limits.
+- A site on the deny list is refused without asking anyone.
+- Any other site may be read, within a budget per agent and site over a 15-minute window: limit_down_mb
+  down and limit_up_mb up, plus limit_up_total_mb up across all such sites (against slow leaks). Pages
+  are small; going over means a real download or upload. The transfer is cut, one approval request is
+  filed in homebase (POST /egress/check on its socket door, as this proxy's own Unix user), and for
+  BLOCK_SEC the agent's next connections to that site get a plain message saying so; then reading
+  resumes. the owner's approval lifts the limit for that site.
+
+Whatever a host name resolves to, the proxy only connects to public addresses, never to
+loopback, private, link-local or tailnet ones. So it can't be used to reach this machine's own
+services, the LAN or the tailnet, and an approved name can't be pointed there later.
+Every connection is logged as one JSON line: agent, host, port, decision, bytes, seconds.
+
+Runs as user egress:  /usr/local/libexec/egress-proxy /etc/homebase-egress.toml
+Standard library only (Python 3.11+).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import http.client
+import ipaddress
+import json
+import logging
+import socket
+import sys
+import time
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+log = logging.getLogger("egress-proxy")
+HEAD_LIMIT = 16 * 1024
+ALLOW_CACHE_SEC = 60  # a removed approval stops working within a minute
+OTHER_CACHE_SEC = 10  # an unapproved site is re-checked soon (the owner may have just approved it)
+BLOCK_SEC = 120       # after a limit is hit, the agent is told why for this long
+MB = 1024 * 1024
+HOP_HEADERS = {"proxy-connection", "proxy-authorization", "connection", "keep-alive"}
+
+
+@dataclass
+class Config:
+    agents: dict[str, int]
+    allow: list[str]
+    deny: list[str] = field(default_factory=list)
+    limit_down_mb: float = 25
+    limit_up_mb: float = 5
+    limit_up_total_mb: float = 20
+    window_min: float = 15
+    ports: list[int] = field(default_factory=lambda: [443, 80])
+    hub_socket: str = "/run/homebase/mcp.sock"
+    log: str | None = None
+    listen: str = "127.0.0.1"
+
+    @classmethod
+    def load(cls, path: str) -> Config:
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+        return cls(**data)
+
+
+def host_allowed(host: str, patterns: list[str]) -> bool:
+    """Exact names, or "*.example.com" for any subdomain (not example.com itself)."""
+    for pattern in patterns:
+        pattern = pattern.lower()
+        if pattern.startswith("*.") and host.endswith(pattern[1:]):
+            return True
+        if host == pattern:
+            return True
+    return False
+
+
+def is_public(addr: str) -> bool:
+    ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_global  # excludes loopback, RFC 1918, link-local, 100.64/10 (tailnet), ULA, reserved
+
+
+def is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
+class Refused(Exception):
+    def __init__(self, status: int, message: str, approval: int | None = None) -> None:
+        super().__init__(message)
+        self.status, self.message, self.approval = status, message, approval
+
+
+def parse_head(head: bytes) -> tuple[str, str, int, bytes]:
+    """(method, host, port, bytes to send upstream) from a request head. For CONNECT the bytes
+    are empty; for plain HTTP they are the head rewritten to origin form with Connection: close."""
+    lines = head.decode("latin-1").split("\r\n")
+    try:
+        method, target, version = lines[0].split(" ")
+    except ValueError:
+        raise Refused(400, "Malformed request line.") from None
+    if method == "CONNECT":
+        host, _, port = target.rpartition(":")
+        if not host or not port.isdigit():
+            raise Refused(400, "CONNECT needs host:port.")
+        return method, host.strip("[]").lower().rstrip("."), int(port), b""
+    url = urlsplit(target)
+    if url.scheme != "http" or not url.hostname:
+        raise Refused(400, "Send an absolute http:// URL, or use CONNECT for HTTPS.")
+    path = (url.path or "/") + (f"?{url.query}" if url.query else "")
+    kept = [ln for ln in lines[1:] if ln and ln.split(":", 1)[0].strip().lower() not in HOP_HEADERS]
+    upstream = "\r\n".join([f"{method} {path} {version}", *kept, "Connection: close", "", ""]).encode("latin-1")
+    return method, url.hostname.lower().rstrip("."), url.port or 80, upstream
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path: str) -> None:
+        super().__init__("localhost", timeout=10)
+        self.unix_path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self.unix_path)
+        self.sock = sock
+
+
+class Budget:
+    """Bytes per key and direction in a fixed window that restarts when it runs out."""
+
+    def __init__(self, window_sec: float) -> None:
+        self.window = window_sec
+        self.data: dict[tuple, dict] = {}
+
+    def add(self, key: tuple, direction: str, n: int) -> int:
+        clock = time.monotonic()
+        entry = self.data.get(key)
+        if entry is None or clock - entry["start"] > self.window:
+            entry = self.data[key] = {"start": clock, "down": 0, "up": 0}
+        entry[direction] += n
+        return entry[direction]
+
+
+class Hub:
+    """Asks homebase whether a host is approved for an agent (or, after a hit limit, files a request)."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.cache: dict[tuple[str, str], tuple[float, str, int | None]] = {}
+
+    async def check(self, agent: str, host: str, file: bool = False) -> tuple[str, int | None]:
+        clock = time.monotonic()
+        hit = self.cache.get((agent, host))
+        if not file and hit and hit[0] > clock:
+            return hit[1], hit[2]
+        decision, approval = await asyncio.to_thread(self._ask, agent, host, file)
+        if decision != "unavailable" and not file:
+            ttl = ALLOW_CACHE_SEC if decision == "allow" else OTHER_CACHE_SEC
+            self.cache[(agent, host)] = (clock + ttl, decision, approval)
+        return decision, approval
+
+    def _ask(self, agent: str, host: str, file: bool) -> tuple[str, int | None]:
+        conn = UnixHTTPConnection(self.path)
+        try:
+            conn.request("POST", "/egress/check", body=json.dumps({"agent": agent, "host": host, "file": file}),
+                         headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            data = json.loads(resp.read() or b"{}")
+        except (OSError, ValueError):
+            return "unavailable", None
+        finally:
+            conn.close()
+        if resp.status != 200:
+            return "denied", None
+        return str(data.get("decision") or "denied"), data.get("approval")
+
+
+class Proxy:
+    def __init__(self, cfg: Config, hub: Hub | None = None) -> None:
+        self.cfg = cfg
+        self.hub = hub or Hub(cfg.hub_socket)
+        self.budget = Budget(cfg.window_min * 60)
+        self.blocked: dict[tuple[str, str], tuple[float, str, int | None]] = {}
+        self.log_file = open(cfg.log, "a", encoding="utf-8", buffering=1) if cfg.log else None  # noqa: SIM115
+
+    async def decide(self, agent: str, host: str, port: int) -> str:
+        """"unlimited" or "limited" (read within the budget), or raise Refused."""
+        if is_ip_literal(host):
+            raise Refused(403, "Use a host name; IP addresses are never allowed.")
+        if port not in self.cfg.ports:
+            raise Refused(403, f"Port {port} is not allowed (allowed: {', '.join(map(str, self.cfg.ports))}).")
+        if host_allowed(host, self.cfg.deny):
+            raise Refused(403, f"{host} is blocked for agents (deny list in /etc/homebase-egress.toml).")
+        if host_allowed(host, self.cfg.allow):
+            return "unlimited"
+        blocked = self.blocked.get((agent, host))
+        if blocked and blocked[0] > time.monotonic():
+            raise Refused(403, blocked[1], blocked[2])
+        decision, _ = await self.hub.check(agent, host)
+        return "unlimited" if decision == "allow" else "limited"
+
+    def meter(self, agent: str, host: str, direction: str, exceeded: dict):
+        """A per-chunk check for a limited connection: False (stop) once a budget is used up."""
+        limit = (self.cfg.limit_down_mb if direction == "down" else self.cfg.limit_up_mb) * MB
+
+        def on_chunk(n: int) -> bool:
+            over = self.budget.add((agent, host), direction, n) > limit
+            if direction == "up":
+                over = self.budget.add((agent, "*"), "up", n) > self.cfg.limit_up_total_mb * MB or over
+            if over:
+                exceeded.setdefault("direction", direction)
+            return not over
+        return on_chunk
+
+    async def limit_hit(self, agent: str, host: str, direction: str) -> int | None:
+        decision, approval = await self.hub.check(agent, host, file=True)
+        if decision == "allow":  # the owner approved it in the meantime
+            return None
+        what = "download from" if direction == "down" else "upload to"
+        if decision == "denied":
+            message = f"the owner denied large transfers with {host} (request #{approval}). Reading resumes in 2 minutes."
+        else:
+            message = (f"Stopped: a large {what} {host} (over the size limit for unlisted sites). the owner has been "
+                       f"asked to approve it (request #{approval} in homebase > Approvals); reading resumes "
+                       f"in 2 minutes.")
+        self.blocked[(agent, host)] = (time.monotonic() + BLOCK_SEC, message, approval)
+        return approval
+
+    async def resolve(self, host: str, port: int) -> str:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        public = [info[4][0] for info in infos if is_public(info[4][0])]
+        if not public:
+            raise Refused(403, f"{host} resolves only to private, local or tailnet addresses.")
+        return public[0]  # connect to the checked address, so a second lookup can't redirect it
+
+    async def handle(self, agent: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        started, entry = time.monotonic(), {"agent": agent}
+        up = down = 0
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=30)
+            if len(head) > HEAD_LIMIT:
+                raise Refused(431, "Request head too large.")
+            method, host, port, upstream = parse_head(head)
+            entry.update(method=method, host=host, port=port)
+            mode = await self.decide(agent, host, port)
+            entry["mode"] = mode
+            addr = await self.resolve(host, port)
+            remote_reader, remote_writer = await asyncio.wait_for(asyncio.open_connection(addr, port), timeout=20)
+            if method == "CONNECT":
+                writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            else:
+                remote_writer.write(upstream)
+            entry["decision"] = "allow"
+            exceeded: dict = {}
+            meter_up = self.meter(agent, host, "up", exceeded) if mode == "limited" else None
+            meter_down = self.meter(agent, host, "down", exceeded) if mode == "limited" else None
+            up, down = await asyncio.gather(self.pipe(reader, remote_writer, meter_up),
+                                            self.pipe(remote_reader, writer, meter_down))
+            if exceeded:
+                entry.update(decision="limit", exceeded=exceeded["direction"],
+                             approval=await self.limit_hit(agent, host, exceeded["direction"]))
+        except Refused as exc:
+            entry.update(decision="refused", status=exc.status, reason=exc.message, approval=exc.approval)
+            body = (exc.message + "\n").encode()
+            writer.write(f"HTTP/1.1 {exc.status} Refused\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                         f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, OSError) as exc:
+            entry.update(decision=entry.get("decision", "error"), error=type(exc).__name__)
+        finally:
+            entry.update(ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), up=up, down=down,
+                         secs=round(time.monotonic() - started, 2))
+            if self.log_file:
+                self.log_file.write(json.dumps(entry) + "\n")
+            try:
+                writer.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter, on_chunk=None) -> int:
+        total = 0
+        try:
+            while chunk := await src.read(65536):
+                if on_chunk is not None and not on_chunk(len(chunk)):
+                    break  # budget used up: closing dst ends the other direction too
+                total += len(chunk)
+                dst.write(chunk)
+                await dst.drain()
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.close()
+            except OSError:
+                pass
+        return total
+
+    async def serve(self) -> list[asyncio.base_events.Server]:
+        servers = []
+        for agent, port in self.cfg.agents.items():
+            async def on_client(reader, writer, agent=agent):
+                await self.handle(agent, reader, writer)
+            servers.append(await asyncio.start_server(on_client, self.cfg.listen, port, limit=HEAD_LIMIT * 2))
+            log.info("%s -> %s:%s", agent, self.cfg.listen, port)
+        return servers
+
+
+async def main(path: str) -> None:
+    proxy = Proxy(Config.load(path))
+    await proxy.serve()
+    await asyncio.Event().wait()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "/etc/homebase-egress.toml"))
