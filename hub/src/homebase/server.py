@@ -31,7 +31,7 @@ from homebase.chat import (
     setup_chat,
 )
 from homebase.config import COOKIE_NAME, Config
-from homebase.ratelimit import PathOnlyAccessLogger
+from homebase.ratelimit import PathOnlyAccessLogger, client_ip, configure as configure_proxies, is_https
 from homebase.db import Database
 from homebase.notes import (
     NoteError,
@@ -139,12 +139,12 @@ def set_session_cookie(response: web.StreamResponse, token: str, cfg: Config, re
         samesite="Strict",
         path="/",
         max_age=cfg.session_ttl_sec,
-        secure=request.secure,
+        secure=is_https(request),
     )
 
 
 def clear_session_cookie(response: web.StreamResponse, request: web.Request) -> None:
-    response.del_cookie(COOKIE_NAME, path="/", secure=request.secure)
+    response.del_cookie(COOKIE_NAME, path="/", secure=is_https(request))
 
 
 def html_page(template: str) -> str:
@@ -312,7 +312,7 @@ async def api_signup(request: web.Request) -> web.StreamResponse:
 
 async def api_login(request: web.Request) -> web.StreamResponse:
     username, pin = await _read_creds(request)
-    ip = request.remote or "unknown"
+    ip = client_ip(request)
     try:
         user, token = await _to_thread(request.app[AUTH].login, username, pin, ip)
     except AuthError as exc:
@@ -1037,6 +1037,7 @@ def make_app(config: Config | None = None) -> web.Application:
     cfg.data_dir.chmod(0o700)
     cfg.log_dir.mkdir(parents=True, exist_ok=True)
 
+    configure_proxies(cfg.trusted_proxies)
     db = Database(cfg.db_path)
     auth = Auth(db, cfg)
     tools = load_tools(cfg.tools_dir, extra_dirs=cfg.tools_extra_dirs)

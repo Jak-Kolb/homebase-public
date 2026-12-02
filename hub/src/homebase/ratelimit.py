@@ -48,19 +48,40 @@ class SlidingWindowLimiter:
             del self._hits[key]
 
 
-def client_ip(request: web.Request) -> str:
-    """The real client address. Behind `tailscale serve`/Funnel the peer is loopback and
-    Tailscale appends the client to X-Forwarded-For, so its last entry is the one to trust."""
-    peer = request.remote or ""
+# Proxies whose X-Forwarded-For / X-Forwarded-Proto are believed (HOMEBASE_TRUSTED_PROXIES); none by
+# default, so a client can't pick its own address. configure() sets it when an app is built.
+TRUSTED_PROXIES: tuple = ()
+
+
+def configure(trusted: tuple) -> None:
+    global TRUSTED_PROXIES
+    TRUSTED_PROXIES = tuple(trusted)
+
+
+def from_trusted_proxy(request: web.Request) -> bool:
     try:
-        loopback = ipaddress.ip_address(peer).is_loopback
+        peer = ipaddress.ip_address(request.remote or "")
     except ValueError:
-        loopback = False
-    if loopback:
+        return False
+    return any(peer in net for net in TRUSTED_PROXIES)
+
+
+def client_ip(request: web.Request) -> str:
+    """The real client address: the last X-Forwarded-For entry when the connection comes from a
+    trusted proxy (which appends the client it saw), otherwise the connecting peer."""
+    peer = request.remote or ""
+    if from_trusted_proxy(request):
         forwarded = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
         if forwarded:
             return forwarded
     return peer or "unknown"
+
+
+def is_https(request: web.Request) -> bool:
+    """TLS here, or a trusted proxy in front that says it received HTTPS."""
+    if request.secure:
+        return True
+    return from_trusted_proxy(request) and request.headers.get("X-Forwarded-Proto", "").lower() == "https"
 
 
 def too_many(retry_after: float, what: str) -> web.Response:

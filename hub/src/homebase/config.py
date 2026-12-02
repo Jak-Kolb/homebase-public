@@ -50,6 +50,13 @@ def _optional_path_from_env(name: str) -> Path | None:
     return Path(raw).expanduser().resolve()
 
 
+def _networks(raw: str) -> tuple:
+    """Comma-separated IPs or CIDRs, e.g. 127.0.0.1,::1 for a reverse proxy on the same machine."""
+    import ipaddress
+
+    return tuple(ipaddress.ip_network(part.strip(), strict=False) for part in raw.split(",") if part.strip())
+
+
 def _env_flag(name: str, default: bool = False) -> bool:
     raw = os.environ.get(name)
     if raw is None:
@@ -90,6 +97,7 @@ class Config:
     mcp_public_url: str | None = None
     # The owner's own instructions for agents, added after the built-in ones (read on each connect).
     agent_instructions_file: Path | None = None
+    trusted_proxies: tuple = ()  # networks whose forwarded headers are believed (HOMEBASE_TRUSTED_PROXIES)
     owner_handle: str = "owner"  # the owner's name on the board (their web posts, @mentions)
     mcp_on: bool = False
     mcp_bind: str = "127.0.0.1"
@@ -154,6 +162,7 @@ class Config:
             notes_dir=_optional_path_from_env("HOMEBASE_NOTES_DIR"),
             mcp_public_url=os.environ.get("HOMEBASE_MCP_PUBLIC_URL", "").strip().rstrip("/") or None,
             agent_instructions_file=_optional_path_from_env("HOMEBASE_AGENT_INSTRUCTIONS"),
+            trusted_proxies=_networks(os.environ.get("HOMEBASE_TRUSTED_PROXIES", "")),
             owner_handle=os.environ.get("HOMEBASE_OWNER_HANDLE", "owner").strip().lower() or "owner",
             mcp_on=_env_flag("HOMEBASE_MCP"),
             mcp_bind=os.environ.get("HOMEBASE_MCP_BIND", "127.0.0.1"),

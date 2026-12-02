@@ -55,7 +55,7 @@ from homebase.db import Database
 from homebase.mcp_audit import AuditLog
 from homebase.mcp_tools import McpTool, ToolContext, load_tools
 from homebase.notes import NotesStore
-from homebase.ratelimit import SlidingWindowLimiter, client_ip, too_many
+from homebase.ratelimit import SlidingWindowLimiter, client_ip, configure as configure_proxies, too_many
 
 log = logging.getLogger("homebase.mcp")
 
@@ -391,6 +391,7 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
     if not cfg.mcp_enabled:
         raise ValueError("The MCP server is off; set HOMEBASE_MCP=1 to turn it on")
     registry = plugins.load(cfg.plugins, activate=True)
+    configure_proxies(cfg.trusted_proxies)
     public_host = urlparse(cfg.mcp_public_url).netloc.lower() if cfg.mcp_public_url else ""
     # Extra hosts are private doors (this machine, or a private network in front of it). They serve
     # /mcp only, with the same bearer tokens; anything else a plugin adds stays on the public host.
