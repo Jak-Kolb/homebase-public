@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>homebase — Access</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">homebase</a>
+  <div class="who">
+    {{materials}}
+    <span>{{username}}</span> <span class="pill">admin</span>
+    <div class="settings">
+      <button type="button" class="text" id="settingsBtn" aria-expanded="false" aria-controls="settingsMenu">Settings ▾</button>
+      <div class="settings-menu" id="settingsMenu" hidden>
+        <fieldset id="themePick"><legend>Color scheme</legend></fieldset>
+        <form method="post" action="/logout">
+          <button type="submit" class="text">Log out</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap wide">
+  <p class="crumbs"><a href="/">← Your tools</a></p>
+  <h1>Access</h1>
+  <p class="lede">What each account may open. New accounts start with nothing; the admin has everything.</p>
+  <p id="accessError" class="error" hidden></p>
+  <table class="access-table" id="accessTable">
+    <thead><tr id="accessHead"><th>Account</th></tr></thead>
+    <tbody id="accessBody"></tbody>
+  </table>
+
+  <h2>Invite someone</h2>
+  <p>An invite link works once and expires in 7 days. Choose what the new account may open.</p>
+  <form id="inviteForm">
+    <div id="inviteAreas" class="row wrap-row"></div>
+    <button type="submit">Create invite link</button>
+  </form>
+  <p id="inviteResult" hidden>Send this link: <code id="inviteUrl"></code></p>
+  <h3>Recent invites</h3>
+  <ul id="inviteList" class="plain"></ul>
+</main>
+<script src="/static/access.js"></script>
+</body>
+</html>

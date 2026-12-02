@@ -14,7 +14,7 @@ from aiohttp import web
 
 from homebase.annotations import AnnotationError, AnnotationStore
 from homebase import board_images, plugins
-from homebase.auth import Auth, AuthError, User
+from homebase.auth import AREAS, Auth, AuthError, User
 from homebase.board import JAK, MAX_BODY_BYTES, BoardError, BoardStore
 from homebase.mentions import mentionables
 from homebase.chat import (
@@ -73,6 +73,15 @@ def require_admin(request: web.Request) -> User:
     return user
 
 
+def require_area(request: web.Request, area: str) -> User:
+    """The signed-in user, if the admin has given them this area (Access page); 403 otherwise."""
+    user = require_user(request)
+    if not user.can(area):
+        raise web.HTTPForbidden(text=json.dumps({"error": f"no access to {area}; ask the owner of this hub"}),
+                                content_type="application/json")
+    return user
+
+
 def require_materials(request: web.Request) -> User:
     """Reading the Materials page: the admin, or a user granted it (homebase-admin materials)."""
     user = require_user(request)
@@ -82,12 +91,16 @@ def require_materials(request: web.Request) -> User:
 
 
 def materials_nav(user: User | None) -> str:
-    """Header links: Materials for anyone allowed it; Board and plugin pages for the admin."""
-    if user is None or not user.can_read_materials:
+    """Header links: each area the user may open, then the admin's pages and plugin pages."""
+    if user is None:
         return ""
-    links = [("Materials", "/notes")]
+    links = []
+    if user.can("materials"):
+        links.append(("Materials", "/notes"))
+    if user.can("board"):
+        links.append(("Board", "/board"))
     if user.is_admin:
-        links += [("Board", "/board"), ("Approvals", "/approvals")]
+        links += [("Approvals", "/approvals"), ("Access", "/access")]
     links += [(n.label, n.href) for n in plugins.active().nav if user.is_admin or not n.admin_only]
     return " ".join(f"<a class='materials' href='{_esc(href)}'>{_esc(label)}</a>" for label, href in links)
 
@@ -152,7 +165,7 @@ async def page_home(request: web.Request) -> web.StreamResponse:
     if user is None:
         raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
     cards: list[str] = []
-    for tool in request.app[TOOLS]:
+    for tool in request.app[TOOLS] if user.can("tools") else []:
         cards.append(
             "<a class='card' href='/t/{id}/'>"
             "<h2>{name}</h2>"
@@ -165,7 +178,8 @@ async def page_home(request: web.Request) -> web.StreamResponse:
             )
         )
     if not cards:
-        cards.append("<p class='empty'>No tools registered yet.</p>")
+        empty = "No tools registered yet." if user.can("tools") else "Nothing is shared with you yet. Ask the owner of this hub."
+        cards.append(f"<p class='empty'>{empty}</p>")
     body = render(
         "home.html",
         username=_esc(user.username),
@@ -291,19 +305,20 @@ async def api_me(request: web.Request) -> web.Response:
 
 
 async def api_tools(request: web.Request) -> web.Response:
-    require_user(request)
-    return web.json_response({"tools": [t.public() for t in request.app[TOOLS]]})
+    user = require_user(request)
+    tools = request.app[TOOLS] if user.can("tools") else []
+    return web.json_response({"tools": [t.public() for t in tools]})
 
 
 async def api_tool_store_get(request: web.Request) -> web.Response:
-    user = require_user(request)
+    user = require_area(request, "tools")
     tool = _require_tool(request)
     keys = get_store(request.app[DB], user.id, tool.id)
     return web.json_response({"keys": keys})
 
 
 async def api_tool_store_put(request: web.Request) -> web.Response:
-    user = require_user(request)
+    user = require_area(request, "tools")
     tool = _require_tool(request)
     body = await request.json()
     keys = body.get("keys")
@@ -346,6 +361,9 @@ def _require_chat_tool(request: web.Request, user: User) -> Tool:
         if not user.can_read_materials:
             raise web.HTTPNotFound(text=json.dumps({"error": "unknown tool"}), content_type="application/json")
         return notes_chat_tool(request.app[CFG])
+    if not (user.can("tools") and user.can("ask")):
+        raise web.HTTPForbidden(text=json.dumps({"error": "no access to Ask; ask the owner of this hub"}),
+                                content_type="application/json")
     return _require_tool(request)
 
 
@@ -673,8 +691,8 @@ async def page_board(request: web.Request) -> web.StreamResponse:
     user = current_user(request)
     if user is None:
         raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
-    if not user.is_admin:
-        raise web.HTTPForbidden(text="The agent board is open to the admin account only.")
+    if not user.can("board"):
+        raise web.HTTPForbidden(text="The agent board is open to the admin and to accounts given Board access.")
     return web.Response(
         text=render("board.html", username=_esc(user.username), materials=materials_nav(user)),
         content_type="text/html",
@@ -696,7 +714,7 @@ async def _board_json(request: web.Request) -> dict:
 
 
 async def api_board_list(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_area(request, "board")  # reading; posting, status changes and deletes stay admin-only
     q = request.query
     store = request.app[BOARD]
     try:
@@ -783,7 +801,7 @@ async def api_board_image_upload(request: web.Request) -> web.Response:
 
 
 async def board_image(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_area(request, "board")
     found = await asyncio.to_thread(board_images.get, request.app[DB], request.match_info["image_id"])
     if found is None:
         raise web.HTTPNotFound(text="no such image")
@@ -797,6 +815,60 @@ async def board_image(request: web.Request) -> web.Response:
             "Content-Disposition": "inline",
         },
     )
+
+
+# --------------------------------------------------------------------------- access (admin only)
+
+
+async def page_access(request: web.Request) -> web.StreamResponse:
+    user = current_user(request)
+    if user is None:
+        raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
+    if not user.is_admin:
+        raise web.HTTPForbidden(text="The Access page is open to the admin account only.")
+    return web.Response(
+        text=render("access.html", username=_esc(user.username), materials=materials_nav(user)),
+        content_type="text/html",
+    )
+
+
+async def api_access(request: web.Request) -> web.Response:
+    require_admin(request)
+    auth = request.app[AUTH]
+    users, invites = await asyncio.to_thread(lambda: (auth.list_users(), auth.list_invites()))
+    return web.json_response({
+        "areas": [{"id": k, "label": v} for k, v in AREAS.items()],
+        "users": [{"username": u.username, "is_admin": u.is_admin, "access": sorted(u.access),
+                   "created_at": u.created_at} for u in users],
+        "invites": invites,
+    })
+
+
+async def api_access_update(request: web.Request) -> web.Response:
+    require_admin(request)
+    body = await _board_json(request)
+    area, allowed = str(body.get("area") or ""), body.get("allowed") is True
+    try:
+        user = await asyncio.to_thread(request.app[AUTH].set_access, request.match_info["username"], area, allowed)
+    except AuthError as exc:
+        return web.json_response({"error": exc.message}, status=exc.status)
+    if user.is_admin:
+        return web.json_response({"error": "The admin has every area."}, status=400)
+    return web.json_response({"ok": True, "access": sorted(user.access)})
+
+
+async def api_invite_create(request: web.Request) -> web.Response:
+    require_admin(request)
+    body = await _board_json(request)
+    access = body.get("access") or []
+    if not isinstance(access, list):
+        return web.json_response({"error": "access must be a list"}, status=400)
+    try:
+        token = await asyncio.to_thread(request.app[AUTH].create_invite, [str(a) for a in access])
+    except AuthError as exc:
+        return web.json_response({"error": exc.message}, status=exc.status)
+    url = f"{request.scheme}://{request.host}/signup?invite={token}"
+    return web.json_response({"ok": True, "url": url}, status=201)
 
 
 # --------------------------------------------------------------------------- tools
@@ -818,6 +890,8 @@ async def tool_page(request: web.Request) -> web.StreamResponse:
     tool = get_tool(request.app[TOOLS], request.match_info["tool_id"])
     if tool is None:
         raise web.HTTPNotFound(text="Unknown tool")
+    if not user.can("tools"):
+        raise web.HTTPForbidden(text="Study tools aren't shared with your account yet. Ask the owner of this hub.")
     if tool.kind == "static":
         if tool.root is None or not tool.root.is_dir():
             raise web.HTTPNotFound(text="This tool's files are not available on this machine.")
@@ -858,6 +932,8 @@ def make_ctx_factory(app: web.Application, tool: Tool) -> Callable[[web.Request]
         user = current_user(request)
         if user is None:
             raise web.HTTPUnauthorized(text="login required")
+        if not user.can("tools"):
+            raise web.HTTPForbidden(text="Study tools aren't shared with your account yet.")
         data_dir = app[CFG].user_tool_dir(user.id, tool.id)
         data_dir.mkdir(parents=True, exist_ok=True)
         return ToolContext(tool=tool, user=user, data_dir=data_dir, request=request)
@@ -988,6 +1064,10 @@ def make_app(config: Config | None = None) -> web.Application:
             web.post("/api/notes/annotations", api_annotations_create),
             web.patch("/api/notes/annotations/{ann_id}", api_annotations_update),
             web.delete("/api/notes/annotations/{ann_id}", api_annotations_delete),
+            web.get("/access", page_access),
+            web.get("/api/access", api_access),
+            web.patch("/api/access/{username}", api_access_update),
+            web.post("/api/invites", api_invite_create),
             web.get("/board", page_board),
             web.get("/api/board", api_board_list),
             web.get("/api/board/mentionables", api_board_mentionables),

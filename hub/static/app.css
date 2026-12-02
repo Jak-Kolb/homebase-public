@@ -763,3 +763,10 @@ button.toggle { margin: 8px 0 0; padding: 4px 0; }
 .settings-menu input { display: inline; width: auto; margin: 0; accent-color: var(--accent); }
 .settings-menu form { margin: 0; }
 .settings-menu form button { width: 100%; text-align: left; padding: 6px 2px; }
+
+/* Access page */
+.access-table { border-collapse: collapse; margin: 1rem 0 2rem; }
+.access-table th, .access-table td { padding: .35rem .7rem; border-bottom: 1px solid var(--border, #ddd); text-align: center; }
+.access-table td:first-child, .access-table th:first-child { text-align: left; }
+.wrap-row { flex-wrap: wrap; gap: .8rem; margin: .5rem 0 1rem; }
+ul.plain { list-style: none; padding: 0; }
