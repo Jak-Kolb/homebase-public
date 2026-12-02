@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import json
 import random
 from dataclasses import replace
@@ -200,8 +202,14 @@ async def test_clearing_history_removes_citations(config, aiohttp_server, aiohtt
     server, _ = await _stub_server(aiohttp_server)
     client = await aiohttp_client(make_app(replace(config, llm_url=str(server.make_url("/v1/chat/completions")))))
     await _as(client, "jak", "1111")
-    await client.post("/api/chat/demo", json={"message": "neurons velocity"}, headers=_origin(client))
+    resp = await client.post("/api/chat/demo", json={"message": "neurons velocity"}, headers=_origin(client))
+    await resp.read()  # the whole streamed answer, then the citations row
     db = Database(config.db_path)
+    for _ in range(50):  # the row is written as the stream finishes; allow it a moment
+        with db.connect() as conn:
+            if conn.execute("SELECT COUNT(*) FROM chat_sources").fetchone()[0] == 1:
+                break
+        await asyncio.sleep(0.02)
     with db.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM chat_sources").fetchone()[0] == 1
     assert (await client.delete("/api/chat/demo/history", headers=_origin(client))).status == 200
