@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS mcp_uids (
     created_at TEXT NOT NULL
 );
 
--- Jak's approvals inbox (approvals.py). key dedupes a request: one row per key.
+-- the owner's approvals inbox (approvals.py). key dedupes a request: one row per key.
 CREATE TABLE IF NOT EXISTS approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,                       -- oauth | egress
@@ -153,7 +153,7 @@ CREATE TABLE IF NOT EXISTS egress_rules (
     PRIMARY KEY (host, agent)
 );
 
--- Board posts Jak deleted, kept whole (board.py), so the record of what agents said stays complete.
+-- Board posts the owner deleted, kept whole (board.py), so the record of what agents said stays complete.
 CREATE TABLE IF NOT EXISTS board_deleted (
     id INTEGER PRIMARY KEY,                   -- the post's original id
     thread_id INTEGER NOT NULL,

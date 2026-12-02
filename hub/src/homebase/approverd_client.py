@@ -1,9 +1,9 @@
-"""Talk to approverd, the root service that runs agents' proposals once Jak approves them.
+"""Talk to approverd, the root service that runs agents' proposals once the owner approves them.
 
-The hub only relays: it lists proposals for the /approvals page and forwards Jak's decision
-with the code he typed. approverd checks the code (its secret is root-only, never in the hub)
+The hub only relays: it lists proposals for the /approvals page and forwards the owner's decision
+with the code they typed. approverd checks the code (its secret is root-only, never in the hub)
 and the fingerprint of what was shown, then runs the frozen proposal. approverd knows the hub
-is Jak from the kernel (the hub runs as his Unix user).
+is the owner from the kernel (the hub runs as their Unix user).
 """
 
 from __future__ import annotations

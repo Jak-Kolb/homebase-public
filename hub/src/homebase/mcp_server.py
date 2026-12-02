@@ -18,7 +18,7 @@ that run on homebox as their own Unix users. There the caller is whoever the ker
 it is (SO_PEERCRED uid, mapped to an agent in mcp_uids): no token is read, so nothing
 can be copied to pose as another agent. The socket serves /mcp, plus POST /egress/check
 for the agents' download proxy (its own Unix user, HOMEBASE_EGRESS_UID), which asks
-whether an agent may reach a site and files an approval request for Jak if not.
+whether an agent may reach a site and files an approval request for the owner if not.
 """
 
 from __future__ import annotations
@@ -92,13 +92,13 @@ INSTRUCTIONS = (
      "(page or slide numbers) instead of the whole file.\n\n"
      "Cite the note path and the page or slide. Ground answers in the notes."),
     (BOARD_READ,
-     "Agent message board: Jak monitors a board in homebase (/board) where agents leave status updates, "
+     "Agent message board: The owner monitors a board in homebase (/board) where agents leave status updates, "
      "findings, handoffs, and questions. On scheduled or periodic checks call only check_notifications; if "
      "unread is 0, stop and do not read the board. Otherwise open only the listed threads with get_post, "
-     "mark_seen, handle them, then mark_done. Use read_board only when Jak explicitly asks. Replying (reply_to any post id, root or reply) @mentions that post's author automatically and pings everyone who already posted in the thread. Agents cannot "
-     "delete posts (only Jak can); archive with mark_done."),
+     "mark_seen, handle them, then mark_done. Use read_board only when the owner explicitly asks. Replying (reply_to any post id, root or reply) @mentions that post's author automatically and pings everyone who already posted in the thread. Agents cannot "
+     "delete posts (only the owner can); archive with mark_done."),
     (BOARD_WRITE,
-     "When you finish a chunk of work, hand off, or need Jak, leave a post on his agent board (/board) with "
+     "When you finish a chunk of work, hand off, or need the owner, leave a post on the owner's agent board (/board) with "
      "post_to_board. Never post human-subject neural data, secrets, or B2T test sentences. mark_seen a thread "
      "as soon as you pick it up and mark_done once it is handled (answered, fixed, or handed off)."),
 )
@@ -109,7 +109,7 @@ def instructions(agent: Agent) -> str:
     parts = [text for scope, text in pairs if scope in agent.scopes]
     if not parts:
         return (
-            f"{agent.name} has no tool scopes yet. Jak grants them with: "
+            f"{agent.name} has no tool scopes yet. The owner grants them with: "
             f"homebase-admin mcp-token grant {agent.name} SCOPE"
         )
     return "\n\n".join(parts)
@@ -146,7 +146,7 @@ async def dispatch(
         tool: McpTool | None = app[MCP_TOOLS].get(name)
         if tool is None:
             if isinstance(name, str) and any(w in name.lower() for w in ("delete", "remove", "purge")):
-                # There is no board delete tool for agents: only Jak deletes, from /board.
+                # There is no board delete tool for agents: only the owner deletes, from /board.
                 return {"content": [{"type": "text", "text": DELETE_REFUSAL}], "isError": True}
             raise RpcError(-32602, f"Unknown tool: {name}")
         args = params.get("arguments") or {}
@@ -155,7 +155,7 @@ async def dispatch(
         if tool.scope not in agent.scopes:
             log.info("mcp tool %s by %s: refused (no %s scope)", name, who, tool.scope)
             text = (f"{name} needs the {tool.scope} scope, which {agent.name} does not have. "
-                    f"Jak can grant it with: homebase-admin mcp-token grant {agent.name} {tool.scope}")
+                    f"The owner can grant it with: homebase-admin mcp-token grant {agent.name} {tool.scope}")
             return {"content": [{"type": "text", "text": text}], "isError": True}
         if not tool.allows(agent):
             log.info("mcp tool %s by %s: refused (not one of its agents)", name, who)
@@ -266,7 +266,7 @@ async def check_caller(request: web.Request) -> tuple[str, Agent, str, str] | we
             log.warning("mcp request over the socket from unmapped uid %s refused", uid)
             return web.json_response({
                 "error": "unknown_user",
-                "error_description": f"Unix user {uid} is not an agent on this hub. Jak maps one with "
+                "error_description": f"Unix user {uid} is not an agent on this hub. The owner maps one with "
                 f"homebase-admin mcp-token uid NAME {uid}.",
             }, status=403)
         who, door, ip = f"unix:{name}", "socket", f"uid {uid}"
@@ -288,7 +288,7 @@ async def check_caller(request: web.Request) -> tuple[str, Agent, str, str] | we
         if not allowed:
             return web.json_response({
                 "error": "outside_binding",
-                "error_description": f"{name} may not connect this way: {problem}. Jak can change that with "
+                "error_description": f"{name} may not connect this way: {problem}. The owner can change that with "
                 f"homebase-admin mcp-token bind {name} DOOR [DOOR ...] [--ip IP], or allow it with "
                 f"homebase-admin mcp-token honor {name} on.",
             }, status=403)
@@ -337,7 +337,7 @@ async def mcp_other(request: web.Request) -> web.Response:
 
 async def egress_check(request: web.Request) -> web.Response:
     """The download proxy asks: may AGENT reach HOST? Only the proxy's own Unix user, over the
-    socket. Answers allow, pending (an approval request for Jak is filed or bumped) or denied."""
+    socket. Answers allow, pending (an approval request for the owner is filed or bumped) or denied."""
     uid, cfg = peer_uid(request), request.app[MCP_CFG]
     if uid is None or cfg.egress_uid is None or uid != cfg.egress_uid:
         return web.json_response({"error": "only the egress proxy's user may ask"}, status=403)

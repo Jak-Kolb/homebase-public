@@ -262,7 +262,7 @@ def set_uid(db: Database, name: str, uid: int | None) -> Agent:
     if name in reserved_names() or name == OAUTH_PROFILE:
         raise TokenError(f'"{name}" can\'t be given a Unix user.')
     if uid is not None and (uid <= 0 or uid == os.getuid()):
-        raise TokenError(f"uid {uid} is root or the hub's own user (Jak); give an agent's own user.")
+        raise TokenError(f"uid {uid} is root or the hub's own user (the owner); give an agent's own user.")
     with db.transaction() as conn:
         if conn.execute("SELECT 1 FROM mcp_agents WHERE name = ?", (name,)).fetchone() is None:
             if uid is None:

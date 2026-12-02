@@ -447,7 +447,7 @@ async def test_runtime_flag_turns_chat_off_without_touching_llm(
     assert posted.status == 503
     body = await posted.json()
     assert body["disabled"] is True
-    assert body["error"] == "Chat is turned off right now while Jak uses the PC."
+    assert body["error"] == "Chat is turned off right now while the owner uses the computer."
     assert captured["requests"] == []
 
     # The rest of the site keeps working.

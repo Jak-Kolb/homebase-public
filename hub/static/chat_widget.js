@@ -441,7 +441,7 @@
   function setChatOff(message) {
     chatOff = true;
     notice.hidden = false;
-    notice.textContent = message || "Chat is turned off right now while Jak uses the PC.";
+    notice.textContent = message || "Chat is turned off right now while the owner uses the computer.";
     input.disabled = true;
     input.placeholder = "Chat is turned off right now.";
     sendBtn.disabled = true;

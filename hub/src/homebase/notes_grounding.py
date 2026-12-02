@@ -43,7 +43,7 @@ FILLER = {"summarize", "summarise", "summary", "overview", "recap", "outline", "
           "materials", "have", "access", "see", "read", "know", "got", "there", "any", "anything"}
 
 ANSWER_RULES = (
-    "Jak's own study notes are below as numbered passages. Answer from these notes first and "
+    "The learner's study notes are below as numbered passages. Answer from these notes first and "
     "cite the passages you use inline with their numbers in square brackets, like [1] or [2][3]. "
     "Cite only numbers listed below. If the notes answer only part of the question, answer that "
     "part from them, then add the rest after a line that starts with \"Beyond your notes:\". If "
@@ -53,45 +53,45 @@ ANSWER_RULES = (
 )
 
 MISS_RULES = (
-    "Jak keeps study notes in this hub, but none of them match this question{scope}. If he is "
+    "This hub has study notes, but none of them match this question{scope}. If they are "
     "asking about subject material, start your reply with \"Your notes don't cover this.\" and "
-    "then answer after \"General answer:\". If he is asking about the current page or his own "
+    "then answer after \"General answer:\". If they are asking about the current page or their own "
     "work, just answer."
 )
 
 TUTOR_RULES = (
-    "Tutor mode is on: quiz Jak Socratically from his notes, one question at a time.\n"
-    "- If his message is not an answer to a question you just asked (for example \"quiz me\", a "
+    "Tutor mode is on: quiz the learner Socratically from the notes, one question at a time.\n"
+    "- If their message is not an answer to a question you just asked (for example \"quiz me\", a "
     "topic, or \"next\"), ask exactly one clear question that the passages below answer. Don't "
     "give the answer away. End with the source, like \"(from [2])\", and stop.\n"
-    "- If he is answering your last question, grade it against the passage that question came "
+    "- If they are answering your last question, grade it against the passage that question came "
     "from. Start with \"Correct.\", \"Partly correct.\" or \"Not quite.\", explain in two or three "
     "sentences what the note says and cite it, then ask the next question.\n"
-    "- If he asks for a hint, give one without the answer. If he says he doesn't know, explain the "
+    "- If they ask for a hint, give one without the answer. If they say they don't know, explain the "
     "answer from the notes, cite it, and ask an easier question.\n"
     "- Base questions and grading only on the passages. Keep it short and encouraging."
 )
 
 SUMMARY_RULES = (
-    "Jak asked about one of his own materials, \"{title}\". Below are its section headings and "
+    "The learner asked about one of the materials, \"{title}\". Below are its section headings and "
     "numbered passages spread evenly across the whole material. Answer from them (for a summary: "
     "the main topics in order and the key ideas), citing passages inline like [1] or [2][3]. "
-    "Cite only numbers listed below. These passages are from the material he asked about, so do "
-    "not say his notes don't cover it; if parts seem to be missing from the excerpts, say the "
+    "Cite only numbers listed below. These passages are from the material they asked about, so do "
+    "not say their notes don't cover it; if parts seem to be missing from the excerpts, say the "
     "answer is based on excerpts."
 )
 
-FOCUS_NOTE = "The passages below all come from \"{title}\", the material he is asking about."
+FOCUS_NOTE = "The passages below all come from \"{title}\", the material they is asking about."
 
 PENDING_RULES = (
-    "Jak asked about \"{title}\", one of his materials, but its text is still being prepared for "
+    "The learner asked about \"{title}\", one of the materials, but its text is still being prepared for "
     "the tutor. Say so in one sentence and suggest asking again in a minute; then answer generally "
     "if you can."
 )
 
 TUTOR_EMPTY = (
     "Tutor mode is on, but there are no notes{scope} to quiz from. Say so in one sentence and "
-    "offer to quiz him from general knowledge instead."
+    "offer to quiz them from general knowledge instead."
 )
 
 

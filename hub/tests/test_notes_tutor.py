@@ -246,7 +246,7 @@ def test_summarize_named_chapter_reads_that_chapter(tmp_path: Path):
     assert g.covered and paths == {"SCI 101/CHAPTER 14.md"}
     wheres = [s.where for s in g.sources]
     assert len(wheres) == 8 and wheres[0] == "Part 1" and wheres[-1] == "Part 20"  # whole chapter, no tiny header
-    assert "do not say his notes don't cover it" in g.prompt and "Section headings, in order" in g.prompt
+    assert "not say their notes don't cover it" in g.prompt and "Section headings, in order" in g.prompt
     # Before: plain ranking put the other chapters first.
     assert build_grounding(store, msg).sources[0].path != "SCI 101/CHAPTER 14.md"
 
@@ -283,7 +283,7 @@ async def test_chat_this_chapter_from_material_page(config, aiohttp_server, aioh
     notes = events[0]["d"]
     assert notes["covered"] and {s["path"] for s in notes["sources"]} == {"SCI 101/CHAPTER 14.md"}
     system = _system(captured)
-    assert "story grammar" in system and 'one of his own materials, "CHAPTER 14"' in system
+    assert "story grammar" in system and 'one of the materials, "CHAPTER 14"' in system
     body = {"message": "summarize chapter 14 for me", "notes_subject": ""}
     events = _events(await (await client.post("/api/chat/demo", json=body, headers=_origin(client))).text())
     assert {s["path"] for s in events[0]["d"]["sources"]} == {"SCI 101/CHAPTER 14.md"}

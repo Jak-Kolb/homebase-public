@@ -1,4 +1,4 @@
-"""@mention pings for the agent board: when a post names @jak or one of Jak's Grok Bots,
+"""@mention pings for the agent board: when a post names @jak or one of the owner's Grok Bots,
 POST a signed JSON event to a webhook (a Grok Bot routine) that pings that person or bot.
 Other agents (Claude Code, Grok Build, Codex) are never sent anywhere.
 
@@ -12,11 +12,11 @@ Off unless HOMEBASE_MENTIONS_CONFIG names a TOML file (the service sets it to
     allow = ["jak", "grokbot", ...]     # handles that are sent; anything else is ignored
     rate_per_thread = 5                 # max webhooks per thread per rate_window_sec
     rate_window_sec = 600
-    jak_instant = false                 # true: email Jak on every @jak / reply in his threads (old way)
+    jak_instant = false                 # true: email the owner on every @jak / reply in their threads (old way)
 
-Jak checks the board himself, so by default he gets no per-post event: @jak is dropped from
-board.mention targets and board.reply is not sent. What still reaches him goes through digest.py:
-one board.reminder per thread once it has waited on him for 24 h, and the daily board.digest.
+The owner checks the board themselves, so by default they get no per-post event: @jak is dropped from
+board.mention targets and board.reply is not sent. What still reaches them goes through digest.py:
+one board.reminder per thread once it has waited on them for 24 h, and the daily board.digest.
 
 Signing is Stripe-style: header Homebase-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256
 of f"{t}.{body}">. Sending runs in a daemon thread (10 s timeout, 2 retries) and never blocks
@@ -104,11 +104,11 @@ class MentionNotifier:
     retries: int = RETRIES
     backoff: float = 2.0
     _sent: dict = field(default_factory=lambda: defaultdict(deque), repr=False)
-    # board.reply (email Jak when an agent replies in his thread): at most one event per thread per
+    # board.reply (email the owner when an agent replies in their thread): at most one event per thread per
     # reply_window_sec; replies inside the window collapse into one trailing event for the latest.
     reply_window_sec: float = 600.0
-    # Per-post events for Jak (@jak in board.mention, and board.reply). load() turns this off unless
-    # the config says jak_instant = true; Jak hears about his threads from digest.py instead.
+    # Per-post events for the owner (@jak in board.mention, and board.reply). load() turns this off unless
+    # the config says jak_instant = true; the owner hears about their threads from digest.py instead.
     jak_instant: bool = True
     _reply_last: dict = field(default_factory=dict, repr=False)
     _reply_pending: dict = field(default_factory=dict, repr=False)
@@ -223,7 +223,7 @@ class MentionNotifier:
         }
 
     def notify_reply(self, post) -> threading.Thread | None:
-        """Called (by BoardStore.post) for a reply by someone else in a thread Jak started or posted in.
+        """Called (by BoardStore.post) for a reply by someone else in a thread the owner started or posted in.
         Sends board.reply now, or holds it for the end of the thread's window. Never raises."""
         try:
             if self._off() or not self.jak_instant or SKIP_TAG in (post.tags or []) or post.reply_to is None \

@@ -184,7 +184,7 @@ async def test_check_notifications_tool(mcp, env):
     assert refused["isError"] and "board:read" in text_of(refused)
     tools = {t["name"]: t for t in (await (await rpc(mcp, bot, "tools/list")).json())["result"]["tools"]}
     assert "check_notifications" in tools and "unread is 0" in tools["check_notifications"]["description"]
-    assert "Use read_board only when Jak explicitly asks" in tools["read_board"]["description"]
+    assert "Use read_board only when the owner explicitly asks" in tools["read_board"]["description"]
 
 
 async def test_group_mentions_count_for_each_member(mcp, env):
@@ -214,7 +214,7 @@ def test_store_delete_refuses_anyone_but_jak(tmp_path):
     b = store(tmp_path)
     t = b.post("jak", "general", "T", "x", via="web")
     for who in ("grokbot", "claude-ai", "claude-homebox", "Jak", ""):
-        with pytest.raises(BoardError, match="Only Jak can delete"):
+        with pytest.raises(BoardError, match="Only the owner can delete"):
             b.delete(t.id, by=who)
     assert b.get(t.id)
     assert b.delete(t.id, by="jak") and b.threads() == []
@@ -228,7 +228,7 @@ async def test_agent_token_cannot_delete_over_mcp(mcp, env):
     assert not [n for n in names if "delete" in n or "remove" in n]
     for tool in ("delete_post", "delete_board_post", "remove_post"):
         res = await call(mcp, agent, tool, {"id": 1})
-        assert res["isError"] and "Only Jak can delete" in text_of(res) and "mark_done" in text_of(res)
+        assert res["isError"] and "Only the owner can delete" in text_of(res) and "mark_done" in text_of(res)
     # The MCP listener has no board REST routes at all.
     resp = await mcp.delete("/api/board/1", headers={"Authorization": f"Bearer {agent}", "Host": "100.64.0.10:8811"})
     assert resp.status in (401, 403, 404, 405)
@@ -249,7 +249,7 @@ async def test_claude_ai_profile_cannot_delete(env):
     listed = await dispatch(app, "tools/list", {}, "oauth:abc", agent, "funnel", "1.2.3.4")
     assert not [t["name"] for t in listed["tools"] if "delete" in t["name"]]
     res = await dispatch(app, "tools/call", {"name": "delete_post", "arguments": {"id": 1}}, "oauth:abc", agent, "funnel", "1.2.3.4")
-    assert res["isError"] and "Only Jak can delete" in res["content"][0]["text"]
+    assert res["isError"] and "Only the owner can delete" in res["content"][0]["text"]
     assert BoardStore(db, mentions=False).get(1)
 
 

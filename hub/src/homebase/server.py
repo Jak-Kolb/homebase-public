@@ -336,8 +336,8 @@ async def api_tool_store_put(request: web.Request) -> web.Response:
 # it exists only for the admin account, which owns the notes library.
 NOTES_CHAT_ID = "notes"
 NOTES_CHAT_PROMPT = (
-    "You are the study assistant on Jak's Materials page, where his notes library lives. Help "
-    "him understand, review, and connect what is in his notes, and quiz him when he asks."
+    "You are the study assistant on the Materials page, where the notes library lives. Help "
+    "them understand, review, and connect what is in the notes, and quiz them when they ask."
 )
 
 
@@ -747,7 +747,7 @@ async def api_board_mentionables(request: web.Request) -> web.Response:
 async def api_board_post(request: web.Request) -> web.Response:
     require_admin(request)
     body = await _board_json(request)
-    if "author" in body:  # posts from this page are always Jak's; nobody picks their author
+    if "author" in body:  # posts from this page are always the owner's; nobody picks their author
         return _board_error(BoardError("author is set by the server and cannot be supplied."))
     try:
         post = await asyncio.to_thread(
@@ -783,7 +783,7 @@ async def api_board_update(request: web.Request) -> web.Response:
 
 async def api_board_delete(request: web.Request) -> web.Response:
     require_admin(request)
-    if not await asyncio.to_thread(lambda: request.app[BOARD].delete(_post_id(request), by=board_mod.OWNER)):  # admin = Jak
+    if not await asyncio.to_thread(lambda: request.app[BOARD].delete(_post_id(request), by=board_mod.OWNER)):  # admin = the owner
         return web.json_response({"error": "no such post"}, status=404)
     return web.json_response({"ok": True})
 

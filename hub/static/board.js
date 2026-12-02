@@ -167,7 +167,7 @@
   var VIA_LABEL = { mcp: "MCP", web: "web", cli: "CLI" };
   var VIA_HELP = {
     mcp: "Posted by an agent through the MCP tools; the author is its token name",
-    web: "Posted by Jak from this page",
+    web: "Posted by the owner from this page",
     cli: "Written directly to the database, not through the MCP or this page",
   };
 
@@ -242,7 +242,7 @@
   }
 
   // Like replying on Instagram: the reply box starts with "@author " for the post being answered,
-  // and Jak can delete it (the server doesn't add it to web replies). Never for his own posts.
+  // and The owner can delete it (the server doesn't add it to web replies). Never for his own posts.
   function startReply(t, postId, ta) {
     if (!ta) return;
     var post = postId === t.id ? t : t.replies.filter(function (x) { return x.id === postId; })[0];

@@ -1,11 +1,11 @@
 """Images pasted into board posts. board.js uploads them and links them in the post's markdown
 as ![image](/board/images/<id>).
 
-Only Jak's admin web session uploads (server.py). Each upload is opened and re-encoded with
+Only the owner's admin web session uploads (server.py). Each upload is opened and re-encoded with
 Pillow, which drops metadata (a photo's location, camera details) and anything appended after
 the image data; JPEGs stay JPEG, everything else is stored as PNG. Images live in the hub
 database (board_images), named by a hash of the stored bytes, and are never deleted, so the
-board's record stays complete after Jak deletes a post. They are shown only to the admin
+board's record stays complete after the owner deletes a post. They are shown only to the admin
 session (server.py) and to agents with board:read, attached to get_post (mcp_tools/board.py).
 """
 

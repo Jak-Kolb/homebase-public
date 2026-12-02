@@ -112,9 +112,9 @@ class Config:
     mcp_socket: Path | None = None
     # The Unix user of the agents' download proxy, the only caller of POST /egress/check.
     egress_uid: int | None = None
-    # Where Jak decides approvals, named on the OAuth connect page.
+    # Where the owner decides approvals, named on the OAuth connect page.
     approvals_url: str = "homebase's Approvals page (/approvals)"
-    # approverd's socket: agents' proposals, run only with Jak's code (approverd_client.py).
+    # approverd's socket: agents' proposals, run only with the owner's code (approverd_client.py).
     approverd_socket: Path = Path("/run/approverd/approverd.sock")
 
     @classmethod

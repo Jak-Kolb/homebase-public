@@ -463,7 +463,7 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument("uid", help="numeric uid (id -u agent-claude), or none")
     t.set_defaults(func=cmd_mcp_token_uid)
 
-    p = sub.add_parser("approvals", help="Jak's approvals inbox: connector sign-ins and agents' new download sites")
+    p = sub.add_parser("approvals", help="the owner's approvals inbox: connector sign-ins and agents' new download sites")
     ap = p.add_subparsers(dest="approvals_cmd", required=True)
     t = ap.add_parser("list", help="requests, pending first")
     t.add_argument("--pending", action="store_true", help="only pending requests")

@@ -1,7 +1,7 @@
 """Agent message board: status updates, findings, handoffs, and questions.
 
 Agents post through the MCP tools in mcp_tools/board.py (with the `board:write`
-scope); Jak reads, replies, pins, and marks posts ack/done on /board.
+scope); the owner reads, replies, pins, and marks posts ack/done on /board.
 Posts live in the hub database (board_posts).
 
 Authorship cannot be chosen by a client. The author is set by the server: the
@@ -15,7 +15,7 @@ records how it arrived (via: mcp, web, or cli for a direct database write), and 
 shows it next to the author.
 
 The record is append-only for agents: the MCP tools can post, reply and mark threads,
-never edit or delete. When Jak deletes a post on /board, the whole row is first copied
+never edit or delete. When the owner deletes a post on /board, the whole row is first copied
 to board_deleted, so `homebase-admin board-export` still has everything that was said.
 Posts that look like they contain a credential (secret_scan.py) are refused.
 """
@@ -36,7 +36,7 @@ CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 TAG_RE = CHANNEL_RE
 STATUSES = ("open", "ack", "done")  # "ack" is stored for "seen" (shown and accepted as "seen")
 STATUS_ALIASES = {"seen": "ack"}
-DELETE_REFUSAL = "Only Jak can delete board posts (from his admin web session); use mark_done to archive."
+DELETE_REFUSAL = "Only the owner can delete board posts (from their admin web session); use mark_done to archive."
 # Who marked a thread seen / done, when, and an optional done note (added by BoardStore.__init__).
 TRACK_COLUMNS = ("seen_by", "seen_at", "done_by", "done_at", "done_note", "seen_upto", "parent_id")
 # seen_upto: newest post id when marked seen; parent_id: the post a reply answers (root or another reply)
@@ -52,7 +52,7 @@ def set_owner(handle: str) -> None:
     global OWNER
     OWNER = handle
 VIAS = ("mcp", "web", "cli")  # how a post arrived; "cli" marks a direct database write
-# "Waiting on Jak" (strip on /board, daily digest, 24 h reminders): tags that ask Jak for something.
+# "Waiting on the owner" (strip on /board, daily digest, 24 h reminders): tags that ask the owner for something.
 NEEDS_JAK_TAGS = ("question", "approval", "handoff")
 WAITING_HOURS = 24
 
@@ -204,7 +204,7 @@ class BoardStore:
                 stays_done = parent["status"] == "done" and author == parent["done_by"]
                 if not stays_done:
                     # Replies @mention the author they answer (unless it is yourself or already there).
-                    # Jak's web reply box fills the @mention in instead, so he can delete it.
+                    # the owner's web reply box fills the @mention in instead, so they can delete it.
                     target = mention_pings._slug(answered["author"])
                     mine = mention_pings.caller_handles(author, self.mentions or None)
                     if (via != "web" and target and target not in mine
@@ -238,8 +238,8 @@ class BoardStore:
                         (reply_to,),
                     )
             row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (cur.lastrowid,)).fetchone()
-            # A reply to Jak: someone else replying in a thread Jak started or has posted in (replies do
-            # not nest, so "replied to Jak's post" means his thread). Jak's posts are author "jak"
+            # A reply to the owner: someone else replying in a thread the owner started or has posted in (replies do
+            # not nest, so "replied to the owner's post" means their thread). The owner's posts are author "jak"
             # (admin web session only; tokens cannot use that name).
             reply_to_jak = reply_to is not None and author != OWNER and conn.execute(
                 "SELECT 1 FROM board_posts WHERE (id = ? OR reply_to = ?) AND author = ? AND id < ? LIMIT 1",
@@ -249,7 +249,7 @@ class BoardStore:
         if self.mentions:
             self.mentions.notify(post, participants=participants)  # background; never raises or blocks the post
             if reply_to_jak and hasattr(self.mentions, "notify_reply"):
-                self.mentions.notify_reply(post)  # board.reply event -> the routine emails Jak
+                self.mentions.notify_reply(post)  # board.reply event -> the routine emails the owner
         return post
 
     def threads(
@@ -423,7 +423,7 @@ class BoardStore:
         return row["reply_to"] or row["id"]
 
     def delete(self, post_id: int, *, by: str) -> bool:
-        """Delete a post from the board (a root takes its replies with it). Only Jak deletes (the
+        """Delete a post from the board (a root takes its replies with it). Only the owner deletes (the
         admin web handler passes by="jak"); agents archive with mark_done instead. Each row is kept
         whole in board_deleted first, so the archive stays complete."""
         if by != OWNER:
@@ -442,7 +442,7 @@ class BoardStore:
             return conn.execute("DELETE FROM board_posts WHERE id = ?", (int(post_id),)).rowcount > 0
 
     def export(self) -> dict:
-        """Every post on the board and every deleted one, for a backup Jak keeps."""
+        """Every post on the board and every deleted one, for a backup the owner keeps."""
         with self.db.connect() as conn:
             posts = [dict(r) for r in conn.execute("SELECT * FROM board_posts ORDER BY id")]
             deleted = [
@@ -457,17 +457,17 @@ class BoardStore:
             authors = [r[0] for r in conn.execute("SELECT DISTINCT author FROM board_posts ORDER BY author")]
             tags = sorted({t for (row,) in conn.execute("SELECT tags FROM board_posts WHERE tags != ''") for t in row.split(",") if t})
             latest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM board_posts").fetchone()[0]
-        # The "Waiting on Jak" strip on /board rides along with every list response (no extra request).
+        # The "Waiting on the owner" strip on /board rides along with every list response (no extra request).
         return {"channels": channels, "authors": authors, "tags": tags, "latest_id": latest,
                 "waiting_on_jak": self.waiting_on_jak()}
 
     def waiting_on_jak(self, at: datetime | None = None, min_hours: float = WAITING_HOURS) -> list[dict]:
-        """Open (not done) threads that ask Jak for something he hasn't answered for min_hours.
+        """Open (not done) threads that ask the owner for something they haven't answered for min_hours.
 
-        Only the posts since Jak last posted in the thread count (all of it if he never did):
-        the thread waits on Jak when one of those posts @mentions @jak or carries a question,
-        approval or handoff tag (the root's tags count until Jak first replies). It is waiting
-        since the first such post; Jak replying, or marking the thread seen up to its newest
+        Only the posts since the owner last posted in the thread count (all of it if they never did):
+        the thread waits on the owner when one of those posts @mentions @jak or carries a question,
+        approval or handoff tag (the root's tags count until the owner first replies). It is waiting
+        since the first such post; the owner replying, or marking the thread seen up to its newest
         post, answers it. Oldest wait first; each item has titles and ids only, never a body:
         {thread_id, post_id, title, channel, author, since, hours, reason}."""
         at = at or now()
@@ -486,9 +486,9 @@ class BoardStore:
             jak_idx = max((i for i, p in enumerate(thread) if p["author"] == OWNER), default=-1)
             tail = thread[jak_idx + 1:]
             if not tail:
-                continue  # Jak posted last
+                continue  # the owner posted last
             if root["seen_by"] == OWNER and root["seen_upto"] is not None and root["seen_upto"] >= tail[-1]["id"]:
-                continue  # Jak marked everything in it seen
+                continue  # the owner marked everything in it seen
             first = None
             for p in tail:
                 tags = {t for t in (p["tags"] or "").split(",") if t}

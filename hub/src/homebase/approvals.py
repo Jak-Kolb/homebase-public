@@ -1,15 +1,15 @@
-"""Jak's approvals inbox: requests that only the admin can grant.
+"""the owner's approvals inbox: requests that only the admin can grant.
 
 Two kinds of request arrive here from callers that can't approve anything themselves:
 - oauth: a claude.ai connector asking to connect (oauth.py). The connect page names the
-  request number; Jak approves it on /approvals (or with homebase-admin approvals), then
+  request number; the owner approves it on /approvals (or with homebase-admin approvals), then
   presses Continue on the connect page.
 - egress: an agent's download proxy hit the size limit with a site beyond its built-in
   allowlist (any site may be read; a large download or upload needs approval). The proxy
-  asks with POST /egress/check on the socket door (mcp_server.py). Jak allows the site for an
+  asks with POST /egress/check on the socket door (mcp_server.py). the owner allows the site for an
   hour, a day, or always, for that agent or for every agent; then it has no limit.
 
-Deciding needs an admin web session (server.py) or the admin CLI, which only Jak can run.
+Deciding needs an admin web session (server.py) or the admin CLI, which only the owner can run.
 Requests are deduplicated by key, so a retrying agent bumps one request instead of
 filling the inbox.
 """
@@ -104,7 +104,7 @@ class ApprovalStore:
         With file=False (the proxy only checking), anything else is ("limited", None) and
         nothing is filed. With file=True (a size limit was hit): ("pending", id) after filing or
         bumping a request, or ("denied", id) while a recent denial holds. An expired approval or
-        a lapsed denial asks Jak again."""
+        a lapsed denial asks the owner again."""
         host = check_host(host)
         ts = now()
         stamp = iso(ts)
@@ -136,7 +136,7 @@ class ApprovalStore:
             )
             return "pending", row["id"]
 
-    # ------------------------------------------------------------- deciding (Jak only)
+    # ------------------------------------------------------------- deciding (the owner only)
 
     def list(self, status: str | None = None, limit: int = 100) -> list[Approval]:
         where, args = "", []
@@ -225,7 +225,7 @@ class ApprovalStore:
         return {"host": host, "agent": target, "until": iso(ts + span) if span else None}
 
     def blocks(self) -> list[Approval]:
-        """Sites whose large transfers Jak denied and that are still refused (DENY_HOLD)."""
+        """Sites whose large transfers the owner denied and that are still refused (DENY_HOLD)."""
         with self.db.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM approvals WHERE kind = 'egress' AND status = 'denied' AND decided_at > ?"
@@ -235,7 +235,7 @@ class ApprovalStore:
         return [_approval(r) for r in rows]
 
     def lift_block(self, approval_id: int) -> bool:
-        """Forget a denial: the site is limited again, and a new large transfer asks Jak afresh."""
+        """Forget a denial: the site is limited again, and a new large transfer asks the owner afresh."""
         with self.db.transaction() as conn:
             return conn.execute(
                 "DELETE FROM approvals WHERE id = ? AND kind = 'egress' AND status = 'denied'", (int(approval_id),)

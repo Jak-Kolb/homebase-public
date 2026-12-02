@@ -2,7 +2,7 @@
 
 The main hub log records only the tool name, caller, outcome and duration. This file
 also keeps the arguments (search terms, note paths), result counts, and the door and
-client IP of each call, for the owner to read if he wants. Requests from outside an
+client IP of each call, for the owner to read if they want. Requests from outside an
 agent's binding get an "outside_binding" entry too (allowed on honor, or refused). Turn
 it on with HOMEBASE_MCP_AUDIT_LOG=<path>; it rotates to <path>.1 .. <path>.<backups>
 when it passes max_bytes.

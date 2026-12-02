@@ -51,7 +51,7 @@ GENERIC_TUTOR = (
     "reasons, numbers, or sources."
 )
 
-CHAT_DISABLED_MESSAGE = "Chat is turned off right now while Jak uses the PC."
+CHAT_DISABLED_MESSAGE = "Chat is turned off right now while the owner uses the computer."
 CHAT_DISABLED_FLAG = "chat_disabled"
 NOT_CONFIGURED_MESSAGE = ("Ask isn't set up yet. The admin sets a model with HOMEBASE_LLM_URL and HOMEBASE_LLM_MODEL "
                           "(any OpenAI-compatible server, such as Ollama).")

@@ -1,15 +1,15 @@
-"""Jak's board email: a daily digest and one 24 h reminder per thread, instead of a ping per post.
+"""the owner's board email: a daily digest and one 24 h reminder per thread, instead of a ping per post.
 
-Jak checks /board himself, so agents' posts no longer email him one by one (mentions.py:
+The owner checks /board themselves, so agents' posts no longer email them one by one (mentions.py:
 jak_instant = false). Two scheduled jobs (systemd user timers, see systemd/) cover the rest:
 
     python -m homebase.digest digest     daily ~7:30 America/New_York: one board.digest event
     python -m homebase.digest remind     hourly 9:00-21:00: one board.reminder event listing threads
-                                          that have just passed 24 h waiting on Jak, each thread once
+                                          that have just passed 24 h waiting on the owner, each thread once
     python -m homebase.digest preview    print the digest, send nothing
 
 Both go out as signed events on the @mention webhook (mentions.toml), so the Grok Bot routine that
-already emails Jak from user@example.com can send them. The webhook payload is kept tiny (type,
+already emails the owner from user@example.com can send them. The webhook payload is kept tiny (type,
 digest_id, subject, a short summary — well under 1 KB) because the routine's webhook input is size-
 truncated. The full subject, text and html are stored under that digest_id (last 30, in the hub DB)
 and the routine fetches them with the homebase-notes MCP tool get_digest.
@@ -45,7 +45,7 @@ log = logging.getLogger("homebase.digest")
 
 TO = "user@example.com"
 try:
-    TZ = ZoneInfo("America/New_York")  # Jak's time (Eastern)
+    TZ = ZoneInfo("America/New_York")  # the owner's time (Eastern)
 except ZoneInfoNotFoundError:  # no tz database on the box
     TZ = timezone(timedelta(hours=-5))
 RESULT_TAGS = ("result", "results", "finding", "findings", "handoff")
@@ -67,7 +67,7 @@ INSTALL_RE = re.compile(
     re.I,
 )
 SENT_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
-# Signals that a sentence is actually asking Jak to do something, not just mentioning him.
+# Signals that a sentence is actually asking the owner to do something, not just mentioning them.
 REQUEST_RE = re.compile(
     r"\b(please|can you|could you|would you|ok to|okay to|need you|do you want|should we|shall I|"
     r"your call|run bash|approve or|gpu idle)\b",
@@ -174,12 +174,12 @@ def _body_of(post) -> str:
 #       True if ANY of: it is an Approvals-inbox request or an approverd proposal;
 #       any post in the thread is tagged approval, blocked, or blocker (or the
 #       waiting reason is #approval); the title or unanswered ask looks like an
-#       install/deploy/run-this command; or the thread has been waiting on Jak
+#       install/deploy/run-this command; or the thread has been waiting on the owner
 #       for 72 hours or more (stalled).
 #       Sort: blocked, then approvals/proposals, then install commands, then
 #       stalled threads, then the rest; oldest wait first inside each group.
 #
-#   (b) Needs you soon — everything else waiting on Jak (the /board strip rule:
+#   (b) Needs you soon — everything else waiting on the owner (the /board strip rule:
 #       @jak, or a question / approval / handoff tag, unanswered for 24h+),
 #       oldest wait first.
 #
@@ -193,7 +193,7 @@ def _body_of(post) -> str:
 
 
 def _is_install(title: str, ask: str, bodies: list[str]) -> bool:
-    """True only if the title, the extracted ask, or a sentence that is actually asking Jak
+    """True only if the title, the extracted ask, or a sentence that is actually asking the owner
     looks like an install/deploy command — not if some later status post merely mentions install.sh."""
     if any(INSTALL_RE.search(s or "") for s in (title, ask)):
         return True
@@ -237,13 +237,13 @@ def _now_rank(item: dict) -> tuple:
 
 
 def _ask_score(sentence: str) -> int:
-    """How much a sentence looks like a real request to Jak. 0 = ignore."""
+    """How much a sentence looks like a real request to the owner. 0 = ignore."""
     s = sentence.strip()
     if not s:
         return 0
     mentions = mention_pings.parse_mentions(s)
     if mentions and board_mod.OWNER not in mentions:
-        return 0  # a question or note for another agent, not Jak
+        return 0  # a question or note for another agent, not the owner
     if re.search(r"\beach of you\b", s, re.I) and board_mod.OWNER not in mentions:
         return 0
     if INCIDENTAL_JAK_RE.search(s) and "?" not in s and not REQUEST_RE.search(s):
@@ -259,7 +259,7 @@ def _ask_score(sentence: str) -> int:
     if addressed and INSTALL_RE.search(s):
         return 4
     if addressed and len(cleaned) >= 80:
-        return 1  # a substantial note to Jak, not a short ping
+        return 1  # a substantial note to the owner, not a short ping
     return 0
 
 
@@ -359,7 +359,7 @@ def _thread_item(board: BoardStore, waiting: dict | None, thread_id: int, at: da
         "blocked": bool(tags & set(BLOCK_TAGS)),
         "status": root.status,
     }
-    # Only the title and posts Jak has not answered count as an install ask — an older
+    # Only the title and posts the owner has not answered count as an install ask — an older
     # root that mentions someone else's install.sh must not bump this thread to "now".
     item["install"] = _is_install(root.title, "", [_body_of(p) for p in unanswered])
     item["ask"] = _ask_line(item, unanswered, since.get("post_id"))
@@ -947,7 +947,7 @@ def digest_event(d: dict, test: bool = False, *, db: Database | None = None) -> 
 
 
 def reminder(db: Database, notifier, at: datetime | None = None) -> dict | None:
-    """The board.reminder event for threads that waited on Jak 24 h+ and were never reminded or digested."""
+    """The board.reminder event for threads that waited on the owner 24 h+ and were never reminded or digested."""
     at = at or now()
     _ensure_table(db)
     done = _reminded(db)
