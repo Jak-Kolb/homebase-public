@@ -9,14 +9,11 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from tests.conftest import origin_for, signup
-from tests.test_mcp import CALLBACK, OWNER, auth_params, hidden_fields, register
 
 from homebase import admin_cli, approvals
 from homebase.approvals import ApprovalError, ApprovalStore, check_host
 from homebase.db import Database
-from homebase.owner_plugin.oauth import APPROVALS
 from homebase.approvals_web import APPROVALS as WEB_APPROVALS
-from tests.test_mcp import env, mcp  # noqa: F401  (the OAuth app fixtures)
 
 
 @pytest.fixture
@@ -92,39 +89,6 @@ async def connect_page(mcp, verifier="v" * 50):
     page = await mcp.get("/authorize", params=auth_params(client_id, verifier), headers=OWNER)
     html = await page.text()
     return {**hidden_fields(html), "decision": "approve"}, int(re.search(r"request #(\d+)", html).group(1))
-
-
-async def test_connector_needs_jaks_approval_and_it_works_once(mcp):
-    fields, req = await connect_page(mcp)
-    store = mcp.app[APPROVALS]
-    assert store.get(req).kind == "oauth" and store.get(req).requester == "claude.ai"
-    store.decide(req, "approve")
-    first = await mcp.post("/authorize", data=fields, headers=OWNER, allow_redirects=False)
-    assert first.status == 303 and "code=" in first.headers["Location"]
-    assert store.get(req).status == "used"
-    again = await mcp.post("/authorize", data=fields, headers=OWNER, allow_redirects=False)
-    assert again.status == 400 and "Already used" in await again.text()
-
-
-async def test_denied_connector_goes_back_with_access_denied(mcp):
-    fields, req = await connect_page(mcp)
-    mcp.app[APPROVALS].decide(req, "deny")
-    resp = await mcp.post("/authorize", data=fields, headers=OWNER, allow_redirects=False)
-    assert resp.status == 303
-    query = parse_qs(urlparse(resp.headers["Location"]).query)
-    assert resp.headers["Location"].startswith(CALLBACK) and query["error"] == ["access_denied"]
-
-
-async def test_forged_owner_headers_alone_get_no_code(mcp):
-    """A local process can send the tailnet identity headers itself; that only files a request."""
-    fields, req = await connect_page(mcp)
-    for _ in range(3):
-        resp = await mcp.post("/authorize", data=fields, headers=OWNER, allow_redirects=False)
-        assert resp.status == 200 and "Not approved yet" in await resp.text()
-    assert mcp.app[APPROVALS].get(req).status == "pending"
-
-
-# ----------------------------------------------------------------- admin page and CLI
 
 
 async def test_admin_page_and_api(client, app):

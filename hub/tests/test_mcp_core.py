@@ -6,14 +6,13 @@ from homebase.api_tokens import create_token, load_agent
 from homebase.db import Database
 from homebase.mcp_server import make_mcp_app
 from homebase.notes import NotesStore
-from tests.test_mcp_tokens import make_cfg
+from tests.mcp_helpers import make_cfg
 
 LOCAL = "127.0.0.1:8811"
 
 
 def core_cfg(tmp_path):
-    return replace(make_cfg(tmp_path), plugins=(), mcp_public_url="", mcp_owner_login="", mcp_on=True,
-                   mcp_extra_hosts=())
+    return make_cfg(tmp_path)
 
 
 async def rpc(client, token, method, host=LOCAL):

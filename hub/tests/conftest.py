@@ -3,8 +3,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-# Until the owner plugin moves to the private repo, its tests run here with it loaded.
-os.environ.setdefault("HOMEBASE_PLUGINS", "homebase.owner_plugin")
+# The core is tested without plugins (tests/test_plugins.py loads the example one).
+os.environ.pop("HOMEBASE_PLUGINS", None)
 
 import pytest
 

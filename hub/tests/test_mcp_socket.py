@@ -9,7 +9,7 @@ from pathlib import Path
 import aiohttp
 import pytest
 from aiohttp import web
-from tests.test_mcp_tokens import TAILNET, make_cfg
+from tests.mcp_helpers import LOOPBACK as TAILNET, make_cfg
 
 from homebase import admin_cli
 from homebase.api_tokens import (
@@ -89,7 +89,7 @@ async def test_mapped_user_is_its_agent_and_a_copied_token_changes_nothing(door)
 async def test_socket_door_must_be_in_the_binding(door):
     db = door["db"]
     map_me(db, "claude-homebox")
-    set_binding(db, "claude-homebox", ["tailnet"])
+    set_binding(db, "claude-homebox", ["loopback"])
     resp = await rpc(door["unix"], "tools/list")
     assert resp.status == 403 and (await resp.json())["error"] == "outside_binding"
 

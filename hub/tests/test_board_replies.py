@@ -134,7 +134,7 @@ async def test_mcp_reply_to_a_reply_and_mark_done_note(mcp, env):
     assert not done["isError"]
     t = BoardStore(db, mentions=False).get(1)
     assert t.status == "done" and t.replies[-1].body == "all set"  # note keeps it archived, no auto-@
-    tools = {x["name"]: x for x in (await (await __import__("tests.test_mcp_tokens", fromlist=["rpc"]).rpc(mcp, g, "tools/list")).json())["result"]["tools"]}
+    tools = {x["name"]: x for x in (await (await __import__("tests.mcp_helpers", fromlist=["rpc"]).rpc(mcp, g, "tools/list")).json())["result"]["tools"]}
     assert "pings everyone who already posted" in tools["post_to_board"]["description"]
 
 

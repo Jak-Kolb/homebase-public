@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tests.conftest import origin_for, signup
 from tests.test_board import BOARD, call, env, mcp, text_of  # noqa: F401  (fixtures)
-from tests.test_mcp_tokens import rpc
+from tests.mcp_helpers import rpc
 
 from homebase.api_tokens import create_token
 from homebase.board import BoardError, BoardStore
