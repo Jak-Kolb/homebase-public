@@ -578,3 +578,20 @@ async def test_api_backend_keeps_page_context(
     assert "Pair sum" in system
     assert "find two indices" in system
     assert captured["auth"] == "Bearer AIza-test-key-0001"
+
+
+async def test_ask_without_a_model_says_how_to_set_it_up(config, aiohttp_client):
+    client = await aiohttp_client(make_app(replace(config, llm_url="", llm_model="")))
+    await _as(client, "alice", "1111")
+    resp = await client.post("/api/chat/demo", json={"message": "hi"}, headers=_origin(client))
+    assert resp.status == 503
+    assert "HOMEBASE_LLM_URL" in (await resp.json())["error"]
+
+
+async def test_no_api_key_sends_no_authorization(config, tmp_path, aiohttp_server, aiohttp_client):
+    server, captured = await _stub_server(aiohttp_server)
+    cfg = replace(config, llm_url=str(server.make_url("/v1/chat/completions")), llm_key_file=tmp_path / "none")
+    client = await aiohttp_client(make_app(cfg))
+    await _as(client, "alice", "1111")
+    assert (await client.post("/api/chat/demo", json={"message": "hi"}, headers=_origin(client))).status == 200
+    assert captured["auth"] is None

@@ -50,6 +50,7 @@ def make_cfg(tmp_path: Path, **overrides) -> Config:
         mcp_public_url=PUBLIC,
         mcp_owner_login="owner@example.com",
         mcp_extra_hosts=(TAILNET_HOST, "127.0.0.1:8811"),
+        llm_model="osgilai",
     )
     return replace(cfg, **overrides)
 

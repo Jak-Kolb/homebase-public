@@ -6,9 +6,9 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_BIND_HOST = "100.64.0.10"
+DEFAULT_BIND_HOST = "127.0.0.1"  # local only; reaching it from elsewhere is opt-in
 DEFAULT_BIND_PORT = 8080
-DEFAULT_ALLOWED_HOSTS = "100.64.0.10,homebox.example.ts.net,homebox,homebase.example.com"
+DEFAULT_ALLOWED_HOSTS = "127.0.0.1,localhost"
 COOKIE_NAME = "homebase_session"
 SESSION_TTL_SEC = 14 * 24 * 3600
 
@@ -28,9 +28,11 @@ MAX_IP_FAILURES = 20
 IP_WINDOW_SEC = 600
 IP_LOCK_SEC = 600
 
-DEFAULT_LLM_URL = "http://100.64.0.10:8800/v1/chat/completions"
-DEFAULT_LLM_KEY_FILE = Path.home() / ".config" / "homebox_llm_api" / "api_key"
-DEFAULT_LLM_MODEL = "osgilai"
+# No model until one is configured: Ask stays off. Any OpenAI-compatible chat/completions URL works
+# (Ollama: http://127.0.0.1:11434/v1/chat/completions).
+DEFAULT_LLM_URL = ""
+DEFAULT_LLM_KEY_FILE = Path.home() / ".config" / "homebase" / "llm_api_key"  # optional (Ollama needs none)
+DEFAULT_LLM_MODEL = ""
 DEFAULT_LLM_TIMEOUT_SEC = 300.0
 # The Ask panel's API backend (Gemini, OpenAI, or xAI). Separate from the local gateway key.
 DEFAULT_API_SETTINGS = Path.home() / ".config" / "homebase" / "chat_api.json"
@@ -79,7 +81,7 @@ class Config:
     tls_cert: Path | None = None
     tls_key: Path | None = None
     tls_port: int = 443
-    tls_hostnames: frozenset[str] = frozenset({"homebase.example.com"})
+    tls_hostnames: frozenset[str] = frozenset()
     tls_bind: str | None = None
     tls_proxy_protocol: bool = False
     notes_dir: Path | None = None
@@ -122,7 +124,7 @@ class Config:
             extra_dirs = tuple(Path(part).expanduser().resolve() for part in extra_raw.split(",") if part.strip())
         else:
             extra_dirs = (default_data / "tool_content",)
-        tls_hosts = os.environ.get("HOMEBASE_TLS_HOSTNAMES", "homebase.example.com")
+        tls_hosts = os.environ.get("HOMEBASE_TLS_HOSTNAMES", "")
         tls_bind_raw = os.environ.get("HOMEBASE_TLS_BIND", "").strip()
         return cls(
             bind_host=os.environ.get("HOMEBASE_BIND", DEFAULT_BIND_HOST),

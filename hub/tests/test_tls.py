@@ -68,7 +68,7 @@ def test_tls_disabled_by_default(monkeypatch, tmp_path):
     assert cfg.tls_key is None
     assert cfg.tls_enabled is False
     assert cfg.tls_port == 443
-    assert cfg.tls_hostnames == frozenset({"homebase.example.com"})
+    assert cfg.tls_hostnames == frozenset()
     assert cfg.tls_bind is None
     assert cfg.tls_proxy_protocol is False
     assert tls_listen_host(cfg, "100.64.0.10") == "100.64.0.10"

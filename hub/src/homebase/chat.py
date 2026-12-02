@@ -53,6 +53,8 @@ GENERIC_TUTOR = (
 
 CHAT_DISABLED_MESSAGE = "Chat is turned off right now while Jak uses the PC."
 CHAT_DISABLED_FLAG = "chat_disabled"
+NOT_CONFIGURED_MESSAGE = ("Ask isn't set up yet. The admin sets a model with HOMEBASE_LLM_URL and HOMEBASE_LLM_MODEL "
+                          "(any OpenAI-compatible server, such as Ollama).")
 
 
 def chat_disabled_path(cfg: Config) -> Path:
@@ -751,8 +753,8 @@ async def post_chat(
         else:
             url = cfg.llm_url
             key = _read_api_key(cfg.llm_key_file)
-            if not key:
-                return _json_error("Chat isn't configured on this server.", 503)
+            if not url or not cfg.llm_model:
+                return _json_error(NOT_CONFIGURED_MESSAGE, 503)
             payload = {
                 "model": cfg.llm_model,
                 "stream": True,
@@ -769,7 +771,7 @@ async def post_chat(
                 url,
                 json=payload,
                 headers={
-                    "Authorization": f"Bearer {key}",
+                    **({"Authorization": f"Bearer {key}"} if key else {}),
                     "Content-Type": "application/json",
                     "Accept": "text/event-stream",
                 },
