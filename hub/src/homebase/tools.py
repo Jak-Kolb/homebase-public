@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import importlib
 import importlib.util
 import sys
@@ -124,7 +126,9 @@ def _parse_tool(directory: Path, toml_path: Path) -> Tool:
         raise ToolError(f"{toml_path}: name is required")
 
     root = data.get("root")
-    root_path = Path(str(root)).expanduser()
+    # ~ and $VARIABLES are expanded, so a tool can point at a checkout configured per machine
+    # (e.g. root = "$HOMEBASE_STUDY_APP_ROOT").
+    root_path = Path(os.path.expandvars(str(root))).expanduser()
     if not root_path.is_absolute():
         root_path = (directory / root_path).resolve()
     else:
