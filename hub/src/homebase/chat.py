@@ -58,7 +58,8 @@ NOT_CONFIGURED_MESSAGE = ("Ask isn't set up yet. The admin sets a model with HOM
 
 
 def chat_disabled_path(cfg: Config) -> Path:
-    return cfg.data_dir / CHAT_DISABLED_FLAG
+    """The "chat is off" flag file: HOMEBASE_CHAT_OFF_FLAG, or chat_disabled in the data folder."""
+    return cfg.chat_off_flag or cfg.data_dir / CHAT_DISABLED_FLAG
 
 
 def is_chat_disabled(cfg: Config) -> bool:

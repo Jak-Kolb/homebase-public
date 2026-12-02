@@ -595,3 +595,14 @@ async def test_no_api_key_sends_no_authorization(config, tmp_path, aiohttp_serve
     await _as(client, "alice", "1111")
     assert (await client.post("/api/chat/demo", json={"message": "hi"}, headers=_origin(client))).status == 200
     assert captured["auth"] is None
+
+
+def test_chat_off_flag_can_live_elsewhere(config, tmp_path):
+    from homebase.chat import is_chat_disabled
+
+    flag = tmp_path / "elsewhere" / "chat_disabled"
+    cfg = replace(config, chat_off_flag=flag)
+    assert not is_chat_disabled(cfg)
+    flag.parent.mkdir()
+    flag.write_text("")
+    assert is_chat_disabled(cfg)

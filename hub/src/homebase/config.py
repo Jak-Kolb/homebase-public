@@ -97,6 +97,7 @@ class Config:
     mcp_public_url: str | None = None
     # The owner's own instructions for agents, added after the built-in ones (read on each connect).
     agent_instructions_file: Path | None = None
+    chat_off_flag: Path | None = None  # another flag file that turns chat off (HOMEBASE_CHAT_OFF_FLAG)
     trusted_proxies: tuple = ()  # networks whose forwarded headers are believed (HOMEBASE_TRUSTED_PROXIES)
     owner_handle: str = "owner"  # the owner's name on the board (their web posts, @mentions)
     mcp_on: bool = False
@@ -162,6 +163,7 @@ class Config:
             notes_dir=_optional_path_from_env("HOMEBASE_NOTES_DIR"),
             mcp_public_url=os.environ.get("HOMEBASE_MCP_PUBLIC_URL", "").strip().rstrip("/") or None,
             agent_instructions_file=_optional_path_from_env("HOMEBASE_AGENT_INSTRUCTIONS"),
+            chat_off_flag=_optional_path_from_env("HOMEBASE_CHAT_OFF_FLAG"),
             trusted_proxies=_networks(os.environ.get("HOMEBASE_TRUSTED_PROXIES", "")),
             owner_handle=os.environ.get("HOMEBASE_OWNER_HANDLE", "owner").strip().lower() or "owner",
             mcp_on=_env_flag("HOMEBASE_MCP"),
