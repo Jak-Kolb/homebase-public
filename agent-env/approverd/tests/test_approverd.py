@@ -374,3 +374,24 @@ def test_agent_withdraws_only_its_own_pending_proposal(env):
         svc.withdraw(CLAUDE, p.id)
     with pytest.raises(Refused, match="not pending"):
         svc.approve(OWNER, p.id, p.fingerprint, code_now(svc))
+
+
+def test_newer_push_supersedes_the_older_one_it_contains(repos):
+    svc, remote, shared = repos
+    old = svc.submit(CLAUDE, "push", {"repo": "openrepo", "ref": "agent/claude/x", "branch": "main"})
+    (shared / "a.txt").write_text("three\n")
+    git("commit", "-q", "-am", "third", cwd=shared)
+    other_branch = svc.submit(CLAUDE, "push", {"repo": "openrepo", "ref": "agent/claude/x", "branch": "other"})
+    new = svc.submit(CLAUDE, "push", {"repo": "openrepo", "ref": "agent/claude/x", "branch": "main"})
+    assert svc.get(old.id).status == "cancelled" and f"#{new.id}" in svc.get(old.id).note
+    assert svc.get(other_branch.id).status == "pending"  # another branch: not the same push
+    assert svc.get(new.id).status == "pending"
+
+
+def test_another_agents_push_is_never_superseded(repos):
+    svc, remote, shared = repos
+    theirs = svc.submit(GROK, "push", {"repo": "openrepo", "ref": "agent/claude/x", "branch": "main"})
+    (shared / "a.txt").write_text("four\n")
+    git("commit", "-q", "-am", "fourth", cwd=shared)
+    svc.submit(CLAUDE, "push", {"repo": "openrepo", "ref": "agent/claude/x", "branch": "main"})
+    assert svc.get(theirs.id).status == "pending"

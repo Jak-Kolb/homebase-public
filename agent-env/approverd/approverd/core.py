@@ -346,26 +346,43 @@ class Service:
             raise Refused(f"Not accepted: {off}.")
         self._expire()
         now = self.clock()
-        pending = self.db.execute(
-            "SELECT COUNT(*) FROM proposals WHERE agent = ? AND status = 'pending'", (agent["name"],)
-        ).fetchone()[0]
-        if pending >= self.cfg.max_pending_per_agent:
-            raise Refused(f"{agent['name']} already has {pending} proposals waiting for the owner.")
         today = self.db.execute(
             "SELECT COUNT(*) FROM proposals WHERE agent = ? AND created_at > ?", (agent["name"], now - DAY)
         ).fetchone()[0]
         if today >= self.cfg.max_per_day:
             raise Refused(f"{agent['name']} reached {self.cfg.max_per_day} proposals in a day.")
         frozen, review, flags = self.kinds[kind].freeze(spec, agent, self)
+        superseded = self._superseded(agent["name"], kind, frozen)
+        pending = self.db.execute(
+            "SELECT COUNT(*) FROM proposals WHERE agent = ? AND status = 'pending'", (agent["name"],)
+        ).fetchone()[0] - len(superseded)
+        if pending >= self.cfg.max_pending_per_agent:
+            raise Refused(f"{agent['name']} already has {pending} proposals waiting for the owner.")
         cur = self.db.execute(
             "INSERT INTO proposals (agent, kind, spec, review, flags, reason, fingerprint, status, created_at, expires_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
             (agent["name"], kind, json.dumps(frozen, sort_keys=True), review, json.dumps(flags),
              str(reason or "")[:2000], fingerprint(kind, frozen), now, now + self.cfg.expire_hours * 3600),
         )
+        for old in superseded:
+            self.db.execute(
+                "UPDATE proposals SET status = 'cancelled', decided_at = ?, note = ? WHERE id = ? AND status = 'pending'",
+                (now, f"superseded by #{cur.lastrowid}, which contains its commits", old),
+            )
         if self.auto_until(agent["name"]):
             return self._run(self.get(cur.lastrowid), "auto (agent-guard)")
         return self.get(cur.lastrowid)
+
+    def _superseded(self, agent_name: str, kind: str, frozen: dict) -> list[int]:
+        """The same agent's pending proposals this one makes unnecessary (a push whose commits the new
+        push contains). Only the agent's own; never anyone else's."""
+        check = getattr(self.kinds.get(kind), "contains", None)
+        if check is None:
+            return []
+        rows = self.db.execute(
+            "SELECT id, spec FROM proposals WHERE agent = ? AND kind = ? AND status = 'pending'", (agent_name, kind)
+        ).fetchall()
+        return [r["id"] for r in rows if check(json.loads(r["spec"]), frozen, self)]
 
     def get(self, pid: int) -> Proposal:
         row = self.db.execute("SELECT * FROM proposals WHERE id = ?", (int(pid),)).fetchone()

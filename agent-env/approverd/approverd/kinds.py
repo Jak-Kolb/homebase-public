@@ -390,6 +390,17 @@ class Push:
                   "mirror": mirror}
         return frozen, "\n".join(lines), flags
 
+    def contains(self, old: dict, new: dict, svc) -> bool:
+        """Whether the new frozen push makes the old one unnecessary: same remote and branch, neither
+        forced, and the old commit is the new one or one of its ancestors."""
+        if old.get("url") != new.get("url") or old.get("branch") != new.get("branch") or old.get("force") or new.get("force"):
+            return False
+        if old.get("sha") == new.get("sha"):
+            return True
+        done = svc.runner.run(["git", "-C", new["mirror"], "merge-base", "--is-ancestor", old["sha"], new["sha"]],
+                              user=svc.cfg.jak_user, timeout=60)
+        return done["exit"] == 0
+
     def execute(self, spec, svc):
         lease = [f"--force-with-lease=refs/heads/{spec['branch']}:{spec['remote_sha'] or ''}"] if spec["force"] else []
         return svc.runner.run(["git", "-C", spec["mirror"], "push", "--no-verify", *lease, spec["url"],
