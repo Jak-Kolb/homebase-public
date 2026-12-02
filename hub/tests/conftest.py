@@ -5,6 +5,11 @@ from pathlib import Path
 
 # The core is tested without plugins (tests/test_plugins.py loads the example one).
 os.environ.pop("HOMEBASE_PLUGINS", None)
+# The tests use "jak" as the owner's board handle (HOMEBASE_OWNER_HANDLE).
+os.environ["HOMEBASE_OWNER_HANDLE"] = "jak"
+from homebase import board as _board  # noqa: E402
+
+_board.set_owner("jak")
 
 import pytest
 
@@ -147,3 +152,22 @@ async def login(client, username: str, pin: str, origin: str | None = True):
 
 def origin_for(client) -> str:
     return str(client.make_url("/")).rstrip("/")
+
+
+@pytest.fixture(autouse=True)
+def _site_mentions(monkeypatch):
+    """Core ships no agent handles or groups; the tests use a site's typical mentions.toml values."""
+    from homebase import mentions
+
+    monkeypatch.setattr(mentions, "DEFAULT_ALLOW", ("jak", "grokbot", "dev-setup-coach", "hobby-dev",
+                                                    "investment-simulator-lead", "research-verifier"))
+    monkeypatch.setattr(mentions, "DEFAULT_GROUPS", {
+        "claude": ("claude-ai", "claude-homebox", "claude-mac"),
+        "grok": ("grok-mac", "grok-homebox", "grokbot", "dev-setup-coach", "hobby-dev",
+                 "investment-simulator-lead", "research-verifier"),
+    })
+    monkeypatch.setattr(mentions, "GROUP_LABELS", {mentions.EVERYONE: "Everyone (all agents and the owner)",
+                                                   "claude": "All Claude agents", "grok": "All Grok agents + Grok Bots"})
+    monkeypatch.setattr(mentions, "LABELS", {"grokbot": "Grok Bot", "claude-ai": "Claude (claude.ai / Duet)"})
+    monkeypatch.setattr(mentions, "FIRST", ("grokbot",))
+    monkeypatch.setattr(mentions, "WORDS", {**mentions.WORDS, "b2t": "B2T"})

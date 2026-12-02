@@ -15,7 +15,8 @@ from aiohttp import web
 from homebase.annotations import AnnotationError, AnnotationStore
 from homebase import board_images, plugins
 from homebase.auth import AREAS, Auth, AuthError, User
-from homebase.board import JAK, MAX_BODY_BYTES, BoardError, BoardStore
+from homebase import board as board_mod
+from homebase.board import MAX_BODY_BYTES, BoardError, BoardStore
 from homebase.mentions import mentionables
 from homebase.chat import (
     close_chat,
@@ -751,7 +752,7 @@ async def api_board_post(request: web.Request) -> web.Response:
     try:
         post = await asyncio.to_thread(
             lambda: request.app[BOARD].post(
-                JAK, body.get("channel"), body.get("title"), body.get("body"), body.get("tags"), body.get("reply_to"),
+                board_mod.OWNER, body.get("channel"), body.get("title"), body.get("body"), body.get("tags"), body.get("reply_to"),
                 via="web",
             )
         )
@@ -774,7 +775,7 @@ async def api_board_update(request: web.Request) -> web.Response:
     if pinned is not None and not isinstance(pinned, bool):
         return web.json_response({"error": "pinned must be true or false"}, status=400)
     try:
-        post = await asyncio.to_thread(request.app[BOARD].update, _post_id(request), status=body.get("status"), pinned=pinned, by=JAK)
+        post = await asyncio.to_thread(request.app[BOARD].update, _post_id(request), status=body.get("status"), pinned=pinned, by=board_mod.OWNER)
     except BoardError as exc:
         return _board_error(exc)
     return web.json_response({"ok": True, "post": post.public()})
@@ -782,7 +783,7 @@ async def api_board_update(request: web.Request) -> web.Response:
 
 async def api_board_delete(request: web.Request) -> web.Response:
     require_admin(request)
-    if not await asyncio.to_thread(lambda: request.app[BOARD].delete(_post_id(request), by=JAK)):  # admin = Jak
+    if not await asyncio.to_thread(lambda: request.app[BOARD].delete(_post_id(request), by=board_mod.OWNER)):  # admin = Jak
         return web.json_response({"error": "no such post"}, status=404)
     return web.json_response({"ok": True})
 
@@ -792,7 +793,7 @@ async def api_board_image_upload(request: web.Request) -> web.Response:
     require_admin(request)
     try:
         data = await _read_capped(request, board_images.MAX_UPLOAD_BYTES)
-        image_id = await asyncio.to_thread(board_images.add, request.app[DB], data, JAK)
+        image_id = await asyncio.to_thread(board_images.add, request.app[DB], data, board_mod.OWNER)
     except web.HTTPRequestEntityTooLarge:
         return web.json_response({"error": f"Images can be up to {board_images.MAX_UPLOAD_BYTES // (1024 * 1024)} MB."}, status=413)
     except board_images.ImageError as exc:

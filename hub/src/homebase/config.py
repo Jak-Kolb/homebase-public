@@ -88,6 +88,7 @@ class Config:
     tls_proxy_protocol: bool = False
     notes_dir: Path | None = None
     mcp_public_url: str | None = None
+    owner_handle: str = "owner"  # the owner's name on the board (their web posts, @mentions)
     mcp_on: bool = False
     mcp_bind: str = "127.0.0.1"
     mcp_port: int = 8811
@@ -150,6 +151,7 @@ class Config:
             tls_proxy_protocol=_env_flag("HOMEBASE_TLS_PROXY_PROTOCOL"),
             notes_dir=_optional_path_from_env("HOMEBASE_NOTES_DIR"),
             mcp_public_url=os.environ.get("HOMEBASE_MCP_PUBLIC_URL", "").strip().rstrip("/") or None,
+            owner_handle=os.environ.get("HOMEBASE_OWNER_HANDLE", "owner").strip().lower() or "owner",
             mcp_on=_env_flag("HOMEBASE_MCP"),
             mcp_bind=os.environ.get("HOMEBASE_MCP_BIND", "127.0.0.1"),
             mcp_port=int(os.environ.get("HOMEBASE_MCP_PORT", "8811")),

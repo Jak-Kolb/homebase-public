@@ -45,7 +45,12 @@ MAX_TITLE_CHARS = 200
 MAX_BODY_BYTES = 20 * 1024
 MAX_TAGS = 8
 MAX_LIMIT = 200
-JAK = "jak"
+OWNER = "owner"  # the owner's board handle (HOMEBASE_OWNER_HANDLE); set_owner() at startup
+
+
+def set_owner(handle: str) -> None:
+    global OWNER
+    OWNER = handle
 VIAS = ("mcp", "web", "cli")  # how a post arrived; "cli" marks a direct database write
 # "Waiting on Jak" (strip on /board, daily digest, 24 h reminders): tags that ask Jak for something.
 NEEDS_JAK_TAGS = ("question", "approval", "handoff")
@@ -236,9 +241,9 @@ class BoardStore:
             # A reply to Jak: someone else replying in a thread Jak started or has posted in (replies do
             # not nest, so "replied to Jak's post" means his thread). Jak's posts are author "jak"
             # (admin web session only; tokens cannot use that name).
-            reply_to_jak = reply_to is not None and author != JAK and conn.execute(
+            reply_to_jak = reply_to is not None and author != OWNER and conn.execute(
                 "SELECT 1 FROM board_posts WHERE (id = ? OR reply_to = ?) AND author = ? AND id < ? LIMIT 1",
-                (reply_to, reply_to, JAK, cur.lastrowid),
+                (reply_to, reply_to, OWNER, cur.lastrowid),
             ).fetchone() is not None
         post = _post(row)
         if self.mentions:
@@ -421,7 +426,7 @@ class BoardStore:
         """Delete a post from the board (a root takes its replies with it). Only Jak deletes (the
         admin web handler passes by="jak"); agents archive with mark_done instead. Each row is kept
         whole in board_deleted first, so the archive stays complete."""
-        if by != JAK:
+        if by != OWNER:
             raise BoardError(DELETE_REFUSAL)
         stamp = iso(now())
         with self.db.transaction() as conn:
@@ -478,16 +483,16 @@ class BoardStore:
                 posts[row["reply_to"]].append(row)
         for root in roots:
             thread = posts[root["id"]]
-            jak_idx = max((i for i, p in enumerate(thread) if p["author"] == JAK), default=-1)
+            jak_idx = max((i for i, p in enumerate(thread) if p["author"] == OWNER), default=-1)
             tail = thread[jak_idx + 1:]
             if not tail:
                 continue  # Jak posted last
-            if root["seen_by"] == JAK and root["seen_upto"] is not None and root["seen_upto"] >= tail[-1]["id"]:
+            if root["seen_by"] == OWNER and root["seen_upto"] is not None and root["seen_upto"] >= tail[-1]["id"]:
                 continue  # Jak marked everything in it seen
             first = None
             for p in tail:
                 tags = {t for t in (p["tags"] or "").split(",") if t}
-                if JAK in mention_pings.parse_mentions(p["body"]):
+                if OWNER in mention_pings.parse_mentions(p["body"]):
                     first, reason = p, "@jak"
                 elif tags & set(NEEDS_JAK_TAGS):
                     first, reason = p, "#" + sorted(tags & set(NEEDS_JAK_TAGS))[0]

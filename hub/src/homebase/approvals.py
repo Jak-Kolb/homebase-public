@@ -156,7 +156,7 @@ class ApprovalStore:
         return _approval(row)
 
     def decide(
-        self, approval_id: int, decision: str, *, duration: str = "day", everyone: bool = False, by: str = "jak"
+        self, approval_id: int, decision: str, *, duration: str = "day", everyone: bool = False, by: str = "owner"
     ) -> Approval:
         """Approve or deny a pending request. For a site (egress), duration is hour, day or
         always, and everyone=True opens it to every agent instead of only the one that asked."""

@@ -41,6 +41,9 @@ class P:
 
 
 def notifier(url="http://127.0.0.1:9/hook", secret_file=None, **kw):
+    from homebase import mentions as site
+
+    kw.setdefault("allow", site.DEFAULT_ALLOW)  # the site's allow list (see conftest)
     return MentionNotifier(webhook_url=url, secret_file=secret_file, **kw)
 
 
@@ -166,7 +169,7 @@ def test_mentionables_order_and_labels(monkeypatch):
     monkeypatch.delenv(mentions.DISABLE_ENV, raising=False)
     n = notifier(allow=("keys-ui", "dev-setup-coach", "grokbot", "jak", "b2t-site-gaps", "homebase-https"))
     assert [{k: m[k] for k in ("handle", "label")} for m in mentions.mentionables(n) if m["kind"] != "group"] == [
-        {"handle": "jak", "label": "Jak (you)"},
+        {"handle": "jak", "label": "jak (you)"},
         {"handle": "grokbot", "label": "Grok Bot"},
         {"handle": "b2t-site-gaps", "label": "B2T Site Gaps"},
         {"handle": "dev-setup-coach", "label": "Dev Setup Coach"},
@@ -254,7 +257,7 @@ def test_mentionables_lists_groups_and_notification_handles(monkeypatch):
     got = mentions.mentionables(n)
     assert [m["handle"] for m in got][:5] == ["jak", "grokbot", "everyone", "claude", "grok"]
     assert {m["handle"]: m["kind"] for m in got}["claude"] == "group"
-    assert {m["handle"]: m["label"] for m in got}["everyone"] == "Everyone (all agents + Jak)"
+    assert {m["handle"]: m["label"] for m in got}["everyone"] == "Everyone (all agents and the owner)"
     assert mentions.notification_handles("claude-ai", n) == {"claude-ai", "claude", "everyone"}
     assert mentions.notification_handles("dev-coach") == {"dev-coach", "dev-setup-coach", "grok", "everyone"}
 

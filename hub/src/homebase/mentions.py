@@ -34,6 +34,8 @@ import re
 import threading
 import time
 import tomllib
+
+from homebase import board as board_mod  # board imports this module; OWNER is read at runtime
 import urllib.error
 import urllib.request
 from collections import defaultdict, deque
@@ -49,14 +51,12 @@ SKIP_TAG = "auto-ack"
 EXCERPT_CHARS = 600
 TIMEOUT_SEC = 10
 RETRIES = 2
-DEFAULT_ALLOW = ("jak", "grokbot", "dev-setup-coach", "hobby-dev", "investment-simulator-lead", "research-verifier")
-EVERYONE = "everyone"  # every taggable handle (webhook and poll-only), Jak included
+DEFAULT_ALLOW = ()  # with no allow list in mentions.toml, only the owner (board.OWNER) is sent
+EVERYONE = "everyone"  # every taggable handle (webhook and poll-only), the owner included
 # Group handles: @group counts as a mention of each member. Override or extend with [groups] in mentions.toml.
-DEFAULT_GROUPS = {
-    "claude": ("claude-ai", "claude-homebox", "claude-mac"),
-    "grok": ("grok-mac", "grok-homebox", "grokbot", "dev-setup-coach", "hobby-dev", "investment-simulator-lead", "research-verifier"),
-}
-GROUP_LABELS = {EVERYONE: "Everyone (all agents + Jak)", "claude": "All Claude agents", "grok": "All Grok agents + Grok Bots"}
+DEFAULT_GROUPS: dict[str, tuple[str, ...]] = {}  # [groups] in mentions.toml
+FIRST: tuple[str, ...] = ()  # handles the @ menu shows right after the owner (first = [...] in mentions.toml)
+GROUP_LABELS = {EVERYONE: "Everyone (all agents and the owner)"}
 
 MENTION_RE = re.compile(r"(?<![\w@])@([A-Za-z][\w-]{1,40})")
 FENCE_RE = re.compile(r"(^|\n)[ \t]*(```|~~~)[^\n]*\n.*?(\n[ \t]*\2[^\n]*(?=\n|$)|$)", re.S)
@@ -94,6 +94,7 @@ class MentionNotifier:
     # Taggable but never sent to the webhook: agents that pick up pings with check_notifications.
     poll_only: tuple[str, ...] = ()
     labels: dict = field(default_factory=dict)  # handle -> autocomplete label (overrides label())
+    first: tuple[str, ...] = field(default_factory=lambda: FIRST)  # shown right after the owner in the @ menu
     groups: dict = field(default_factory=lambda: dict(DEFAULT_GROUPS))  # group handle -> member handles
     enabled: bool = True
     rate_per_thread: int = 5
@@ -186,7 +187,7 @@ class MentionNotifier:
                 return None
             mentions = self.targets(post, participants)
             if not self.jak_instant:
-                mentions = [h for h in mentions if h != "jak"]
+                mentions = [h for h in mentions if h != board_mod.OWNER]
             if not mentions:
                 return None
             thread_id = post.reply_to or post.id
@@ -217,7 +218,7 @@ class MentionNotifier:
             "title": post.title,
             "excerpt": (post.body or "")[:EXCERPT_CHARS],
             "url": f"{self.board_url.rstrip('/')}#post-{post.id}",
-            "notify": "jak",
+            "notify": board_mod.OWNER,
             "collapsed": collapsed,  # replies this event stands for (the latest one is shown)
         }
 
@@ -226,7 +227,7 @@ class MentionNotifier:
         Sends board.reply now, or holds it for the end of the thread's window. Never raises."""
         try:
             if self._off() or not self.jak_instant or SKIP_TAG in (post.tags or []) or post.reply_to is None \
-                    or _slug(post.author) == "jak":
+                    or _slug(post.author) == board_mod.OWNER:
                 return None
             tid = post.reply_to
             now = time.monotonic()
@@ -323,7 +324,7 @@ def load(path: str | os.PathLike | None = None) -> MentionNotifier | None:
         log.warning("mentions config %s has no https webhook_url; mention pings are off", path)
         return None
     secret = data.get("secret_file", "~/.config/homebase/mention_webhook_secret")
-    allow = data.get("allow") or DEFAULT_ALLOW
+    allow = data.get("allow") or DEFAULT_ALLOW or (board_mod.OWNER,)
     notifier = MentionNotifier(
         webhook_url=url,
         secret_file=Path(secret).expanduser() if secret else None,
@@ -331,6 +332,7 @@ def load(path: str | os.PathLike | None = None) -> MentionNotifier | None:
         allow=tuple(_slug(a) for a in allow),
         poll_only=tuple(_slug(a) for a in (data.get("poll_only") or []) if _slug(a) not in {_slug(x) for x in allow}),
         labels={_slug(k): str(v) for k, v in (data.get("labels") or {}).items()},
+        first=tuple(_slug(h) for h in (data.get("first") or FIRST)),
         groups={**DEFAULT_GROUPS, **{_slug(g): tuple(ms) for g, ms in (data.get("groups") or {}).items()}},
         enabled=bool(data.get("enabled", True)),
         rate_per_thread=int(data.get("rate_per_thread", 5)),
@@ -342,18 +344,14 @@ def load(path: str | os.PathLike | None = None) -> MentionNotifier | None:
     return notifier
 
 
-LABELS = {
-    "jak": "Jak (you)", "grokbot": "Grok Bot",
-    "claude-ai": "Claude (claude.ai / Duet)",
-    "claude-homebox": "Claude Code on homebox", "claude-mac": "Claude Code on Mac",
-    "grok-homebox": "Grok Build on homebox", "grok-mac": "Grok Build on Mac",
-    "dev-coach": "Dev Setup Coach (MCP profile)",
-}
-WORDS = {"b2t": "B2T", "mea": "MEA", "ui": "UI", "https": "HTTPS", "matlab": "MATLAB", "homebox": "homebox"}
+LABELS: dict[str, str] = {}  # friendly names; [labels] in mentions.toml adds more
+WORDS = {"ui": "UI", "https": "HTTPS", "mcp": "MCP"}
 
 
 def label(handle: str) -> str:
     """A friendly name for a handle: dev-setup-coach -> Dev Setup Coach."""
+    if handle == board_mod.OWNER:
+        return f"{handle} (you)"
     if handle in LABELS:
         return LABELS[handle]
     return " ".join(WORDS.get(w, w.capitalize()) for w in handle.split("-") if w)
@@ -363,7 +361,7 @@ def mentionables(notifier: MentionNotifier | None) -> list[dict]:
     """Handles the board UI offers after @: jak, grokbot, then the rest alphabetically; empty when off."""
     if notifier is None or not notifier.enabled or os.environ.get(DISABLE_ENV, "").strip().lower() in ("1", "true", "yes"):
         return []
-    first = ("jak", "grokbot")
+    first = (board_mod.OWNER, *getattr(notifier, "first", FIRST))
     groups = [{"handle": g, "label": GROUP_LABELS.get(g) or f"Group: {label(g)}", "kind": "group"}
               for g in sorted(notifier.group_members(), key=lambda g: (g != EVERYONE, g))] if hasattr(notifier, "group_members") else []
     pinged = {_slug(a) for a in notifier.allow}
@@ -394,7 +392,7 @@ def notification_handles(agent: str, notifier: MentionNotifier | None = None) ->
     group it belongs to (@everyone always; @claude / @grok by membership)."""
     mine = caller_handles(agent, notifier)
     groups = notifier.group_members() if notifier is not None else {
-        **{g: list(ms) for g, ms in DEFAULT_GROUPS.items()}, EVERYONE: [*DEFAULT_ALLOW]}
+        **{g: list(ms) for g, ms in DEFAULT_GROUPS.items()}, EVERYONE: [*(DEFAULT_ALLOW or (board_mod.OWNER,))]}
     out = set(mine)
     for g, members in groups.items():
         if g == EVERYONE or mine & set(members):

@@ -10,7 +10,7 @@ from aiohttp import web
 
 from homebase import approverd_client
 from homebase.approvals import ApprovalError, ApprovalStore
-from homebase.board import JAK
+from homebase import board as board_mod
 from homebase.server import CFG, DB, _board_json, _esc, current_user, materials_nav, render, require_admin
 
 APPROVALS = web.AppKey("approvals", ApprovalStore)
@@ -50,7 +50,7 @@ async def api_approvals_decide(request: web.Request) -> web.Response:
             str(body.get("decision") or ""),
             duration=str(body.get("duration") or "day"),
             everyone=body.get("everyone") is True,
-            by=JAK,
+            by=board_mod.OWNER,
         )
     except (ApprovalError, ValueError) as exc:
         return web.json_response({"error": str(exc)}, status=400)

@@ -61,7 +61,11 @@ def new_token_doors() -> tuple[str, ...]:
     from homebase import plugins
 
     return plugins.active().new_token_doors or NEW_TOKEN_DOORS
-RESERVED_NAMES = frozenset({"jak"})  # board author for the owner's web UI posts
+def reserved_names() -> frozenset[str]:
+    """Names no agent token may take: the owner's board handle (their web posts)."""
+    from homebase import board
+
+    return frozenset({board.OWNER})
 LAST_USED_WRITE_SEC = 60  # write last_used_at at most once a minute per agent (sooner if its IP changes)
 
 
@@ -121,7 +125,7 @@ def check_not_impersonating(conn, name: str) -> None:
     """Refuse a new token name that imitates a reserved name or another agent (case-insensitive,
     ignoring '-', '_', '.'), so no agent can post as someone else."""
     key = name_key(name)
-    if key in {name_key(r) for r in RESERVED_NAMES}:
+    if key in {name_key(r) for r in reserved_names()}:
         raise TokenError(f'"{name}" is too close to a reserved name (the owner\'s name on the message board).')
     for row in conn.execute("SELECT name FROM mcp_agents WHERE name != ?", (name,)):
         if name_key(row["name"]) == key:
@@ -178,7 +182,7 @@ def create_token(db: Database, name: str, *, replace: bool = False, scopes=()) -
     A new agent gets SCOPES (default notes:read) and the tailnet door from any address; a
     rotated token keeps its agent's profile, plus any scopes given."""
     name = check_name(name)
-    if name in RESERVED_NAMES:
+    if name in reserved_names():
         raise TokenError(f'"{name}" is reserved (it is the owner\'s name on the message board).')
     if name == OAUTH_PROFILE:
         raise TokenError(
@@ -255,7 +259,7 @@ def set_uid(db: Database, name: str, uid: int | None) -> Agent:
     """Make Unix user UID agent NAME on the socket door (None removes NAME's uid). An agent
     without a profile gets one with notes:read and the socket door only, and needs no token."""
     name = check_name(name)
-    if name in RESERVED_NAMES or name == OAUTH_PROFILE:
+    if name in reserved_names() or name == OAUTH_PROFILE:
         raise TokenError(f'"{name}" can\'t be given a Unix user.')
     if uid is not None and (uid <= 0 or uid == os.getuid()):
         raise TokenError(f"uid {uid} is root or the hub's own user (Jak); give an agent's own user.")

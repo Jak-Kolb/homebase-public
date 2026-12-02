@@ -35,7 +35,8 @@ from homebase import approverd_client
 from homebase import mentions as mention_pings
 from homebase.approvals import ApprovalStore
 from homebase.auth import iso, now, parse_iso
-from homebase.board import JAK, BoardError, BoardStore
+from homebase import board as board_mod
+from homebase.board import BoardError, BoardStore
 from homebase.config import Config
 from homebase.db import Database
 from homebase.secret_scan import find_secret
@@ -198,7 +199,7 @@ def _is_install(title: str, ask: str, bodies: list[str]) -> bool:
         return True
     for body in bodies:
         for sentence in (x.strip() for x in SENT_SPLIT.split(body or "") if x.strip()):
-            if _ask_score(sentence) >= 2 and INSTALL_RE.search(sentence) and "jak" in mention_pings.parse_mentions(sentence):
+            if _ask_score(sentence) >= 2 and INSTALL_RE.search(sentence) and board_mod.OWNER in mention_pings.parse_mentions(sentence):
                 return True
     return False
 
@@ -241,16 +242,16 @@ def _ask_score(sentence: str) -> int:
     if not s:
         return 0
     mentions = mention_pings.parse_mentions(s)
-    if mentions and "jak" not in mentions:
+    if mentions and board_mod.OWNER not in mentions:
         return 0  # a question or note for another agent, not Jak
-    if re.search(r"\beach of you\b", s, re.I) and "jak" not in mentions:
+    if re.search(r"\beach of you\b", s, re.I) and board_mod.OWNER not in mentions:
         return 0
     if INCIDENTAL_JAK_RE.search(s) and "?" not in s and not REQUEST_RE.search(s):
         return 0
     cleaned = re.sub(r"(?<![\w@])@jak\b[:,]?\s*", "", s, flags=re.I).strip()
     if STATUS_ASK_RE.search(cleaned):
         return 0
-    addressed = "jak" in mentions
+    addressed = board_mod.OWNER in mentions
     if "?" in s:
         return 5 if addressed else 3
     if REQUEST_RE.search(s):
@@ -328,7 +329,7 @@ def _thread_item(board: BoardStore, waiting: dict | None, thread_id: int, at: da
     for p in posts:
         tags |= _tags_of(p)
     since = waiting or {}
-    jak_idx = max((i for i, p in enumerate(posts) if p.author == JAK), default=-1)
+    jak_idx = max((i for i, p in enumerate(posts) if p.author == board_mod.OWNER), default=-1)
     tail = posts[jak_idx + 1 :]
     unanswered = tail or posts
     about = _safe_text(_body_of(root), ABOUT_CHARS, sentences=2)
@@ -353,7 +354,7 @@ def _thread_item(board: BoardStore, waiting: dict | None, thread_id: int, at: da
         "last_author": last.author,
         "last_when": _when(last.created_at, at),
         "reply_count": len(root.replies),
-        "excerpt": excerpt if last.author != JAK else "",
+        "excerpt": excerpt if last.author != board_mod.OWNER else "",
         "recent_count": len(thread_recent),
         "blocked": bool(tags & set(BLOCK_TAGS)),
         "status": root.status,
@@ -795,7 +796,7 @@ def _recent_results(db: Database, since: datetime) -> list[dict]:
             "SELECT p.id, p.author, p.tags, p.body, p.created_at, COALESCE(p.reply_to, p.id) AS root, r.title AS root_title,"
             " r.channel AS channel FROM board_posts p JOIN board_posts r ON r.id = COALESCE(p.reply_to, p.id)"
             " WHERE p.created_at >= ? AND p.author != ? ORDER BY p.id",
-            (iso(since), JAK),
+            (iso(since), board_mod.OWNER),
         ).fetchall()
     out = []
     for r in rows:
