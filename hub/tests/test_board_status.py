@@ -262,5 +262,5 @@ async def test_only_jaks_admin_session_deletes_over_http(client):
     await signup(client, "alex", "5678")
     assert (await client.delete(f"/api/board/{post['id']}", headers=origin)).status == 403
     await client.post("/api/logout", headers={**origin, "Accept": "application/json"})
-    await client.post("/api/login", json={"username": "jak", "pin": "1234"}, headers=origin)
+    await client.post("/api/login", json={"username": "jak", "password": "1234-test-password"}, headers=origin)
     assert (await client.delete(f"/api/board/{post['id']}", headers=origin)).status == 200

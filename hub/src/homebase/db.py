@@ -16,7 +16,18 @@ CREATE TABLE IF NOT EXISTS users (
     pin_hash BLOB NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    materials INTEGER NOT NULL DEFAULT 0   -- may read the Materials page (admins always can)
+    materials INTEGER NOT NULL DEFAULT 0,  -- legacy flag, folded into access
+    access TEXT NOT NULL DEFAULT ''        -- areas this user may use (auth.AREAS); the admin has all
+);
+
+-- Invite links: the only way to create an account after the owner (auth.Auth.create_invite).
+CREATE TABLE IF NOT EXISTS invites (
+    token_hash TEXT PRIMARY KEY,
+    access TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    used_by INTEGER REFERENCES users(id) ON DELETE SET NULL
 );
 
 -- Notes citations shown under an assistant answer (chat.py / notes_grounding.py).
@@ -228,6 +239,14 @@ class Database:
         user_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(users)")}
         if "materials" not in user_cols:
             self._conn.execute("ALTER TABLE users ADD COLUMN materials INTEGER NOT NULL DEFAULT 0")
+        if "access" not in user_cols:
+            # Before the Access page every account could open the study tools and their Ask panel;
+            # Materials was a separate grant. Keep exactly that.
+            self._conn.execute("ALTER TABLE users ADD COLUMN access TEXT NOT NULL DEFAULT ''")
+            self._conn.execute(
+                "UPDATE users SET access = CASE WHEN materials = 1 THEN 'materials tools ask' ELSE 'tools ask' END "
+                "WHERE is_admin = 0"
+            )
         ann_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(material_annotations)")}
         if "user_id" not in ann_cols:
             self._conn.execute(

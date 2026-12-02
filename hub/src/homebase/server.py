@@ -176,27 +176,54 @@ async def page_home(request: web.Request) -> web.StreamResponse:
     return web.Response(text=body, content_type="text/html")
 
 
-async def page_login(request: web.Request) -> web.Response:
-    if current_user(request) is not None:
-        raise web.HTTPFound(safe_next(request.query.get("next")))
+def _auth_page(request: web.Request, signup: bool, error: str = "", status: int = 200) -> web.Response:
+    auth = request.app[AUTH]
+    if signup:
+        texts = dict(title="create account", action="/signup", mode="signup", autocomplete="new-password",
+                     button="Create account", lede="Choose a username and a password (at least 10 characters).",
+                     fine="This invite link works once.")
+    else:
+        texts = dict(title="sign in", action="/login", mode="login", autocomplete="current-password",
+                     button="Sign in", lede="Sign in with your username and password.",
+                     fine="New here? Ask the owner of this hub for an invite link.")
+    if not error and not auth.has_owner():
+        error = "This hub has no owner yet. On the server run: homebase create-owner YOUR-NAME"
+    hidden = "" if error else "hidden"
     body = render(
         "login.html",
         next=_esc(safe_next(request.query.get("next"))),
-        error="",
-        error_hidden="hidden",
+        invite=_esc(request.query.get("invite", "")),
+        error=_esc(error),
+        error_hidden=hidden,
+        **texts,
     )
-    return web.Response(text=body, content_type="text/html")
+    return web.Response(text=body, content_type="text/html", status=status)
+
+
+async def page_login(request: web.Request) -> web.Response:
+    if current_user(request) is not None:
+        raise web.HTTPFound(safe_next(request.query.get("next")))
+    return _auth_page(request, signup=False)
+
+
+async def page_signup(request: web.Request) -> web.Response:
+    return _auth_page(request, signup=True)
 
 
 # --------------------------------------------------------------------------- API
 
 
-async def _read_creds(request: web.Request) -> tuple[str, str]:
+async def _read_form(request: web.Request) -> dict:
     if request.content_type == "application/json":
         body = await request.json()
-        return str(body.get("username") or ""), str(body.get("pin") or "")
-    data = await request.post()
-    return str(data.get("username") or ""), str(data.get("pin") or "")
+        return body if isinstance(body, dict) else {}
+    return dict(await request.post())
+
+
+async def _read_creds(request: web.Request) -> tuple[str, str]:
+    form = await _read_form(request)
+    # "pin" is the old field name; old login pages keep working.
+    return str(form.get("username") or ""), str(form.get("password") or form.get("pin") or "")
 
 
 def _wants_html(request: web.Request) -> bool:
@@ -204,9 +231,13 @@ def _wants_html(request: web.Request) -> bool:
 
 
 async def api_signup(request: web.Request) -> web.StreamResponse:
-    username, pin = await _read_creds(request)
+    """Accounts are made only from an invite link (the owner is made with homebase create-owner)."""
+    form = await _read_form(request)
+    username = str(form.get("username") or "")
+    password = str(form.get("password") or "")
+    invite = str(form.get("invite") or request.query.get("invite") or "")
     try:
-        user = await _to_thread(request.app[AUTH].signup, username, pin)
+        user = await _to_thread(request.app[AUTH].signup_with_invite, invite, username, password)
         token = request.app[AUTH].create_session(user.id)
     except AuthError as exc:
         return _auth_error(request, exc)
@@ -238,13 +269,7 @@ def _auth_ok(request: web.Request, user: User, token: str, created: bool) -> web
 
 def _auth_error(request: web.Request, exc: AuthError) -> web.StreamResponse:
     if _wants_html(request):
-        body = render(
-            "login.html",
-            next=_esc(safe_next(request.query.get("next"))),
-            error=_esc(exc.message),
-            error_hidden="",
-        )
-        return web.Response(text=body, content_type="text/html", status=exc.status)
+        return _auth_page(request, signup=request.path == "/signup", error=exc.message, status=exc.status)
     return web.json_response({"error": exc.message}, status=exc.status)
 
 
@@ -933,6 +958,7 @@ def make_app(config: Config | None = None) -> web.Application:
             web.get("/login", page_login),
             web.get("/health", api_health),
             web.post("/api/signup", api_signup),
+            web.get("/signup", page_signup),
             web.post("/signup", api_signup),
             web.post("/api/login", api_login),
             web.post("/login", api_login),
@@ -1003,6 +1029,14 @@ def make_app(config: Config | None = None) -> web.Application:
 
 def main(argv: list[str] | None = None) -> None:
     import argparse
+    import sys
+
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["create-owner"]:  # `homebase create-owner NAME`, the same as homebase-admin's
+        from homebase import admin_cli
+
+        admin_cli.main(argv)
+        return
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(prog="homebase")

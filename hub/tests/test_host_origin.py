@@ -28,7 +28,7 @@ async def test_allowed_hosts_including_magicdns(client):
 async def test_write_without_origin_is_forbidden(client):
     resp = await client.post(
         "/api/signup",
-        json={"username": "noir", "pin": "1111"},
+        json={"username": "noir", "password": "1111-test-password"},
         headers={"Content-Type": "application/json"},
     )
     assert resp.status == 403

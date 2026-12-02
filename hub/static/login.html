@@ -3,28 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>homebase — sign in</title>
+<title>homebase — {{title}}</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body class="auth">
 <main class="panel">
   <h1>homebase</h1>
-  <p class="lede">Practice tools on this tailnet. Sign in or create an account with a username and a 4-digit PIN.</p>
+  <p class="lede">{{lede}}</p>
   <p id="error" class="error" {{error_hidden}}>{{error}}</p>
-  <form id="form" method="post" action="/login?next={{next}}">
+  <form id="form" method="post" action="{{action}}?next={{next}}" data-mode="{{mode}}">
     <input type="hidden" name="next" value="{{next}}">
+    <input type="hidden" name="invite" value="{{invite}}">
     <label>Username
       <input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_-]+" autocapitalize="none" spellcheck="false">
     </label>
-    <label>4-digit PIN
-      <input name="pin" type="password" inputmode="numeric" autocomplete="current-password" required minlength="4" maxlength="4" pattern="[0-9]{4}">
+    <label>Password
+      <input name="password" type="password" autocomplete="{{autocomplete}}" required maxlength="256">
     </label>
     <div class="row">
-      <button type="submit" name="mode" value="login">Sign in</button>
-      <button type="submit" name="mode" value="signup" class="secondary" formaction="/signup?next={{next}}" id="signupBtn">Create account</button>
+      <button type="submit">{{button}}</button>
     </div>
   </form>
-  <p class="fine">Anyone on the tailnet can create an account. The first account becomes the admin.</p>
+  <p class="fine">{{fine}}</p>
 </main>
 <script src="/static/app.js"></script>
 </body>

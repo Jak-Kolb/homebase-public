@@ -2,20 +2,17 @@ const Homebase = {
   loginPage() {
     const form = document.getElementById("form");
     const error = document.getElementById("error");
-    const signupBtn = document.getElementById("signupBtn");
     if (!form) return;
 
     const next = new URLSearchParams(location.search).get("next") || "/";
-    let mode = "login";
-    signupBtn?.addEventListener("click", (event) => {
-      mode = "signup";
-    });
+    const mode = form.dataset.mode === "signup" ? "signup" : "login";
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const data = new FormData(form);
       const payload = {
         username: String(data.get("username") || ""),
-        pin: String(data.get("pin") || ""),
+        password: String(data.get("password") || ""),
+        invite: String(data.get("invite") || ""),
       };
       const path = mode === "signup" ? "/api/signup" : "/api/login";
       error.hidden = true;
@@ -36,8 +33,6 @@ const Homebase = {
       } catch (err) {
         error.textContent = "Network error. Try again.";
         error.hidden = false;
-      } finally {
-        mode = "login";
       }
     });
   },

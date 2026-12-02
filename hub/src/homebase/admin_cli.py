@@ -33,7 +33,7 @@ from homebase.api_tokens import (
     write_secret_file,
 )
 from homebase.approvals import DURATIONS, ApprovalError, ApprovalStore
-from homebase.auth import Auth, AuthError
+from homebase.auth import AREAS, MIN_PASSWORD_LEN, Auth, AuthError
 from homebase.board import BoardStore
 from homebase.config import Config
 from homebase.db import Database
@@ -54,28 +54,72 @@ def cmd_list(_: argparse.Namespace) -> int:
     if not users:
         print("No users.")
         return 0
-    print(f"{'id':<6} {'username':<32} {'admin':<6} {'materials':<10} created")
+    print(f"{'id':<6} {'username':<32} {'admin':<6} {'access':<36} created")
     for user in users:
-        reads = "yes" if user.can_read_materials else "no"
-        print(f"{user.id:<6} {user.username:<32} {'yes' if user.is_admin else 'no':<6} {reads:<10} {user.created_at}")
+        access = "everything" if user.is_admin else (" ".join(a for a in AREAS if a in user.access) or "nothing")
+        print(f"{user.id:<6} {user.username:<32} {'yes' if user.is_admin else 'no':<6} {access:<36} {user.created_at}")
     return 0
 
 
-def _pin_from_args(args: argparse.Namespace) -> str:
-    if args.pin:
-        return args.pin
-    pin = getpass.getpass("New 4-digit PIN: ")
+def _password_from_args(args: argparse.Namespace) -> str:
+    if getattr(args, "password_stdin", False):
+        return sys.stdin.readline().rstrip("\n")
+    password = getpass.getpass(f"New password (at least {MIN_PASSWORD_LEN} characters): ")
     confirm = getpass.getpass("Again: ")
-    if pin != confirm:
-        raise SystemExit("PINs did not match.")
-    return pin
+    if password != confirm:
+        raise SystemExit("Passwords did not match.")
+    return password
 
 
-def cmd_reset_pin(args: argparse.Namespace) -> int:
+def cmd_create_owner(args: argparse.Namespace) -> int:
     auth, _, db = _auth()
     try:
-        auth.set_pin(args.username, _pin_from_args(args))
-        print(f"Reset PIN for {args.username} and ended their sessions.")
+        user = auth.create_owner(args.username, _password_from_args(args))
+        print(f"Created the owner account {user.username}. Sign in on the web page with it.")
+        return 0
+    except AuthError as exc:
+        print(exc.message, file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+
+
+def cmd_invite(args: argparse.Namespace) -> int:
+    auth, cfg, db = _auth()
+    try:
+        token = auth.create_invite(args.access or ())
+    except AuthError as exc:
+        print(exc.message, file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+    base = args.base_url or f"http://{cfg.bind_host}:{cfg.bind_port}"
+    print(f"{base.rstrip('/')}/signup?invite={token}")
+    print("Single use, valid for 7 days. Access: " + (", ".join(args.access) if args.access else "nothing yet"))
+    return 0
+
+
+def cmd_access(args: argparse.Namespace) -> int:
+    auth, _, db = _auth()
+    try:
+        user = None
+        for area in args.areas:
+            user = auth.set_access(args.username, area, allowed=not args.revoke)
+        assert user is not None
+        print(f"{user.username}: " + (" ".join(a for a in AREAS if a in user.access) or "nothing"))
+        return 0
+    except AuthError as exc:
+        print(exc.message, file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+
+
+def cmd_reset_password(args: argparse.Namespace) -> int:
+    auth, _, db = _auth()
+    try:
+        auth.set_password(args.username, _password_from_args(args))
+        print(f"Reset the password for {args.username} and ended their sessions.")
         return 0
     except AuthError as exc:
         print(exc.message, file=sys.stderr)
@@ -104,7 +148,7 @@ def cmd_materials(args: argparse.Namespace) -> int:
     auth, _, db = _auth()
     try:
         user = auth.set_materials(args.username, allowed=not args.revoke)
-        state = "can now read" if user.materials else "can no longer read"
+        state = "can now read" if "materials" in user.access else "can no longer read"
         print(f"{user.username} {state} Materials (with their own highlights, notes and tutor chat).")
         return 0
     except AuthError as exc:
@@ -340,10 +384,26 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("list", help="list accounts").set_defaults(func=cmd_list)
 
-    p = sub.add_parser("reset-pin", help="set a user's PIN and end their sessions")
+    p = sub.add_parser("create-owner", help="create the admin account (once; prompts for the password)")
     p.add_argument("username")
-    p.add_argument("--pin", help="new PIN (otherwise prompted)")
-    p.set_defaults(func=cmd_reset_pin)
+    p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (for scripts)")
+    p.set_defaults(func=cmd_create_owner)
+
+    p = sub.add_parser("reset-password", help="set a user's password and end their sessions")
+    p.add_argument("username")
+    p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (for scripts)")
+    p.set_defaults(func=cmd_reset_password)
+
+    p = sub.add_parser("invite", help="print a single-use sign-up link (valid 7 days)")
+    p.add_argument("--access", action="append", choices=list(AREAS), help="area the new user gets (repeatable)")
+    p.add_argument("--base-url", help="the hub's address as people open it (default: the bind address)")
+    p.set_defaults(func=cmd_invite)
+
+    p = sub.add_parser("access", help="turn areas on (or --revoke off) for a user: " + ", ".join(AREAS))
+    p.add_argument("username")
+    p.add_argument("areas", nargs="+", choices=list(AREAS))
+    p.add_argument("--revoke", action="store_true")
+    p.set_defaults(func=cmd_access)
 
     p = sub.add_parser("delete", help="delete a user and their per-tool data")
     p.add_argument("username")

@@ -41,7 +41,7 @@ async def test_login_page_loads(client):
     assert resp.status == 200
     text = await resp.text()
     assert "homebase" in text
-    assert "PIN" in text
+    assert "Password" in text and "PIN" not in text
 
 
 async def test_login_page_has_no_inline_script(client):
@@ -50,7 +50,7 @@ async def test_login_page_has_no_inline_script(client):
     html = await resp.text()
     assert "<script src=\"/static/app.js\"></script>" in html
     assert "Homebase.loginPage()" not in html
-    assert 'formaction="/signup?next=' in html
+    assert "Create account" not in html  # sign-up only from an invite link
     assert "content-security-policy" in {k.lower() for k in resp.headers}
     csp = resp.headers["Content-Security-Policy"]
     assert "script-src 'self'" in csp

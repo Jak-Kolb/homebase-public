@@ -1,4 +1,4 @@
-"""Users, 4-digit PINs (scrypt), sessions, and lockout."""
+"""Users, passwords (scrypt), the owner, per-user access, invite links, sessions, and lockout."""
 
 from __future__ import annotations
 
@@ -21,7 +21,19 @@ from homebase.config import (
 from homebase.db import Database
 
 USERNAME_RE = re.compile(r"^[a-z0-9_-]{3,32}$")
-PIN_RE = re.compile(r"^\d{4}$")
+MIN_PASSWORD_LEN = 10
+MAX_PASSWORD_LEN = 256
+# What a non-admin user may be allowed to use (the admin has everything). New users start with
+# nothing; the admin turns areas on per user on the Access page.
+AREAS = {
+    "materials": "Materials (the shared library) and its Ask/Tutor panel",
+    "tools": "study tools",
+    "ask": "the Ask panel inside study tools",
+    "board": "reading the agent board",
+    "agents": "setting up agents (reserved)",
+    "mcp": "MCP access for their own agents (reserved)",
+}
+INVITE_TTL = timedelta(days=7)
 
 
 class AuthError(Exception):
@@ -39,11 +51,14 @@ class User:
     username: str
     is_admin: bool
     created_at: str
-    materials: bool = False  # granted read access to the Materials page
+    access: frozenset[str] = frozenset()
+
+    def can(self, area: str) -> bool:
+        return self.is_admin or area in self.access
 
     @property
     def can_read_materials(self) -> bool:
-        return self.is_admin or self.materials
+        return self.can("materials")
 
 
 def now() -> datetime:
@@ -71,10 +86,19 @@ def validate_username(username: str) -> str:
     return username
 
 
-def validate_pin(pin: str) -> str:
-    if not PIN_RE.fullmatch(pin):
-        raise AuthError("PIN must be exactly 4 digits.")
-    return pin
+def validate_password(password: str) -> str:
+    if len(password) < MIN_PASSWORD_LEN:
+        raise AuthError(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
+    if len(password) > MAX_PASSWORD_LEN:
+        raise AuthError(f"Password must be at most {MAX_PASSWORD_LEN} characters.")
+    return password
+
+
+def _access_text(areas) -> str:
+    unknown = set(areas) - set(AREAS)
+    if unknown:
+        raise AuthError(f"Unknown access area(s): {', '.join(sorted(unknown))}.")
+    return " ".join(a for a in AREAS if a in set(areas))
 
 
 def hash_pin(pin: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
@@ -91,6 +115,10 @@ def hash_pin(pin: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
     return salt, digest
 
 
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def verify_pin(pin: str, salt: bytes, expected: bytes) -> bool:
     _, digest = hash_pin(pin, salt)
     return hmac.compare_digest(digest, expected)
@@ -102,7 +130,7 @@ def _row_user(row) -> User:
         username=row["username"],
         is_admin=bool(row["is_admin"]),
         created_at=row["created_at"],
-        materials=bool(row["materials"]) if "materials" in row.keys() else False,
+        access=frozenset((row["access"] or "").split()),
     )
 
 
@@ -131,19 +159,22 @@ class Auth:
             rows = conn.execute("SELECT * FROM users ORDER BY id").fetchall()
         return [_row_user(r) for r in rows]
 
-    def signup(self, username: str, pin: str) -> User:
+    def has_owner(self) -> bool:
+        with self.db.connect() as conn:
+            return conn.execute("SELECT 1 FROM users WHERE is_admin = 1 LIMIT 1").fetchone() is not None
+
+    def create_user(self, username: str, password: str, *, admin: bool = False, access=()) -> User:
         username = validate_username(username)
-        pin = validate_pin(pin)
-        salt, digest = hash_pin(pin)
+        password = validate_password(password)
+        access_text = _access_text(access)
+        salt, digest = hash_pin(password)
         created = iso(now())
         try:
             with self.db.transaction() as conn:
-                n = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
-                is_admin = 1 if n == 0 else 0
                 cur = conn.execute(
-                    "INSERT INTO users (username, pin_salt, pin_hash, is_admin, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (username, salt, digest, is_admin, created),
+                    "INSERT INTO users (username, pin_salt, pin_hash, is_admin, created_at, access) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (username, salt, digest, 1 if admin else 0, created, access_text),
                 )
                 user_id = int(cur.lastrowid)
         except Exception as exc:
@@ -151,19 +182,79 @@ class Auth:
             if "UNIQUE" in str(exc).upper():
                 raise AuthError("That username is taken.", status=409) from exc
             raise
-        return User(id=user_id, username=username, is_admin=bool(is_admin), created_at=created)
+        return User(id=user_id, username=username, is_admin=admin, created_at=created,
+                    access=frozenset(access_text.split()))
 
-    def login(self, username: str, pin: str, client_ip: str) -> tuple[User, str]:
-        """Verify PIN and return (user, session_token). Raises AuthError on failure."""
+    def create_owner(self, username: str, password: str) -> User:
+        """The admin account, made once from the terminal (homebase create-owner), never on the web."""
+        if self.has_owner():
+            raise AuthError("This hub already has an owner.", status=409)
+        return self.create_user(username, password, admin=True)
+
+    # ------------------------------------------------------------- invites
+
+    def create_invite(self, access=(), ttl: timedelta = INVITE_TTL) -> str:
+        """A single-use sign-up token (shown once; only its hash is stored)."""
+        access_text = _access_text(access)
+        token = secrets.token_urlsafe(24)
+        created = now()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO invites (token_hash, access, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (_token_hash(token), access_text, iso(created), iso(created + ttl)),
+            )
+        return token
+
+    def list_invites(self) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT i.created_at, i.expires_at, i.used_at, i.access, u.username AS used_by FROM invites i "
+                "LEFT JOIN users u ON u.id = i.used_by ORDER BY i.created_at DESC LIMIT 50"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def signup_with_invite(self, token: str, username: str, password: str) -> User:
+        """Redeem an invite: the new account gets the invite's access, nothing more."""
+        if not self.has_owner():
+            raise AuthError("This hub has no owner yet. On the server run: homebase create-owner", status=403)
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM invites WHERE token_hash = ?", (_token_hash(token or ""),)).fetchone()
+        if row is None or row["used_at"] or row["expires_at"] < iso(now()):
+            raise AuthError("This invite link is not valid (used, expired or mistyped). Ask for a new one.",
+                            status=403)
+        user = self.create_user(username, password, access=(row["access"] or "").split())
+        with self.db.transaction() as conn:
+            claimed = conn.execute(
+                "UPDATE invites SET used_at = ?, used_by = ? WHERE token_hash = ? AND used_at IS NULL",
+                (iso(now()), user.id, row["token_hash"]),
+            ).rowcount
+            if not claimed:  # someone redeemed it at the same moment
+                conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
+                raise AuthError("This invite link was just used. Ask for a new one.", status=403)
+        return user
+
+    def set_access(self, username: str, area: str, allowed: bool) -> User:
+        user = self.get_user_by_name(normalize_username(username))
+        if user is None:
+            raise AuthError("No such user.", status=404)
+        areas = set(user.access) | {area} if allowed else set(user.access) - {area}
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE users SET access = ? WHERE id = ?", (_access_text(areas), user.id))
+        updated = self.get_user(user.id)
+        assert updated is not None
+        return updated
+
+    def login(self, username: str, password: str, client_ip: str) -> tuple[User, str]:
+        """Verify the password and return (user, session_token). Raises AuthError on failure.
+        Accounts from before passwords still sign in with their old 4-digit PIN."""
         username = normalize_username(username)
         # Validate shape first so we don't count malformed input as a guess against a user.
         if not USERNAME_RE.fullmatch(username):
-            raise AuthError("Invalid username or PIN.", status=401)
-        try:
-            pin = validate_pin(pin)
-        except AuthError:
+            raise AuthError("Invalid username or password.", status=401)
+        if not password or len(password) > MAX_PASSWORD_LEN:
             self._record_failure(username, client_ip)
-            raise AuthError("Invalid username or PIN.", status=401) from None
+            raise AuthError("Invalid username or password.", status=401)
+        pin = password
 
         self._check_lockouts(username, client_ip)
 
@@ -172,7 +263,7 @@ class Auth:
 
         if row is None or not verify_pin(pin, row["pin_salt"], row["pin_hash"]):
             self._record_failure(username, client_ip)
-            raise AuthError("Invalid username or PIN.", status=401)
+            raise AuthError("Invalid username or password.", status=401)
 
         self._clear_user_failures(username)
         user = _row_user(row)
@@ -226,9 +317,9 @@ class Auth:
         with self.db.connect() as conn:
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
-    def set_pin(self, username: str, pin: str) -> None:
+    def set_password(self, username: str, pin: str) -> None:
         username = validate_username(username)
-        pin = validate_pin(pin)
+        pin = validate_password(pin)
         user = self.get_user_by_name(username)
         if user is None:
             raise AuthError("No such user.", status=404)
@@ -253,15 +344,8 @@ class Auth:
         return updated
 
     def set_materials(self, username: str, allowed: bool = True) -> User:
-        """Grant or revoke reading the Materials page (her own highlights, notes and tutor chat)."""
-        user = self.get_user_by_name(normalize_username(username))
-        if user is None:
-            raise AuthError("No such user.", status=404)
-        with self.db.transaction() as conn:
-            conn.execute("UPDATE users SET materials = ? WHERE id = ?", (1 if allowed else 0, user.id))
-        updated = self.get_user(user.id)
-        assert updated is not None
-        return updated
+        """Grant or revoke the Materials area (kept for the admin CLI's materials command)."""
+        return self.set_access(username, "materials", allowed)
 
     def delete_user(self, username: str) -> User:
         username = validate_username(username)

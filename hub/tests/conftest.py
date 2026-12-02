@@ -93,22 +93,56 @@ async def client(app, aiohttp_client):
     return await aiohttp_client(app)
 
 
-async def signup(client, username: str, pin: str, origin: str | None = True):
+def password_for(pin: str) -> str:
+    """Tests still say short PINs; accounts need real passwords, so each PIN maps to one."""
+    return f"{pin}-test-password"
+
+
+class _Created:
+    """The answer for the first account, which tests make the owner (as homebase create-owner does)."""
+
+    def __init__(self, status: int, data: dict | None = None, cookies=None) -> None:
+        self.status = status
+        self._data = data or {}
+        self.cookies = cookies or {}
+
+    async def json(self) -> dict:
+        return self._data
+
+
+def _headers(client, origin) -> dict[str, str]:
     headers = {"Content-Type": "application/json"}
     if origin is True:
         headers["Origin"] = str(client.make_url("/")).rstrip("/")
     elif origin:
         headers["Origin"] = origin
-    return await client.post("/api/signup", json={"username": username, "pin": pin}, headers=headers)
+    return headers
+
+
+async def signup(client, username: str, pin: str, origin: str | None = True, access=("tools", "ask")):
+    """Make an account the way the hub does: the first one is the owner, later ones redeem an invite
+    (with the given access) through POST /api/signup."""
+    from homebase.auth import AuthError
+    from homebase.server import AUTH
+
+    auth = client.server.app[AUTH]
+    if not auth.has_owner():
+        try:
+            auth.create_owner(username, password_for(pin))
+        except AuthError as exc:
+            return _Created(exc.status, {"error": exc.message})
+        resp = await login(client, username, pin, origin)
+        if resp.status != 200:
+            return _Created(resp.status)
+        return _Created(201, await resp.json(), resp.cookies)
+    invite = auth.create_invite(access)
+    body = {"username": username, "password": password_for(pin), "invite": invite}
+    return await client.post("/api/signup", json=body, headers=_headers(client, origin))
 
 
 async def login(client, username: str, pin: str, origin: str | None = True):
-    headers = {"Content-Type": "application/json"}
-    if origin is True:
-        headers["Origin"] = str(client.make_url("/")).rstrip("/")
-    elif origin:
-        headers["Origin"] = origin
-    return await client.post("/api/login", json={"username": username, "pin": pin}, headers=headers)
+    body = {"username": username, "password": password_for(pin)}
+    return await client.post("/api/login", json=body, headers=_headers(client, origin))
 
 
 def origin_for(client) -> str:
