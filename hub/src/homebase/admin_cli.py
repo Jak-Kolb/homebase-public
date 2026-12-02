@@ -11,6 +11,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from homebase import plugins
 from homebase.api_tokens import (
     DOORS,
     OAUTH_PROFILE,
@@ -333,6 +334,7 @@ def cmd_board_export(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
+    plugins.load()  # plugin scopes and doors become valid CLI choices
     parser = argparse.ArgumentParser(prog="homebase-admin")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

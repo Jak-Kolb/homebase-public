@@ -74,16 +74,17 @@ class McpTool:
         }
 
 
-def load_tools() -> dict[str, McpTool]:
-    from homebase.mcp_tools import b2t, board, duet, llm, notes, ops
+def load_tools(registry=None) -> dict[str, McpTool]:
+    """Core tools (notes, board) plus every plugin's (homebase.plugins)."""
+    from homebase import plugins
+    from homebase.mcp_tools import board, notes
 
-    areas = [notes, b2t, ops, board, llm, duet]  # add new area modules here
+    registry = registry if registry is not None else plugins.active()
     tools: dict[str, McpTool] = {}
-    for area in areas:
-        for tool in area.TOOLS:
-            if tool.name in tools:
-                raise ValueError(f"duplicate MCP tool name: {tool.name}")
-            if tool.scope not in SCOPES:
-                raise ValueError(f"MCP tool {tool.name} has unknown scope {tool.scope!r}")
-            tools[tool.name] = tool
+    for tool in [*notes.TOOLS, *board.TOOLS, *registry.mcp_tools]:
+        if tool.name in tools:
+            raise ValueError(f"duplicate MCP tool name: {tool.name}")
+        if tool.scope not in SCOPES:
+            raise ValueError(f"MCP tool {tool.name} has unknown scope {tool.scope!r}")
+        tools[tool.name] = tool
     return tools

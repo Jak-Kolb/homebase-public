@@ -15,8 +15,7 @@ from urllib.parse import quote, urlparse
 from aiohttp import web
 
 from homebase.annotations import AnnotationError, AnnotationStore
-from homebase.approvals import ApprovalError, ApprovalStore
-from homebase import approverd_client, board_images
+from homebase import board_images, plugins
 from homebase.auth import Auth, AuthError, User
 from homebase.board import JAK, MAX_BODY_BYTES, BoardError, BoardStore
 from homebase.mentions import mentionables
@@ -55,7 +54,6 @@ TOOLS = web.AppKey("tools", list)
 NOTES = web.AppKey("notes", NotesStore)
 BOARD = web.AppKey("board", BoardStore)
 ANNOTATIONS = web.AppKey("annotations", AnnotationStore)
-APPROVALS = web.AppKey("approvals", ApprovalStore)
 REQ_USER = web.RequestKey("user", User | None)
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -87,14 +85,14 @@ def require_materials(request: web.Request) -> User:
 
 
 def materials_nav(user: User | None) -> str:
+    """Header links: Materials for anyone allowed it; Board and plugin pages for the admin."""
     if user is None or not user.can_read_materials:
         return ""
-    if not user.is_admin:
-        return "<a class='materials' href='/notes'>Materials</a>"
-    return (
-        "<a class='materials' href='/notes'>Materials</a> <a class='materials' href='/board'>Board</a>"
-        " <a class='materials' href='/approvals'>Approvals</a>"
-    )
+    links = [("Materials", "/notes")]
+    if user.is_admin:
+        links.append(("Board", "/board"))
+    links += [(n.label, n.href) for n in plugins.active().nav if user.is_admin or not n.admin_only]
+    return " ".join(f"<a class='materials' href='{_esc(href)}'>{_esc(label)}</a>" for label, href in links)
 
 
 def hostname_of(request: web.Request) -> str:
@@ -831,136 +829,6 @@ async def board_image(request: web.Request) -> web.Response:
     )
 
 
-# --------------------------------------------------------------------------- approvals inbox (admin only)
-
-
-async def page_approvals(request: web.Request) -> web.StreamResponse:
-    user = current_user(request)
-    if user is None:
-        raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
-    if not user.is_admin:
-        raise web.HTTPForbidden(text="Approvals are open to the admin account only.")
-    return web.Response(
-        text=render("approvals.html", username=_esc(user.username), materials=materials_nav(user)),
-        content_type="text/html",
-    )
-
-
-async def api_approvals_list(request: web.Request) -> web.Response:
-    require_admin(request)
-    store = request.app[APPROVALS]
-    status = request.query.get("status") or None
-    items, rules, blocks = await asyncio.to_thread(
-        lambda: ([a.public() for a in store.list(status)], store.rules(), [a.public() for a in store.blocks()])
-    )
-    return web.json_response({"approvals": items, "rules": rules, "blocks": blocks})
-
-
-async def api_approvals_decide(request: web.Request) -> web.Response:
-    require_admin(request)
-    body = await _board_json(request)
-    try:
-        approval = await asyncio.to_thread(
-            request.app[APPROVALS].decide,
-            int(request.match_info["approval_id"]),
-            str(body.get("decision") or ""),
-            duration=str(body.get("duration") or "day"),
-            everyone=body.get("everyone") is True,
-            by=JAK,
-        )
-    except (ApprovalError, ValueError) as exc:
-        return web.json_response({"error": str(exc)}, status=400)
-    return web.json_response({"ok": True, "approval": approval.public()})
-
-
-async def api_approvals_rule_edit(request: web.Request) -> web.Response:
-    require_admin(request)
-    body = await _board_json(request)
-    try:
-        rule = await asyncio.to_thread(
-            request.app[APPROVALS].set_rule, str(body.get("host") or ""), str(body.get("agent") or ""),
-            str(body.get("duration") or ""), body.get("everyone") is True,
-        )
-    except ApprovalError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
-    return web.json_response({"ok": True, "rule": rule})
-
-
-async def api_approvals_block_lift(request: web.Request) -> web.Response:
-    require_admin(request)
-    try:
-        gone = await asyncio.to_thread(request.app[APPROVALS].lift_block, int(request.match_info["approval_id"]))
-    except ValueError:
-        return web.json_response({"error": "bad id"}, status=400)
-    return web.json_response({"ok": gone}, status=200 if gone else 404)
-
-
-async def api_approvals_rule_delete(request: web.Request) -> web.Response:
-    require_admin(request)
-    try:
-        gone = await asyncio.to_thread(
-            request.app[APPROVALS].revoke_rule, request.query.get("host", ""), request.query.get("agent", "")
-        )
-    except ApprovalError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
-    return web.json_response({"ok": gone}, status=200 if gone else 404)
-
-
-# --------------------------------------------------------------------------- agents' proposals (approverd relay)
-
-
-async def _approverd(request: web.Request, req: dict) -> dict:
-    return await asyncio.to_thread(approverd_client.call, request.app[CFG].approverd_socket, req)
-
-
-async def api_proposals_list(request: web.Request) -> web.Response:
-    """Proposals and switches from approverd; available=false (with why) when it isn't running."""
-    require_admin(request)
-    try:
-        listed = await _approverd(request, {"op": "list", "status": request.query.get("status") or None})
-        switches = await _approverd(request, {"op": "switches"})
-    except approverd_client.Unavailable as exc:
-        return web.json_response({"available": False, "error": str(exc), "proposals": [], "switches": []})
-    except approverd_client.ApproverdError as exc:
-        return web.json_response({"error": str(exc)}, status=502)
-    return web.json_response({"available": True, "proposals": listed["proposals"],
-                              "switches": switches["switches"], "enrolled": switches["enrolled"]})
-
-
-async def api_proposals_decide(request: web.Request) -> web.Response:
-    """Approve (fingerprint + code; runs the proposal and waits for it) or deny one proposal."""
-    require_admin(request)
-    body = await _board_json(request)
-    try:
-        pid = int(request.match_info["proposal_id"])
-    except ValueError:
-        return web.json_response({"error": "bad proposal id"}, status=400)
-    if body.get("decision") == "approve":
-        req = {"op": "approve", "id": pid, "fingerprint": str(body.get("fingerprint") or ""),
-               "code": str(body.get("code") or "")}
-    elif body.get("decision") == "deny":
-        req = {"op": "deny", "id": pid, "note": str(body.get("note") or "")}
-    else:
-        return web.json_response({"error": "decision must be approve or deny"}, status=400)
-    try:
-        reply = await _approverd(request, req)
-    except approverd_client.ApproverdError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
-    return web.json_response({"ok": True, "proposal": reply["proposal"]})
-
-
-async def api_proposals_switch(request: web.Request) -> web.Response:
-    """Turn proposals off (no code) or on (code) for all, agent:<name> or kind:<kind>."""
-    require_admin(request)
-    body = await _board_json(request)
-    try:
-        reply = await _approverd(request, {"op": "switch", "scope": str(body.get("scope") or "all"),
-                                           "on": body.get("on") is True, "code": str(body.get("code") or "")})
-    except approverd_client.ApproverdError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
-    return web.json_response({"ok": True, **{k: v for k, v in reply.items() if k != "ok"}})
-
-
 # --------------------------------------------------------------------------- tools
 
 
@@ -1113,7 +981,6 @@ def make_app(config: Config | None = None) -> web.Application:
     app[NOTES] = notes
     app[BOARD] = BoardStore(db)
     app[ANNOTATIONS] = AnnotationStore(db)
-    app[APPROVALS] = ApprovalStore(db)
     setup_chat(app, cfg, notes)
 
     app.add_routes(
@@ -1159,19 +1026,15 @@ def make_app(config: Config | None = None) -> web.Application:
             web.get("/board/images/{image_id}", board_image),
             web.patch("/api/board/{post_id}", api_board_update),
             web.delete("/api/board/{post_id}", api_board_delete),
-            web.get("/approvals", page_approvals),
-            web.get("/api/approvals", api_approvals_list),
-            web.post("/api/approvals/{approval_id}", api_approvals_decide),
-            web.delete("/api/approvals/rules", api_approvals_rule_delete),
-            web.patch("/api/approvals/rules", api_approvals_rule_edit),
-            web.delete("/api/approvals/blocks/{approval_id}", api_approvals_block_lift),
-            web.get("/api/proposals", api_proposals_list),
-            web.post("/api/proposals/switch", api_proposals_switch),
-            web.post("/api/proposals/{proposal_id}", api_proposals_decide),
             web.static("/static", STATIC_DIR),
         ]
     )
-    # App tools (e.g. ml_practice) register /t/<id>/... here, before the catch-all
+    registry = plugins.load(cfg.plugins, activate=True)
+    for add in registry.routes:
+        add(app)
+    for start in registry.startup:
+        start(app)
+    # App tools register /t/<id>/... here, before the catch-all
     # GET /t/{tool_id}/{rest:.*} so their more specific routes win.
     mount_app_tools(app)
     app.add_routes(

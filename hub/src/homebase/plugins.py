@@ -1,0 +1,127 @@
+"""Plugins: extend homebase without changing its code.
+
+A plugin is an importable Python module named in HOMEBASE_PLUGINS (comma-separated, loaded in that
+order) that defines ``register(reg: Registry) -> None``. It can use four hooks:
+
+1. MCP tools and scopes: ``reg.add_scope(name, description)`` then ``reg.add_mcp_tools(tools)``
+   (a list of mcp_tools.McpTool). Every tool needs one known scope; agents see only their scopes'
+   tools.
+2. Web routes and navigation: ``reg.add_routes(fn)`` (fn(app) adds routes to the web app),
+   ``reg.add_mcp_routes(fn)`` (the same for the MCP app) and ``reg.add_nav(label, href)`` for a
+   header link shown to the admin.
+3. Doors and identity, for the MCP app: ``reg.add_door(name, description, resolver)``, where
+   resolver(request) returns True when a request came through that door; ``reg.add_bearer(fn)``,
+   where fn(request, token) returns a caller id such as "oauth:<client>" or None; and
+   ``reg.add_peer_identity(fn)``, where fn(request) returns (caller, door, ip) for a transport-level
+   identity (e.g. a Unix socket peer) or None.
+4. Startup and background tasks: ``reg.on_startup(fn)`` and ``reg.on_mcp_startup(fn)``; fn(app) is
+   called when that app is built and may add aiohttp on_startup/cleanup_ctx handlers.
+
+The registry is built once per process (``load``). Scopes and doors a plugin adds are merged into
+api_tokens.SCOPES and api_tokens.DOORS, so the admin CLI and token checks know them too.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+ENV = "HOMEBASE_PLUGINS"
+
+
+@dataclass(frozen=True)
+class NavLink:
+    label: str
+    href: str
+    admin_only: bool = True
+
+
+@dataclass
+class Registry:
+    names: tuple[str, ...] = ()
+    scopes: dict[str, str] = field(default_factory=dict)
+    instructions: list[tuple[str, str]] = field(default_factory=list)
+    mcp_tools: list = field(default_factory=list)
+    routes: list[Callable] = field(default_factory=list)
+    mcp_routes: list[Callable] = field(default_factory=list)
+    nav: list[NavLink] = field(default_factory=list)
+    doors: dict[str, tuple[str, Callable]] = field(default_factory=dict)
+    bearers: list[Callable] = field(default_factory=list)
+    peer_identities: list[Callable] = field(default_factory=list)
+    startup: list[Callable] = field(default_factory=list)
+    mcp_startup: list[Callable] = field(default_factory=list)
+
+    def add_scope(self, name: str, description: str, instructions: str = "") -> None:
+        """A new MCP scope; instructions (optional) go to agents holding it, in MCP initialize."""
+        self.scopes[name] = description
+        if instructions:
+            self.instructions.append((name, instructions))
+
+    def add_mcp_tools(self, tools) -> None:
+        self.mcp_tools.extend(tools)
+
+    def add_routes(self, fn: Callable) -> None:
+        self.routes.append(fn)
+
+    def add_mcp_routes(self, fn: Callable) -> None:
+        self.mcp_routes.append(fn)
+
+    def add_nav(self, label: str, href: str, admin_only: bool = True) -> None:
+        self.nav.append(NavLink(label, href, admin_only))
+
+    def add_door(self, name: str, description: str, resolver: Callable) -> None:
+        self.doors[name] = (description, resolver)
+
+    def add_bearer(self, fn: Callable) -> None:
+        self.bearers.append(fn)
+
+    def add_peer_identity(self, fn: Callable) -> None:
+        self.peer_identities.append(fn)
+
+    def on_startup(self, fn: Callable) -> None:
+        self.startup.append(fn)
+
+    def on_mcp_startup(self, fn: Callable) -> None:
+        self.mcp_startup.append(fn)
+
+
+_LOADED: dict[tuple[str, ...], Registry] = {}
+ACTIVE: Registry | None = None  # the registry the running app was built with
+
+
+def names_from_env() -> tuple[str, ...]:
+    return tuple(n.strip() for n in os.environ.get(ENV, "").split(",") if n.strip())
+
+
+def active() -> Registry:
+    """The registry of the app that is running (or HOMEBASE_PLUGINS' when none was built yet)."""
+    return ACTIVE or load()
+
+
+def load(names: tuple[str, ...] | None = None, *, activate: bool = False) -> Registry:
+    """The registry for these plugin modules (default: HOMEBASE_PLUGINS), built once per process."""
+    global ACTIVE
+    names = names_from_env() if names is None else tuple(names)
+    if names in _LOADED:
+        if activate:
+            ACTIVE = _LOADED[names]
+        return _LOADED[names]
+    from homebase import api_tokens
+
+    reg = Registry(names=names)
+    for name in names:
+        module = importlib.import_module(name)
+        register = getattr(module, "register", None)
+        if register is None:
+            raise ValueError(f"plugin {name} has no register(reg) function")
+        register(reg)
+    for scope, description in reg.scopes.items():
+        api_tokens.SCOPES.setdefault(scope, description)
+    for door, (description, _resolver) in reg.doors.items():
+        api_tokens.DOORS.setdefault(door, description)
+    _LOADED[names] = reg
+    if activate:
+        ACTIVE = reg
+    return reg

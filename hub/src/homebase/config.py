@@ -78,6 +78,8 @@ class Config:
     llm_timeout_sec: float = DEFAULT_LLM_TIMEOUT_SEC
     api_settings_path: Path = DEFAULT_API_SETTINGS
     tools_extra_dirs: tuple[Path, ...] = ()
+    # Plugin modules (homebase.plugins); None = HOMEBASE_PLUGINS.
+    plugins: tuple[str, ...] | None = None
     tls_cert: Path | None = None
     tls_key: Path | None = None
     tls_port: int = 443

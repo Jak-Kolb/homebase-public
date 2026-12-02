@@ -17,7 +17,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from homebase.api_tokens import OPS_READ
+OPS_READ = "ops:read"
 from homebase.mcp_tools import McpTool, ToolContext
 
 CMD_TIMEOUT_S = 5

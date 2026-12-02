@@ -24,7 +24,9 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
-from homebase.api_tokens import DUET_CHAT, OAUTH_PROFILE, agent_name
+from homebase.api_tokens import OAUTH_PROFILE, agent_name
+
+DUET_CHAT = "duet:chat"
 from homebase.auth import iso, now
 from homebase.mcp_tools import McpTool, ToolContext
 from homebase.secret_scan import find_secret

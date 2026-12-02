@@ -20,7 +20,9 @@ import time
 import urllib.error
 import urllib.request
 
-from homebase.api_tokens import LLM_ASK, NOTES_READ
+from homebase.api_tokens import NOTES_READ
+
+LLM_ASK = "llm:ask"
 from homebase.chat import GENERIC_TUTOR
 from homebase.mcp_tools import McpTool, ToolContext
 from homebase.notes_grounding import Grounding, build_grounding, pick_focus, resolve_subject, wants_summary

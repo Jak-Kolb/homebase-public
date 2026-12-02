@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from homebase.api_tokens import B2T_READ
+B2T_READ = "b2t:read"
 from homebase.mcp_tools import McpTool, ToolContext
 
 VIEWER_URL = os.environ.get("HOMEBASE_B2T_URL", "http://127.0.0.1:8765").rstrip("/")
