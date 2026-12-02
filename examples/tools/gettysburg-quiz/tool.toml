@@ -1,0 +1,12 @@
+name = "Gettysburg Address quiz"
+description = "A short practice quiz on a public-domain text. An example study tool."
+kind = "static"
+root = "www"
+sort = 50
+
+[chat]
+enabled = true
+widget = true
+system_prompt = """You are a tutor for a short quiz on the Gettysburg Address (1863). Explain answers
+briefly and point to the line of the speech that supports them."""
+context_files = ["README.md"]

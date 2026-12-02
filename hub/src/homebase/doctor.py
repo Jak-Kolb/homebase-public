@@ -108,6 +108,8 @@ def check_port(cfg) -> Check:
 
 
 def check_binding(cfg) -> Check:
+    if os.environ.get("HOMEBASE_CONTAINER") == "1":
+        return Check(OK, "network", "inside a container; docker-compose publishes it on 127.0.0.1 only")
     if _is_loopback(cfg.bind_host):
         return Check(OK, "network", f"only this machine can reach it ({cfg.bind_host})")
     return Check(WARN, "network", f"listening on {cfg.bind_host}, beyond this machine, over plain HTTP.",

@@ -1,0 +1,26 @@
+# Study tools
+
+A study tool is a folder with a `tool.toml`, in `hub/tools/` or in a folder listed in
+`HOMEBASE_TOOLS_EXTRA_DIR` (keep your own material there, outside git). Restart the hub after
+adding one. People need the "study tools" area on the Access page to open tools, and "Ask" for the
+Ask panel inside them.
+
+    id = "gettysburg-quiz"         # optional; defaults to the folder name
+    name = "Gettysburg Address quiz"
+    description = "A short practice quiz."
+    kind = "static"                # serve files from root
+    root = "www"                   # relative to the tool folder, or ~/... or $VARIABLE/...
+    sort = 10
+    # allow_inline_scripts = true  # only if the page needs inline <script>; loosens CSP for /t/<id>/ only
+
+    [chat]
+    enabled = true
+    widget = true                  # show the Ask panel beside the page
+    system_prompt = """You are a tutor for this quiz."""
+    context_files = ["README.md"]  # small notes the tutor always sees
+    retrieval_files = []           # large banks searched per question instead of sent whole
+
+Pages can use `localStorage` normally: homebase stores each user's copy on the server, so progress
+follows them between devices and accounts never see each other's.
+
+`examples/tools/gettysburg-quiz` is a complete example; copy it into `hub/tools/` to try it.
