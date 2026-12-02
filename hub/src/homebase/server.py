@@ -90,7 +90,7 @@ def materials_nav(user: User | None) -> str:
         return ""
     links = [("Materials", "/notes")]
     if user.is_admin:
-        links.append(("Board", "/board"))
+        links += [("Board", "/board"), ("Approvals", "/approvals")]
     links += [(n.label, n.href) for n in plugins.active().nav if user.is_admin or not n.admin_only]
     return " ".join(f"<a class='materials' href='{_esc(href)}'>{_esc(label)}</a>" for label, href in links)
 
@@ -1029,6 +1029,9 @@ def make_app(config: Config | None = None) -> web.Application:
             web.static("/static", STATIC_DIR),
         ]
     )
+    from homebase import approvals_web  # imports from this module, so not at the top
+
+    approvals_web.add_routes(app)
     registry = plugins.load(cfg.plugins, activate=True)
     for add in registry.routes:
         add(app)

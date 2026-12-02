@@ -1,7 +1,7 @@
 """The owner plugin, still inside this repo until it moves to the private homebase repo.
 
 It adds Jak's own MCP areas (B2T results, homebox health, the local LLM, the Duet channel) with
-their scopes, and the Approvals page (egress approvals and approverd proposals).
+their scopes.
 """
 
 from __future__ import annotations
@@ -10,8 +10,6 @@ from homebase.mcp_tools import b2t, duet, llm, ops
 
 
 def register(reg) -> None:
-    from homebase.owner_plugin import approvals_web
-
     reg.add_scope(b2t.B2T_READ, "read B2T benchmark results, models, training runs, the job queue and the GPU "
                   "(numbers and configs, never sentence text)", INSTRUCTIONS_B2T)
     reg.add_scope(ops.OPS_READ, "check homebox's health (services, GPU, memory, disk)", INSTRUCTIONS_OPS)
@@ -19,8 +17,6 @@ def register(reg) -> None:
     reg.add_scope(duet.DUET_CHAT, "message the Claude Code session on homebox and read its replies (each tool is "
                   "also pinned to one agent: claude-ai sends and reads, claude-homebox replies)", INSTRUCTIONS_DUET)
     reg.add_mcp_tools([*b2t.TOOLS, *ops.TOOLS, *llm.TOOLS, *duet.TOOLS])
-    reg.add_routes(approvals_web.add_routes)
-    reg.add_nav("Approvals", "/approvals")
 
 
 INSTRUCTIONS_B2T = ("B2T research (Jak's brain-to-text project on homebox): list_runs, get_run_summary, compare_runs, get_registry "

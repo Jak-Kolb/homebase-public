@@ -15,7 +15,7 @@ from homebase import admin_cli, approvals
 from homebase.approvals import ApprovalError, ApprovalStore, check_host
 from homebase.db import Database
 from homebase.oauth import APPROVALS
-from homebase.owner_plugin.approvals_web import APPROVALS as WEB_APPROVALS
+from homebase.approvals_web import APPROVALS as WEB_APPROVALS
 from tests.test_mcp import env, mcp  # noqa: F401  (the OAuth app fixtures)
 
 

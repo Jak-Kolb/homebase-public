@@ -1,4 +1,5 @@
-"""Approvals inbox and approverd proposals (admin only)."""
+"""Approvals page (admin only): connector sign-ins, agents' download-site requests (egress), and
+proposals relayed from approverd. Used by the agent kit; empty until agents are set up."""
 
 from __future__ import annotations
 
