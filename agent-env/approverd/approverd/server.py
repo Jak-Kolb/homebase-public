@@ -50,6 +50,8 @@ def handle(svc: Service, uid: int, req: dict) -> dict:
     if op == "approve":
         return {"proposal": svc.approve(uid, int(req.get("id")), str(req.get("fingerprint") or ""),
                                         str(req.get("code") or "")).public()}
+    if op == "withdraw":
+        return {"proposal": svc.withdraw(uid, int(req.get("id"))).public()}
     if op == "deny":
         return {"proposal": svc.deny(uid, int(req.get("id")), str(req.get("note") or "")).public()}
     if op == "switch":
@@ -185,10 +187,16 @@ def propose_main(argv: list[str] | None = None) -> None:
     p.add_argument("ref", help="branch or commit id in the shared repo")
     p.add_argument("--branch", required=True, help="branch to push to on the remote")
     p.add_argument("--force", action="store_true")
+    p = sub.add_parser("withdraw", help="take back one of your own pending proposals")
+    p.add_argument("id", type=int)
     p = sub.add_parser("status", help="your proposals, or one in full")
     p.add_argument("id", nargs="?", type=int)
     args = parser.parse_args(argv)
 
+    if args.kind == "withdraw":
+        p = call({"op": "withdraw", "id": args.id})["proposal"]
+        print(f"#{p['id']} withdrawn.")
+        return
     if args.kind == "status":
         for p in call({"op": "mine", "id": args.id})["proposals"]:
             show(p, full=args.id is not None)

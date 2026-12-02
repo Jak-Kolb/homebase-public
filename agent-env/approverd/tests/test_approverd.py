@@ -362,3 +362,15 @@ def test_auto_approve_runs_proposals_without_a_code_until_it_ends(env):
     assert svc.submit(GROK, "root", {"argv": ["true"]}).status == "pending"  # only the named agent
     clock.t += 601
     assert svc.submit(CLAUDE, "root", {"argv": ["true"]}).status == "pending"  # it ended
+
+
+def test_agent_withdraws_only_its_own_pending_proposal(env):
+    svc, _, _ = env
+    p = svc.submit(CLAUDE, "root", {"argv": ["id"]})
+    with pytest.raises(Refused, match="your own"):
+        svc.withdraw(GROK, p.id)
+    assert svc.withdraw(CLAUDE, p.id).status == "cancelled"
+    with pytest.raises(Refused, match="not pending"):
+        svc.withdraw(CLAUDE, p.id)
+    with pytest.raises(Refused, match="not pending"):
+        svc.approve(OWNER, p.id, p.fingerprint, code_now(svc))

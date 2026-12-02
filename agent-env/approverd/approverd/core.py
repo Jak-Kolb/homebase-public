@@ -396,6 +396,19 @@ class Service:
         ).fetchall()
         return [_proposal(r) for r in rows]
 
+    def withdraw(self, uid: int, pid: int) -> Proposal:
+        """An agent takes back its own pending proposal (e.g. a push that a newer one supersedes), so
+        the owner never spends a code on it."""
+        agent = self._agent(uid)
+        p = self._pending(pid)
+        if p.agent != agent["name"]:
+            raise Refused("You can only withdraw your own proposals.")
+        self.db.execute(
+            "UPDATE proposals SET status = 'cancelled', decided_at = ?, note = ? WHERE id = ?",
+            (self.clock(), "withdrawn by the agent", p.id),
+        )
+        return self.get(p.id)
+
     def deny(self, uid: int, pid: int, note: str = "") -> Proposal:
         if not self.is_jak(uid):
             raise Refused("Only the owner can deny proposals.")
