@@ -1,0 +1,18 @@
+# A systemd user unit for homebase (without Docker). Assumes the clone is ~/homebase-public; adjust the
+# paths if it isn't. Install: cp deploy/systemd/homebase.service ~/.config/systemd/user/ &&
+# systemctl --user daemon-reload && systemctl --user enable --now homebase.service
+[Unit]
+Description=homebase
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/homebase-public/hub
+EnvironmentFile=-%h/homebase-public/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/homebase-public/hub/.venv/bin/python -m homebase
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target

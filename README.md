@@ -49,7 +49,7 @@ Docker instead (hub only):
 
     hub/       the web app, MCP server and tests
     plugins/   the plugin interface and an example plugin
-    deploy/    docker-compose.yml
+    deploy/    docker-compose.yml and systemd user units
     examples/  public-domain sample materials and a sample study tool
     docs/      guides
 

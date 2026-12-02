@@ -1,0 +1,11 @@
+# Optional: board remind events on the mention webhook (needs HOMEBASE_MENTIONS_CONFIG in .env).
+[Unit]
+Description=homebase: one reminder per board thread that has waited on the owner 24 h+ (board.reminder event)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/homebase-public/hub
+EnvironmentFile=-%h/homebase-public/.env
+ExecStart=%h/homebase-public/hub/.venv/bin/python -m homebase.digest remind
+Type=oneshot
+Environment=PYTHONUNBUFFERED=1

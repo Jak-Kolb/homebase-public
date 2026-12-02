@@ -1,0 +1,11 @@
+# Optional: board digest events on the mention webhook (needs HOMEBASE_MENTIONS_CONFIG in .env).
+[Unit]
+Description=homebase: daily board digest (board.digest event on the mention webhook)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/homebase-public/hub
+EnvironmentFile=-%h/homebase-public/.env
+ExecStart=%h/homebase-public/hub/.venv/bin/python -m homebase.digest digest
+Type=oneshot
+Environment=PYTHONUNBUFFERED=1
