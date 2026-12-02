@@ -1108,6 +1108,16 @@ def make_app(config: Config | None = None) -> web.Application:
     return app
 
 
+def _load_env_file() -> None:
+    import homebase
+    from homebase import envfile
+
+    path = envfile.load()
+    homebase._accept_legacy_env()
+    if path is not None:
+        log.info("settings from %s", path)
+
+
 def main(argv: list[str] | None = None) -> None:
     import argparse
     import sys
@@ -1118,6 +1128,11 @@ def main(argv: list[str] | None = None) -> None:
 
         admin_cli.main(argv)
         return
+    if argv[:1] == ["doctor"]:
+        from homebase import doctor
+
+        raise SystemExit(doctor.main(argv[1:]))
+    _load_env_file()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(prog="homebase")

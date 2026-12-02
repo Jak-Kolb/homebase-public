@@ -41,6 +41,8 @@ from homebase.db import Database
 
 def _auth() -> tuple[Auth, Config, Database]:
     cfg = Config.from_env()
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    cfg.data_dir.chmod(0o700)  # the database and everyone's files live here
     db = Database(cfg.db_path)
     return Auth(db, cfg), cfg, db
 
@@ -378,6 +380,11 @@ def cmd_board_export(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
+    import homebase
+    from homebase import envfile
+
+    envfile.load()  # the same settings as the hub (.env from ./setup)
+    homebase._accept_legacy_env()
     plugins.load()  # plugin scopes and doors become valid CLI choices
     parser = argparse.ArgumentParser(prog="homebase-admin")
     sub = parser.add_subparsers(dest="cmd", required=True)

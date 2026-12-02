@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# ./setup: get homebase running on this machine. Three questions (model, then owner name and
+# password), then it writes .env (mode 0600), runs `homebase doctor` and starts the hub on
+# 127.0.0.1. Safe to run again: it keeps an existing .env unless you choose to replace it.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+ROOT=$PWD
+say() { printf '\n== %s\n' "$*"; }
+ask() { local prompt=$1 default=${2:-} reply; read -r -p "$prompt${default:+ [$default]}: " reply; echo "${reply:-$default}"; }
+
+# 1. How to run --------------------------------------------------------------------------------
+if command -v uv >/dev/null 2>&1; then
+  RUNNER=uv
+elif command -v docker >/dev/null 2>&1; then
+  echo "Docker is installed but the homebase image isn't published yet. Install uv instead:"
+  echo "  curl -LsSf https://astral.sh/uv/install.sh | sh"
+  exit 1
+else
+  echo "homebase needs uv (a Python tool manager). Install it, then run ./setup again:"
+  echo "  curl -LsSf https://astral.sh/uv/install.sh | sh"
+  exit 1
+fi
+say "Installing homebase's Python packages ($RUNNER)"
+(cd hub && uv sync --quiet)
+HB() { (cd "$ROOT/hub" && HOMEBASE_ENV_FILE="$ROOT/.env" uv run --quiet "$@"); }
+
+if [[ -f .env ]]; then
+  keep=$(ask "A .env already exists. Keep it (k) or set up again (r)?" k)
+  [[ $keep == r ]] || { say "Checking"; HB homebase doctor || true; say "Starting"; exec env HOMEBASE_ENV_FILE="$ROOT/.env" bash -c 'cd hub && uv run homebase'; }
+fi
+
+DATA_DIR=$(ask "Where should homebase keep its data?" "$HOME/.local/share/homebase")
+
+# 2. Model ---------------------------------------------------------------------------------------
+say "Model (for Ask)"
+LLM_URL="" LLM_MODEL=""
+models=$(curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags 2>/dev/null \
+  | python3 -c 'import json,sys; print("\n".join(m["name"] for m in json.load(sys.stdin).get("models", [])))' 2>/dev/null || true)
+if [[ -n $models ]]; then
+  echo "Ollama is running here with these models:"
+  nl -w2 -s') ' <<<"$models"
+  pick=$(ask "Pick a number, u for another OpenAI-compatible URL, or s to skip" 1)
+else
+  echo "No Ollama found on this machine (http://127.0.0.1:11434)."
+  pick=$(ask "u for an OpenAI-compatible URL, or s to skip (Ask stays off until set)" s)
+fi
+if [[ $pick =~ ^[0-9]+$ ]]; then
+  LLM_MODEL=$(sed -n "${pick}p" <<<"$models")
+  LLM_URL=http://127.0.0.1:11434/v1/chat/completions
+elif [[ $pick == u ]]; then
+  LLM_URL=$(ask "Chat completions URL (e.g. https://api.example.com/v1/chat/completions)")
+  LLM_MODEL=$(ask "Model name")
+  read -r -s -p "API key (input hidden; empty for none): " key; echo
+  if [[ -n $key ]]; then
+    install -d -m 700 "$HOME/.config/homebase"
+    (umask 077; printf '%s\n' "$key" > "$HOME/.config/homebase/llm_api_key")
+    echo "Saved the key to ~/.config/homebase/llm_api_key (mode 600). It is never shown again."
+  fi
+fi
+
+# 3. Settings and owner ----------------------------------------------------------------------------
+say "Writing .env"
+(umask 077; cat > .env <<ENV
+# Written by ./setup. Settings for homebase; see README for the rest.
+HOMEBASE_DATA_DIR=$DATA_DIR
+HOMEBASE_BIND=127.0.0.1
+HOMEBASE_PORT=${HOMEBASE_PORT:-8080}
+HOMEBASE_LLM_URL=$LLM_URL
+HOMEBASE_LLM_MODEL=$LLM_MODEL
+ENV
+)
+echo "Wrote $ROOT/.env (mode 600)"
+
+say "Owner account (the admin; there is never a web page that can claim it)"
+OWNER=$(ask "Owner username (lowercase letters, digits, _ or -)" "$(id -un | tr 'A-Z' 'a-z')")
+HB homebase create-owner "$OWNER" || echo "(Keeping the existing owner.)"
+
+# 4. Check and start -----------------------------------------------------------------------------------
+say "Checking"
+HB homebase doctor || echo "Fix the problems above, then run: cd hub && uv run homebase doctor"
+say "Starting homebase: open http://127.0.0.1:${HOMEBASE_PORT:-8080}/ and sign in as $OWNER (Ctrl+C stops it)"
+exec env HOMEBASE_ENV_FILE="$ROOT/.env" bash -c 'cd hub && uv run homebase'

@@ -1,0 +1,47 @@
+"""Read settings from a .env file (written by ./setup) into the environment.
+
+The file is HOMEBASE_ENV_FILE if set, else .env in the current folder or the project folder above
+hub/. Lines are KEY=VALUE (optionally quoted); blank lines and # comments are skipped. A variable
+already set in the environment wins over the file.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]  # the clone: hub/src/homebase -> ../../..
+
+
+def candidates() -> list[Path]:
+    explicit = os.environ.get("HOMEBASE_ENV_FILE")
+    if explicit:
+        return [Path(explicit).expanduser()]
+    return [Path.cwd() / ".env", PROJECT_ROOT / ".env"]
+
+
+def parse(text: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if key.startswith("export "):
+            key = key[len("export "):].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
+def load() -> Path | None:
+    """Apply the first .env found; returns its path (None when there is none)."""
+    for path in candidates():
+        if path.is_file():
+            for key, value in parse(path.read_text(encoding="utf-8")).items():
+                os.environ.setdefault(key, value)
+            return path
+    return None
