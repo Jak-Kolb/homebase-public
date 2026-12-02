@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 from aiohttp import web
 
-from study_hub.config import COOKIE_NAME, Config
-from study_hub.server import (
+from homebase.config import COOKIE_NAME, Config
+from homebase.server import (
     https_redirect_location,
     make_app,
     make_ssl_context,
@@ -23,7 +23,7 @@ def _cfg(data_dir: Path, tools_dir: Path, **overrides) -> Config:
         bind_host="127.0.0.1",
         bind_port=8080,
         allowed_hosts=frozenset(
-            {"127.0.0.1", "100.64.0.10", "homebox.example.ts.net", "homebox", "studyhub.example.com"}
+            {"127.0.0.1", "100.64.0.10", "homebox.example.ts.net", "homebox", "homebase.example.com"}
         ),
         data_dir=data_dir,
         tools_dir=tools_dir,
@@ -31,7 +31,7 @@ def _cfg(data_dir: Path, tools_dir: Path, **overrides) -> Config:
         tls_cert=data_dir / "dummy.crt",
         tls_key=data_dir / "dummy.key",
         tls_port=443,
-        tls_hostnames=frozenset({"studyhub.example.com"}),
+        tls_hostnames=frozenset({"homebase.example.com"}),
     )
     values.update(overrides)
     return Config(**values)
@@ -56,19 +56,19 @@ def _https_req(host: str, path_qs: str = "/login") -> SimpleNamespace:
 
 
 def test_tls_disabled_by_default(monkeypatch, tmp_path):
-    monkeypatch.delenv("STUDY_HUB_TLS_CERT", raising=False)
-    monkeypatch.delenv("STUDY_HUB_TLS_KEY", raising=False)
-    monkeypatch.delenv("STUDY_HUB_TLS_PORT", raising=False)
-    monkeypatch.delenv("STUDY_HUB_TLS_HOSTNAMES", raising=False)
-    monkeypatch.delenv("STUDY_HUB_TLS_BIND", raising=False)
-    monkeypatch.delenv("STUDY_HUB_TLS_PROXY_PROTOCOL", raising=False)
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("HOMEBASE_TLS_CERT", raising=False)
+    monkeypatch.delenv("HOMEBASE_TLS_KEY", raising=False)
+    monkeypatch.delenv("HOMEBASE_TLS_PORT", raising=False)
+    monkeypatch.delenv("HOMEBASE_TLS_HOSTNAMES", raising=False)
+    monkeypatch.delenv("HOMEBASE_TLS_BIND", raising=False)
+    monkeypatch.delenv("HOMEBASE_TLS_PROXY_PROTOCOL", raising=False)
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     cfg = Config.from_env()
     assert cfg.tls_cert is None
     assert cfg.tls_key is None
     assert cfg.tls_enabled is False
     assert cfg.tls_port == 443
-    assert cfg.tls_hostnames == frozenset({"studyhub.example.com"})
+    assert cfg.tls_hostnames == frozenset({"homebase.example.com"})
     assert cfg.tls_bind is None
     assert cfg.tls_proxy_protocol is False
     assert tls_listen_host(cfg, "100.64.0.10") == "100.64.0.10"
@@ -79,31 +79,31 @@ def test_tls_from_env(monkeypatch, tmp_path):
     key = tmp_path / "key.pem"
     cert.write_text("cert")
     key.write_text("key")
-    monkeypatch.setenv("STUDY_HUB_TLS_CERT", str(cert))
-    monkeypatch.setenv("STUDY_HUB_TLS_KEY", str(key))
-    monkeypatch.setenv("STUDY_HUB_TLS_PORT", "8443")
-    monkeypatch.setenv("STUDY_HUB_TLS_HOSTNAMES", "studyhub.example.com, extra.example")
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOMEBASE_TLS_CERT", str(cert))
+    monkeypatch.setenv("HOMEBASE_TLS_KEY", str(key))
+    monkeypatch.setenv("HOMEBASE_TLS_PORT", "8443")
+    monkeypatch.setenv("HOMEBASE_TLS_HOSTNAMES", "homebase.example.com, extra.example")
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     cfg = Config.from_env()
     assert cfg.tls_cert == cert.resolve()
     assert cfg.tls_key == key.resolve()
     assert cfg.tls_enabled is True
     assert cfg.tls_port == 8443
-    assert cfg.tls_hostnames == frozenset({"studyhub.example.com", "extra.example"})
+    assert cfg.tls_hostnames == frozenset({"homebase.example.com", "extra.example"})
     assert cfg.tls_bind is None
 
 
 def test_tls_bind_from_env(monkeypatch, tmp_path):
-    monkeypatch.setenv("STUDY_HUB_TLS_BIND", "127.0.0.1")
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOMEBASE_TLS_BIND", "127.0.0.1")
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     cfg = Config.from_env()
     assert cfg.tls_bind == "127.0.0.1"
     assert tls_listen_host(cfg, "100.64.0.10") == "127.0.0.1"
 
 
 def test_tls_bind_blank_env_is_unset(monkeypatch, tmp_path):
-    monkeypatch.setenv("STUDY_HUB_TLS_BIND", "  ")
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOMEBASE_TLS_BIND", "  ")
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     cfg = Config.from_env()
     assert cfg.tls_bind is None
     assert tls_listen_host(cfg, "100.64.0.10") == "100.64.0.10"
@@ -114,10 +114,10 @@ def test_tls_requires_both_cert_and_key(data_dir, tools_dir):
     assert _cfg(data_dir, tools_dir, tls_cert=None).tls_enabled is False
 
 
-def test_redirect_http_studyhub_to_https(data_dir, tools_dir):
+def test_redirect_http_homebase_to_https(data_dir, tools_dir):
     cfg = _cfg(data_dir, tools_dir)
-    loc = https_redirect_location(_http_req("studyhub.example.com", "/login?next=/t/demo/"), cfg)
-    assert loc == "https://studyhub.example.com/login?next=/t/demo/"
+    loc = https_redirect_location(_http_req("homebase.example.com", "/login?next=/t/demo/"), cfg)
+    assert loc == "https://homebase.example.com/login?next=/t/demo/"
 
 
 def test_redirect_skips_ip_and_homebox_names(data_dir, tools_dir):
@@ -128,17 +128,17 @@ def test_redirect_skips_ip_and_homebox_names(data_dir, tools_dir):
 
 def test_redirect_skips_port_8080(data_dir, tools_dir):
     cfg = _cfg(data_dir, tools_dir)
-    assert https_redirect_location(_http_req("studyhub.example.com:8080"), cfg) is None
-    assert https_redirect_location(_http_req("studyhub.example.com:80", "/health"), cfg) == (
-        "https://studyhub.example.com/health"
+    assert https_redirect_location(_http_req("homebase.example.com:8080"), cfg) is None
+    assert https_redirect_location(_http_req("homebase.example.com:80", "/health"), cfg) == (
+        "https://homebase.example.com/health"
     )
 
 
 def test_redirect_skips_https_and_when_tls_disabled(data_dir, tools_dir):
     cfg = _cfg(data_dir, tools_dir)
-    assert https_redirect_location(_https_req("studyhub.example.com"), cfg) is None
+    assert https_redirect_location(_https_req("homebase.example.com"), cfg) is None
     disabled = _cfg(data_dir, tools_dir, tls_cert=None, tls_key=None)
-    assert https_redirect_location(_http_req("studyhub.example.com"), disabled) is None
+    assert https_redirect_location(_http_req("homebase.example.com"), disabled) is None
 
 
 def test_make_ssl_context_requires_tls12(tmp_path):
@@ -182,9 +182,9 @@ def test_cookie_secure_flag_follows_request_scheme(data_dir, tools_dir):
 
 def test_origin_ok_matches_request_scheme():
     https_ok = SimpleNamespace(
-        headers={"Origin": "https://studyhub.example.com"},
+        headers={"Origin": "https://homebase.example.com"},
         scheme="https",
-        host="studyhub.example.com",
+        host="homebase.example.com",
     )
     http_ok = SimpleNamespace(
         headers={"Origin": "http://100.64.0.10"},
@@ -192,24 +192,24 @@ def test_origin_ok_matches_request_scheme():
         host="100.64.0.10",
     )
     mismatch = SimpleNamespace(
-        headers={"Origin": "http://studyhub.example.com"},
+        headers={"Origin": "http://homebase.example.com"},
         scheme="https",
-        host="studyhub.example.com",
+        host="homebase.example.com",
     )
     assert origin_ok(https_ok) is True
     assert origin_ok(http_ok) is True
     assert origin_ok(mismatch) is False
 
 
-async def test_http_studyhub_middleware_redirects(data_dir, tools_dir, aiohttp_client):
+async def test_http_homebase_middleware_redirects(data_dir, tools_dir, aiohttp_client):
     client = await aiohttp_client(make_app(_cfg(data_dir, tools_dir)))
     resp = await client.get(
         "/login?next=/t/demo/",
-        headers={"Host": "studyhub.example.com"},
+        headers={"Host": "homebase.example.com"},
         allow_redirects=False,
     )
     assert resp.status == 308
-    assert resp.headers["Location"] == "https://studyhub.example.com/login?next=/t/demo/"
+    assert resp.headers["Location"] == "https://homebase.example.com/login?next=/t/demo/"
 
 
 async def test_http_ip_and_8080_not_redirected(data_dir, tools_dir, aiohttp_client):
@@ -220,7 +220,7 @@ async def test_http_ip_and_8080_not_redirected(data_dir, tools_dir, aiohttp_clie
     assert named.status == 200
     extra = await client.get(
         "/login",
-        headers={"Host": "studyhub.example.com:8080"},
+        headers={"Host": "homebase.example.com:8080"},
         allow_redirects=False,
     )
     assert extra.status == 200
@@ -229,5 +229,5 @@ async def test_http_ip_and_8080_not_redirected(data_dir, tools_dir, aiohttp_clie
 async def test_no_redirect_without_tls_config(data_dir, tools_dir, aiohttp_client):
     cfg = _cfg(data_dir, tools_dir, tls_cert=None, tls_key=None)
     client = await aiohttp_client(make_app(cfg))
-    resp = await client.get("/login", headers={"Host": "studyhub.example.com"}, allow_redirects=False)
+    resp = await client.get("/login", headers={"Host": "homebase.example.com"}, allow_redirects=False)
     assert resp.status == 200

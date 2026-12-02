@@ -1,0 +1,10 @@
+[Unit]
+Description=homebase: board digest every morning around 7:30 (America/New_York)
+
+[Timer]
+OnCalendar=*-*-* 07:30:00 America/New_York
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

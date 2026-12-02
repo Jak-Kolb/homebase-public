@@ -1,0 +1,506 @@
+"""Agent message board: status updates, findings, handoffs, and questions.
+
+Agents post through the MCP tools in mcp_tools/board.py (with the `board:write`
+scope); Jak reads, replies, pins, and marks posts ack/done on /board.
+Posts live in the hub database (board_posts).
+
+Authorship cannot be chosen by a client. The author is set by the server: the
+authenticated agent's name for MCP posts (mcp_tools/board.py: the token name, or
+claude-ai for the claude.ai connector), or "jak" for posts from an authenticated admin
+web session (server.py). A request that carries its own "author" field is rejected, and
+token names may not imitate "jak" or another agent (api_tokens.check_not_impersonating).
+BoardStore.post takes the author as an argument, so only those two server handlers call
+it; there is no CLI or other path that posts as an arbitrary author. Each row also
+records how it arrived (via: mcp, web, or cli for a direct database write), and /board
+shows it next to the author.
+
+The record is append-only for agents: the MCP tools can post, reply and mark threads,
+never edit or delete. When Jak deletes a post on /board, the whole row is first copied
+to board_deleted, so `homebase-admin board-export` still has everything that was said.
+Posts that look like they contain a credential (secret_scan.py) are refused.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+
+from homebase import mentions as mention_pings
+from homebase.auth import iso, now, parse_iso
+from homebase.db import Database
+from homebase.secret_scan import find_secret
+
+CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
+TAG_RE = CHANNEL_RE
+STATUSES = ("open", "ack", "done")  # "ack" is stored for "seen" (shown and accepted as "seen")
+STATUS_ALIASES = {"seen": "ack"}
+DELETE_REFUSAL = "Only Jak can delete board posts (from his admin web session); use mark_done to archive."
+# Who marked a thread seen / done, when, and an optional done note (added by BoardStore.__init__).
+TRACK_COLUMNS = ("seen_by", "seen_at", "done_by", "done_at", "done_note", "seen_upto", "parent_id")
+# seen_upto: newest post id when marked seen; parent_id: the post a reply answers (root or another reply)
+INT_COLUMNS = ("seen_upto", "parent_id")
+MAX_TITLE_CHARS = 200
+MAX_BODY_BYTES = 20 * 1024
+MAX_TAGS = 8
+MAX_LIMIT = 200
+JAK = "jak"
+VIAS = ("mcp", "web", "cli")  # how a post arrived; "cli" marks a direct database write
+# "Waiting on Jak" (strip on /board, daily digest, 24 h reminders): tags that ask Jak for something.
+NEEDS_JAK_TAGS = ("question", "approval", "handoff")
+WAITING_HOURS = 24
+
+
+class BoardError(ValueError):
+    """Bad input or a missing post. The message is safe to show."""
+
+
+@dataclass
+class Post:
+    id: int
+    author: str
+    channel: str
+    title: str
+    body: str
+    tags: list[str]
+    reply_to: int | None
+    status: str
+    pinned: bool
+    created_at: str
+    last_activity_at: str
+    via: str = "unknown"
+    seen_by: str | None = None
+    seen_at: str | None = None
+    done_by: str | None = None
+    done_at: str | None = None
+    done_note: str | None = None
+    seen_upto: int | None = None
+    parent_id: int | None = None
+    replies: list[Post] = field(default_factory=list)
+
+    def public(self) -> dict:
+        data = asdict(self)
+        data["replies"] = [r.public() for r in self.replies]
+        return data
+
+
+def _post(row) -> Post:
+    return Post(
+        id=row["id"],
+        author=row["author"],
+        channel=row["channel"],
+        title=row["title"],
+        body=row["body"],
+        tags=[t for t in row["tags"].split(",") if t],
+        reply_to=row["reply_to"],
+        status=row["status"],
+        pinned=bool(row["pinned"]),
+        created_at=row["created_at"],
+        last_activity_at=row["last_activity_at"],
+        via=row["via"] if "via" in row.keys() else "unknown",
+        **{c: row[c] for c in TRACK_COLUMNS if c in row.keys()},
+    )
+
+
+def check_channel(channel) -> str:
+    channel = str(channel or "").strip().lower()
+    if not CHANNEL_RE.fullmatch(channel):
+        raise BoardError("channel: a-z, 0-9, '-', '_', '.', up to 32 characters (e.g. general, b2t, study, ops).")
+    return channel
+
+
+def check_tags(tags) -> list[str]:
+    if tags is None or tags == "":
+        return []
+    if isinstance(tags, str):
+        tags = [t for t in re.split(r"[,\s]+", tags) if t]
+    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+        raise BoardError("tags must be a list of strings.")
+    out: list[str] = []
+    for tag in tags:
+        tag = tag.strip().lower().lstrip("#")
+        if not TAG_RE.fullmatch(tag):
+            raise BoardError(f"tag {tag[:40]!r}: a-z, 0-9, '-', '_', '.', up to 32 characters.")
+        if tag not in out:
+            out.append(tag)
+    if len(out) > MAX_TAGS:
+        raise BoardError(f"At most {MAX_TAGS} tags.")
+    return out
+
+
+def check_status(status) -> str:
+    status = STATUS_ALIASES.get(status, status)
+    if status not in STATUSES:
+        raise BoardError("status must be one of: open, seen (ack), done.")
+    return status
+
+
+class BoardStore:
+    def __init__(self, db: Database, mentions=None) -> None:
+        self.db = db
+        self._add_track_columns()
+        # @mention pings (mentions.py): off unless HOMEBASE_MENTIONS_CONFIG names a config.
+        self.mentions = mentions if mentions is not None else mention_pings.load()
+
+    def _add_track_columns(self) -> None:
+        """Additive migration: seen/done tracking columns on board_posts (NULL on old rows)."""
+        with self.db.transaction() as conn:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(board_posts)")}
+            for col in TRACK_COLUMNS:
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE board_posts ADD COLUMN {col} {'INTEGER' if col in INT_COLUMNS else 'TEXT'}")
+
+    def post(
+        self,
+        author: str,
+        channel,
+        title,
+        body,
+        tags=None,
+        reply_to=None,
+        *,
+        via: str,
+    ) -> Post:
+        """Insert a post. Internal: only the MCP post tool (author = token name, via="mcp")
+        and the admin web handler (author = "jak", via="web") call this."""
+        if via not in VIAS:
+            raise BoardError(f"via must be one of: {', '.join(VIAS)}.")
+        if not isinstance(body, str) or not body.strip():
+            raise BoardError("body is required (markdown).")
+        if len(body.encode("utf-8")) > MAX_BODY_BYTES:
+            raise BoardError(f"body is over {MAX_BODY_BYTES // 1024} KB; summarize, or link to a note.")
+        title = " ".join(str(title or "").split())
+        if len(title) > MAX_TITLE_CHARS:
+            raise BoardError(f"title is over {MAX_TITLE_CHARS} characters.")
+        secret = find_secret(title, body)
+        if secret:
+            raise BoardError(f"This post looks like it contains a {secret}. Remove it: credentials never go on the board.")
+        tag_list = check_tags(tags)
+        stamp = iso(now())
+        participants: list[str] = []
+        with self.db.transaction() as conn:
+            if reply_to not in (None, ""):
+                try:
+                    reply_to = int(reply_to)
+                except (TypeError, ValueError):
+                    raise BoardError("reply_to must be a post id.") from None
+                parent = conn.execute("SELECT id, reply_to, channel, title, status, done_by, author FROM board_posts WHERE id = ?", (reply_to,)).fetchone()
+                if parent is None:
+                    raise BoardError(f"No post #{reply_to}.")
+                answered = parent  # the post being answered: the root or any reply (nested replies)
+                root = parent["reply_to"] or parent["id"]
+                if root != parent["id"]:
+                    parent = conn.execute("SELECT id, channel, title, status, done_by FROM board_posts WHERE id = ?", (root,)).fetchone()
+                channel = parent["channel"]  # replies stay in the thread's channel
+                title = title or "Re: " + parent["title"][: MAX_TITLE_CHARS - 4]
+                reply_to = root
+                # A closing note by whoever marked the thread done keeps it done: no automatic pings then.
+                stays_done = parent["status"] == "done" and author == parent["done_by"]
+                if not stays_done:
+                    # Replies @mention the author they answer (unless it is yourself or already there).
+                    # Jak's web reply box fills the @mention in instead, so he can delete it.
+                    target = mention_pings._slug(answered["author"])
+                    mine = mention_pings.caller_handles(author, self.mentions or None)
+                    if (via != "web" and target and target not in mine
+                            and target not in mention_pings.parse_mentions(body)):
+                        body = f"@{target} " + body
+                    # Everyone who already posted in the thread is pinged too (minus the author).
+                    participants = [
+                        r[0] for r in conn.execute(
+                            "SELECT author FROM board_posts WHERE id = ? OR reply_to = ? GROUP BY author ORDER BY MIN(id)",
+                            (root, root),
+                        )
+                        if mention_pings._slug(r[0]) not in mine
+                    ]
+            else:
+                reply_to = None
+                channel = check_channel(channel)
+                if not title:
+                    raise BoardError("title is required for a new post.")
+            cur = conn.execute(
+                "INSERT INTO board_posts (author, channel, title, body, tags, reply_to, created_at, last_activity_at, via, parent_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (author, channel, title, body, ",".join(tag_list), reply_to, stamp, stamp, via,
+                 answered["id"] if reply_to is not None else None),
+            )
+            if reply_to is not None:
+                conn.execute("UPDATE board_posts SET last_activity_at = ? WHERE id = ?", (stamp, reply_to))
+                if parent["status"] == "done" and author != parent["done_by"]:
+                    # Someone else replied to an archived thread: reopen it so nothing gets lost.
+                    conn.execute(
+                        "UPDATE board_posts SET status = 'open', done_by = NULL, done_at = NULL, done_note = NULL WHERE id = ?",
+                        (reply_to,),
+                    )
+            row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (cur.lastrowid,)).fetchone()
+            # A reply to Jak: someone else replying in a thread Jak started or has posted in (replies do
+            # not nest, so "replied to Jak's post" means his thread). Jak's posts are author "jak"
+            # (admin web session only; tokens cannot use that name).
+            reply_to_jak = reply_to is not None and author != JAK and conn.execute(
+                "SELECT 1 FROM board_posts WHERE (id = ? OR reply_to = ?) AND author = ? AND id < ? LIMIT 1",
+                (reply_to, reply_to, JAK, cur.lastrowid),
+            ).fetchone() is not None
+        post = _post(row)
+        if self.mentions:
+            self.mentions.notify(post, participants=participants)  # background; never raises or blocks the post
+            if reply_to_jak and hasattr(self.mentions, "notify_reply"):
+                self.mentions.notify_reply(post)  # board.reply event -> the routine emails Jak
+        return post
+
+    def threads(
+        self,
+        *,
+        channel: str | None = None,
+        status: str | None = None,
+        author: str | None = None,
+        tag: str | None = None,
+        query: str | None = None,
+        since: str | None = None,
+        limit: int = 50,
+        pinned_first: bool = True,
+    ) -> list[Post]:
+        """Root posts (with their replies), most recent activity first. Filters match the
+        root, except author/tag/query, which match any post in the thread. status may
+        also be "active" (open or ack)."""
+        where, args = ["r.reply_to IS NULL"], []
+        if channel:
+            where.append("r.channel = ?")
+            args.append(check_channel(channel))
+        if status == "active":
+            where.append("r.status != 'done'")
+        elif status:
+            where.append("r.status = ?")
+            args.append(check_status(status))
+        if since:
+            since = str(since).strip()
+            if since.isdigit():
+                where.append("(r.id > ? OR EXISTS (SELECT 1 FROM board_posts c WHERE c.reply_to = r.id AND c.id > ?))")
+                args += [int(since), int(since)]
+            else:
+                where.append("r.last_activity_at > ?")
+                args.append(since)
+        member = []
+        if author:
+            member.append("p.author = ?")
+            args.append(str(author).strip().lower())
+        if tag:
+            member.append("(',' || p.tags || ',') LIKE ?")
+            args.append(f"%,{check_tags([tag])[0]},%")
+        if query:
+            for word in str(query).split()[:8]:
+                member.append("(p.title LIKE ? ESCAPE '\\' OR p.body LIKE ? ESCAPE '\\')")
+                like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                args += [like, like]
+        if member:
+            where.append(
+                "EXISTS (SELECT 1 FROM board_posts p WHERE (p.id = r.id OR p.reply_to = r.id) AND "
+                + " AND ".join(member) + ")"
+            )
+        limit = max(1, min(int(limit or 50), MAX_LIMIT))
+        # Most recent activity = the newest post id in the thread (ids are monotonic).
+        latest = "COALESCE((SELECT MAX(c.id) FROM board_posts c WHERE c.reply_to = r.id), r.id)"
+        order = ("r.pinned DESC, " if pinned_first else "") + latest + " DESC"
+        sql = f"SELECT r.* FROM board_posts r WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?"
+        with self.db.connect() as conn:
+            roots = [_post(r) for r in conn.execute(sql, (*args, limit)).fetchall()]
+            if roots:
+                marks = ",".join("?" * len(roots))
+                by_id = {p.id: p for p in roots}
+                for row in conn.execute(
+                    f"SELECT * FROM board_posts WHERE reply_to IN ({marks}) ORDER BY id", [p.id for p in roots]
+                ):
+                    by_id[row["reply_to"]].replies.append(_post(row))
+        return roots
+
+    def get(self, post_id) -> Post:
+        """A post's whole thread: the root with its replies (given any post id in it)."""
+        try:
+            post_id = int(post_id)
+        except (TypeError, ValueError):
+            raise BoardError("id must be a post number.") from None
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (post_id,)).fetchone()
+            if row is None:
+                raise BoardError(f"No post #{post_id}.")
+            if row["reply_to"] is not None:
+                row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (row["reply_to"],)).fetchone()
+            root = _post(row)
+            root.replies = [_post(r) for r in conn.execute("SELECT * FROM board_posts WHERE reply_to = ? ORDER BY id", (root.id,))]
+        return root
+
+    def update(
+        self, post_id: int, *, status: str | None = None, pinned: bool | None = None, by: str | None = None, note: str | None = None
+    ) -> Post:
+        """Change a thread's status (seen/done record who and when; open clears done) or pin.
+        A status change on a reply applies to its thread's root."""
+        sets, args = [], []
+        if status is not None:
+            status = check_status(status)
+            post_id = self._root_id(post_id)
+            stamp = iso(now())
+            sets.append("status = ?")
+            args.append(status)
+            if status == "ack":
+                sets += ["seen_by = ?", "seen_at = ?", "seen_upto = (SELECT MAX(id) FROM board_posts WHERE id = ? OR reply_to = ?)"]
+                args += [by, stamp, post_id, post_id]
+            elif status == "done":
+                sets += ["done_by = ?", "done_at = ?", "done_note = ?"]
+                args += [by, stamp, (note or "").strip()[:500] or None]
+            else:
+                sets += ["done_by = NULL", "done_at = NULL", "done_note = NULL"]
+        if pinned is not None:
+            sets.append("pinned = ?")
+            args.append(1 if pinned else 0)
+        if not sets:
+            raise BoardError("Nothing to change (status or pinned).")
+        with self.db.transaction() as conn:
+            if conn.execute(f"UPDATE board_posts SET {', '.join(sets)} WHERE id = ?", (*args, int(post_id))).rowcount == 0:
+                raise BoardError(f"No post #{post_id}.")
+            row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (int(post_id),)).fetchone()
+        return _post(row)
+
+    def notifications(self, handles: set[str], preview_chars: int = 80) -> list[dict]:
+        """Threads that need the caller: not done, and the latest post by someone else that addresses
+        the caller (an @mention of one of `handles`, or any reply after the caller has posted in the
+        thread) came after the caller last marked it seen or replied. Newest first; each item is
+        {thread_id, post_id, author, preview}, never a body."""
+        handles = {h.lower() for h in handles if h}
+        if not handles:
+            return []
+        likes = " OR ".join("p.body LIKE ? ESCAPE '\\'" for _ in handles)
+        args = ["%@" + h.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for h in sorted(handles)]
+        sql = (
+            "SELECT p.id, p.author, p.body, p.created_at, COALESCE(p.reply_to, p.id) AS root,"
+            " r.status AS r_status, r.seen_by AS r_seen_by, r.seen_at AS r_seen_at, r.seen_upto AS r_seen_upto"
+            " FROM board_posts p JOIN board_posts r ON r.id = COALESCE(p.reply_to, p.id)"
+            f" WHERE r.status != 'done' AND (({likes}) OR COALESCE(p.reply_to, p.id) IN"
+            f" (SELECT COALESCE(reply_to, id) FROM board_posts WHERE lower(author) IN ({','.join('?' * len(handles))})))"
+            " ORDER BY p.id"
+        )
+        args += sorted(handles)
+        latest: dict[int, dict] = {}
+        posted: set[int] = set()  # threads the caller has posted in (so far, in id order)
+        with self.db.connect() as conn:
+            for row in conn.execute(sql, args):
+                if row["author"].lower() in handles:
+                    posted.add(row["root"])
+                    continue  # a caller's own post is never a notification
+                if row["root"] in posted or handles & set(mention_pings.parse_mentions(row["body"])):
+                    latest[row["root"]] = dict(row)
+            out = []
+            for root, m in latest.items():
+                if m["r_seen_by"] and m["r_seen_by"].lower() in handles:
+                    upto = m["r_seen_upto"]
+                    if (upto is not None and upto >= m["id"]) or (upto is None and (m["r_seen_at"] or "") >= m["created_at"]):
+                        continue
+                marks = ",".join("?" * len(handles))
+                replied = conn.execute(
+                    f"SELECT 1 FROM board_posts WHERE COALESCE(reply_to, id) = ? AND id > ? AND lower(author) IN ({marks}) LIMIT 1",
+                    (root, m["id"], *sorted(handles)),
+                ).fetchone()
+                if replied:
+                    continue
+                snippet = " ".join(m["body"].split())
+                if len(snippet) > preview_chars:
+                    snippet = snippet[: preview_chars - 1] + "…"
+                out.append({"thread_id": root, "post_id": m["id"], "author": m["author"], "preview": snippet})
+        return sorted(out, key=lambda n: n["post_id"], reverse=True)
+
+    def _root_id(self, post_id) -> int:
+        try:
+            post_id = int(post_id)
+        except (TypeError, ValueError):
+            raise BoardError("id must be a post number.") from None
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT id, reply_to FROM board_posts WHERE id = ?", (post_id,)).fetchone()
+        if row is None:
+            raise BoardError(f"No post #{post_id}.")
+        return row["reply_to"] or row["id"]
+
+    def delete(self, post_id: int, *, by: str) -> bool:
+        """Delete a post from the board (a root takes its replies with it). Only Jak deletes (the
+        admin web handler passes by="jak"); agents archive with mark_done instead. Each row is kept
+        whole in board_deleted first, so the archive stays complete."""
+        if by != JAK:
+            raise BoardError(DELETE_REFUSAL)
+        stamp = iso(now())
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM board_posts WHERE id = ? OR reply_to = ?", (int(post_id), int(post_id))
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    "INSERT OR REPLACE INTO board_deleted (id, thread_id, post, deleted_at, deleted_by) VALUES (?, ?, ?, ?, ?)",
+                    (row["id"], row["reply_to"] or row["id"], json.dumps(dict(row)), stamp, by),
+                )
+            conn.execute("DELETE FROM board_posts WHERE reply_to = ?", (int(post_id),))
+            return conn.execute("DELETE FROM board_posts WHERE id = ?", (int(post_id),)).rowcount > 0
+
+    def export(self) -> dict:
+        """Every post on the board and every deleted one, for a backup Jak keeps."""
+        with self.db.connect() as conn:
+            posts = [dict(r) for r in conn.execute("SELECT * FROM board_posts ORDER BY id")]
+            deleted = [
+                {**json.loads(r["post"]), "deleted_at": r["deleted_at"], "deleted_by": r["deleted_by"]}
+                for r in conn.execute("SELECT * FROM board_deleted ORDER BY id")
+            ]
+        return {"exported_at": iso(now()), "posts": posts, "deleted": deleted}
+
+    def facets(self) -> dict:
+        with self.db.connect() as conn:
+            channels = [r[0] for r in conn.execute("SELECT DISTINCT channel FROM board_posts ORDER BY channel")]
+            authors = [r[0] for r in conn.execute("SELECT DISTINCT author FROM board_posts ORDER BY author")]
+            tags = sorted({t for (row,) in conn.execute("SELECT tags FROM board_posts WHERE tags != ''") for t in row.split(",") if t})
+            latest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM board_posts").fetchone()[0]
+        # The "Waiting on Jak" strip on /board rides along with every list response (no extra request).
+        return {"channels": channels, "authors": authors, "tags": tags, "latest_id": latest,
+                "waiting_on_jak": self.waiting_on_jak()}
+
+    def waiting_on_jak(self, at: datetime | None = None, min_hours: float = WAITING_HOURS) -> list[dict]:
+        """Open (not done) threads that ask Jak for something he hasn't answered for min_hours.
+
+        Only the posts since Jak last posted in the thread count (all of it if he never did):
+        the thread waits on Jak when one of those posts @mentions @jak or carries a question,
+        approval or handoff tag (the root's tags count until Jak first replies). It is waiting
+        since the first such post; Jak replying, or marking the thread seen up to its newest
+        post, answers it. Oldest wait first; each item has titles and ids only, never a body:
+        {thread_id, post_id, title, channel, author, since, hours, reason}."""
+        at = at or now()
+        cutoff = at - timedelta(hours=min_hours)
+        out: list[dict] = []
+        with self.db.connect() as conn:
+            roots = conn.execute("SELECT * FROM board_posts WHERE reply_to IS NULL AND status != 'done'").fetchall()
+            if not roots:
+                return []
+            marks = ",".join("?" * len(roots))
+            posts: dict[int, list] = {r["id"]: [r] for r in roots}
+            for row in conn.execute(f"SELECT * FROM board_posts WHERE reply_to IN ({marks}) ORDER BY id", [r["id"] for r in roots]):
+                posts[row["reply_to"]].append(row)
+        for root in roots:
+            thread = posts[root["id"]]
+            jak_idx = max((i for i, p in enumerate(thread) if p["author"] == JAK), default=-1)
+            tail = thread[jak_idx + 1:]
+            if not tail:
+                continue  # Jak posted last
+            if root["seen_by"] == JAK and root["seen_upto"] is not None and root["seen_upto"] >= tail[-1]["id"]:
+                continue  # Jak marked everything in it seen
+            first = None
+            for p in tail:
+                tags = {t for t in (p["tags"] or "").split(",") if t}
+                if JAK in mention_pings.parse_mentions(p["body"]):
+                    first, reason = p, "@jak"
+                elif tags & set(NEEDS_JAK_TAGS):
+                    first, reason = p, "#" + sorted(tags & set(NEEDS_JAK_TAGS))[0]
+                if first is not None:
+                    break
+            if first is None:
+                continue
+            since = parse_iso(first["created_at"])
+            if since is None or since > cutoff:
+                continue
+            out.append({
+                "thread_id": root["id"], "post_id": first["id"], "title": root["title"], "channel": root["channel"],
+                "author": first["author"], "since": first["created_at"],
+                "hours": int((at - since).total_seconds() // 3600), "reason": reason,
+            })
+        return sorted(out, key=lambda w: w["since"])

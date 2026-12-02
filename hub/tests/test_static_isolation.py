@@ -79,7 +79,7 @@ async def test_html_injection_seeds_that_users_store(client):
     assert "storage_shim.js" in html
     assert "data-tool-id=\"demo\"" in html
     assert "seed-alice" in html
-    assert 'id="study-hub-store"' in html
+    assert 'id="homebase-store"' in html
 
     await _as(client, "bob", "2222")
     page_b = await client.get("/t/demo/")

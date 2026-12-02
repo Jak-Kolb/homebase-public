@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from study_hub.retrieval import (
+from homebase.retrieval import (
     build_index,
     chunks_from_data,
     load_chunks_from_file,
@@ -12,12 +12,12 @@ from study_hub.retrieval import (
     select_chunks,
     format_chunk,
 )
-from study_hub.server import make_app
+from homebase.server import make_app
 from tests.conftest import signup
 from tests.test_chat import _app_with_llm, _as, _origin, _stub_server
 
-REAL_CONTENT = Path.home() / ".local/share/study_hub/tool_content/sci101-exam-3/content.js"
-REAL_HTML = Path.home() / ".local/share/study_hub/tool_content/sci101-exam-3/sci101-exam-3.html"
+REAL_CONTENT = Path.home() / ".local/share/homebase/tool_content/sci101-exam-3/content.js"
+REAL_HTML = Path.home() / ".local/share/homebase/tool_content/sci101-exam-3/sci101-exam-3.html"
 REAL_TOOL_DIR = REAL_CONTENT.parent
 
 FIXTURE_JS = """

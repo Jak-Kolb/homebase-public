@@ -7,11 +7,11 @@ import subprocess
 
 import pytest
 
-from study_hub.mcp_tools import ToolContext, ops
+from homebase.mcp_tools import ToolContext, ops
 
 SYSTEMCTL_SHOW = "\n\n".join(
     [
-        "Id=study-hub.service\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nActiveEnterTimestamp=Tue",
+        "Id=homebase.service\nActiveState=active\nSubState=running\nResult=success\nUnitFileState=enabled\nActiveEnterTimestamp=Tue",
         "Id=b2t-viewer.service\nActiveState=failed\nSubState=failed\nResult=exit-code\nUnitFileState=enabled\nActiveEnterTimestamp=",
         "Id=cache-prune.timer\nActiveState=active\nSubState=waiting\nResult=success\nUnitFileState=enabled\nNextElapseUSecRealtime=Tue 2026-12-01\nLastTriggerUSec=",
     ]
@@ -54,7 +54,7 @@ def test_status_sections_and_problems(fake):
     assert data["host"]["memory_gib"]["total"] > 0 and "/" in data["host"]["disk"]
     assert data["gpu"]["processes"] == [{"pid": 4242, "name": "python", "mem_mib": 13000.0}]
     units = data["systemd"]["units"]
-    assert units["study-hub.service"]["active"] == "active"
+    assert units["homebase.service"]["active"] == "active"
     assert units["cache-prune.timer"]["next"].startswith("Tue")
     assert data["systemd"]["failed"] == ["b2t-viewer.service"]
     assert "b2t-viewer.service is failed" in data["problems"]

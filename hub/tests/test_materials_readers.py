@@ -5,9 +5,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from study_hub.auth import Auth, AuthError
-from study_hub.db import Database
-from study_hub.server import AUTH, make_app
+from homebase.auth import Auth, AuthError
+from homebase.db import Database
+from homebase.server import AUTH, make_app
 from tests.test_annotations import _upload_pdf
 from tests.test_chat import _as, _origin, _stub_server
 

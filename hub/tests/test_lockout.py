@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from study_hub.config import Config
-from study_hub.server import AUTH, CFG
+from homebase.config import Config
+from homebase.server import AUTH, CFG
 from tests.conftest import login, signup
 
 

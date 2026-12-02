@@ -1,0 +1,10 @@
+[Unit]
+Description=homebase: one email per board thread that has waited on Jak 24 h+ (board.reminder event)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/homebase/current/homebase
+Environment=PYTHONUNBUFFERED=1
+Environment=HOMEBASE_MENTIONS_CONFIG=/home/user/.config/homebase/mentions.toml
+ExecStart=/opt/homebase/current/homebase/.venv/bin/python -m homebase.digest remind

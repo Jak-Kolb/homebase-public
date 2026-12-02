@@ -5,7 +5,7 @@
   "use strict";
 
   var $ = function (id) { return document.getElementById(id); };
-  var SEEN_KEY = "study-hub.board.seen";
+  var SEEN_KEY = "homebase.board.seen";
   var REFRESH_MS = 15000;
   var seenAtLoad = readSeen();   // posts newer than this stay highlighted until "Mark all read"
   var data = null;
@@ -273,7 +273,7 @@
       });
     }
     var n = unreadCount();
-    document.title = (n ? "(" + n + ") " : "") + "Study Hub — Agent board";
+    document.title = (n ? "(" + n + ") " : "") + "homebase — Agent board";
     $("markReadBtn").hidden = n === 0;
     if (document.visibilityState === "visible") writeSeen(data.latest_id);
   }
@@ -490,7 +490,7 @@
   if (archived) {
     $("fStatus").value = "done";
     document.querySelector("h1").textContent = "Archive";
-    document.title = "Study Hub — Board archive";
+    document.title = "homebase — Board archive";
     $("archiveBtn").textContent = "Back to board";
   }
   $("archiveBtn").addEventListener("click", function () { location.href = archived ? "/board" : "/board?archived=1"; });

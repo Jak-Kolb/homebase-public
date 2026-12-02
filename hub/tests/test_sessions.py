@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from study_hub.config import COOKIE_NAME
+from homebase.config import COOKIE_NAME
 from tests.conftest import login, signup
 
 
@@ -40,7 +40,7 @@ async def test_login_page_loads(client):
     resp = await client.get("/login")
     assert resp.status == 200
     text = await resp.text()
-    assert "Study Hub" in text
+    assert "homebase" in text
     assert "PIN" in text
 
 
@@ -49,7 +49,7 @@ async def test_login_page_has_no_inline_script(client):
     assert resp.status == 200
     html = await resp.text()
     assert "<script src=\"/static/app.js\"></script>" in html
-    assert "StudyHub.loginPage()" not in html
+    assert "Homebase.loginPage()" not in html
     assert 'formaction="/signup?next=' in html
     assert "content-security-policy" in {k.lower() for k in resp.headers}
     csp = resp.headers["Content-Security-Policy"]

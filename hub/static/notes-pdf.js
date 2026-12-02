@@ -2,7 +2,7 @@
    scroll area, zoom (buttons, keys, ctrl/cmd+wheel, trackpad and touch pinch), full
    screen, highlights and notes saved to /api/notes/annotations, and the last-read
    spot remembered per material in localStorage.
-   Exposes window.studyHubOpenPdf(container, url, {path}) and window.studyHubClosePdf(). */
+   Exposes window.homebaseOpenPdf(container, url, {path}) and window.homebaseClosePdf(). */
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
@@ -20,7 +20,7 @@ var NARROW = 760;                   // below this viewer width, comments use the
 var CARD_GAP = 8;
 var FIT_MIN_W = 640;                // fit modes shrink a centered page no narrower than this
 var COMPOSER_MAX = 220;             // composer textarea grows to this height, then scrolls
-var COMMENTS_KEY = "studyhub.reader.comments";
+var COMMENTS_KEY = "homebase.reader.comments";
 var current = null;
 
 var SHORTCUTS = [
@@ -61,20 +61,20 @@ async function api(method, url, body) {
   return data;
 }
 
-window.studyHubClosePdf = function () {
+window.homebaseClosePdf = function () {
   if (current) current.destroy();
   current = null;
 };
 
-window.studyHubOpenPdf = function (container, url, opts) {
-  window.studyHubClosePdf();
+window.homebaseOpenPdf = function (container, url, opts) {
+  window.homebaseClosePdf();
   current = new Viewer(container, url, opts || {});
   return current;
 };
 
 function Viewer(container, url, opts) {
   var path = opts.path || "";
-  var posKey = "studyhub.reader:" + path;
+  var posKey = "homebase.reader:" + path;
   var dead = false;
   var pdf = null;
   var task = null;
@@ -1352,4 +1352,4 @@ function Viewer(container, url, opts) {
   };
 }
 
-window.dispatchEvent(new Event("studyhub-pdf-ready"));
+window.dispatchEvent(new Event("homebase-pdf-ready"));

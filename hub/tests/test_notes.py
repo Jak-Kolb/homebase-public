@@ -5,7 +5,7 @@ from pathlib import Path
 import aiohttp
 import pytest
 
-from study_hub.notes import NoteError, NotesStore, split_markdown, windows
+from homebase.notes import NoteError, NotesStore, split_markdown, windows
 from tests.conftest import origin_for, signup
 
 LECTURE = """# Lecture 3: Vowels

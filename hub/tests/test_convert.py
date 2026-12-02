@@ -9,14 +9,14 @@ from PIL import Image, ImageDraw
 from pptx import Presentation
 from pptx.util import Inches, Pt
 
-from study_hub.convert import (
+from homebase.convert import (
     convert_path,
     kind_of,
     reject_message,
     slice_range,
     soffice_bin,
 )
-from study_hub.notes import NoteError, NotesStore, clean_filename
+from homebase.notes import NoteError, NotesStore, clean_filename
 from tests.test_notes import tiny_pdf
 
 

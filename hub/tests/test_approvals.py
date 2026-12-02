@@ -11,11 +11,11 @@ import pytest
 from tests.conftest import origin_for, signup
 from tests.test_mcp import CALLBACK, OWNER, auth_params, hidden_fields, register
 
-from study_hub import admin_cli, approvals
-from study_hub.approvals import ApprovalError, ApprovalStore, check_host
-from study_hub.db import Database
-from study_hub.oauth import APPROVALS
-from study_hub.server import APPROVALS as WEB_APPROVALS
+from homebase import admin_cli, approvals
+from homebase.approvals import ApprovalError, ApprovalStore, check_host
+from homebase.db import Database
+from homebase.oauth import APPROVALS
+from homebase.server import APPROVALS as WEB_APPROVALS
 from tests.test_mcp import env, mcp  # noqa: F401  (the OAuth app fixtures)
 
 
@@ -158,7 +158,7 @@ async def test_non_admin_cannot_decide(client, app):
 
 
 def test_admin_cli(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     db = Database(tmp_path / "data" / "hub.db")
     _, req = ApprovalStore(db).egress_check("grok-homebox", "wheels.example.org")
     db.close()

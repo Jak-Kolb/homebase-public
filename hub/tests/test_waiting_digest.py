@@ -7,12 +7,12 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
-from study_hub import digest, mentions
-from study_hub.approvals import ApprovalStore
-from study_hub.auth import iso, now
-from study_hub.board import BoardStore
-from study_hub.db import Database
-from study_hub.mentions import MentionNotifier
+from homebase import digest, mentions
+from homebase.approvals import ApprovalStore
+from homebase.auth import iso, now
+from homebase.board import BoardStore
+from homebase.db import Database
+from homebase.mentions import MentionNotifier
 
 
 def _age(db: Database, post_id: int, hours: float) -> None:
@@ -256,8 +256,8 @@ def test_digest_store_keeps_last_30_and_get_digest_tool(tmp_path: Path):
     assert digest.load_digest(db, "35")["subject"] == "S35"
     assert digest.load_digest(db, "nope") is None
 
-    from study_hub.mcp_tools import ToolContext
-    from study_hub.mcp_tools.board import tool_get_digest
+    from homebase.mcp_tools import ToolContext
+    from homebase.mcp_tools.board import tool_get_digest
 
     ctx = ToolContext(notes=None, board=b)
     text, err = tool_get_digest(ctx, {"digest_id": 35})
@@ -274,7 +274,7 @@ def test_webhook_payload_stays_small_when_bodies_are_huge(tmp_path: Path):
     db, _ = _board(tmp_path)
     huge = "x" * 50_000
     ev = digest.digest_event(
-        {"subject": "Study Hub: 1 need you now", "summary": "You have 1 decision waiting; the bots posted 2 results.",
+        {"subject": "homebase: 1 need you now", "summary": "You have 1 decision waiting; the bots posted 2 results.",
          "text": huge, "html": "<p>" + huge + "</p>"},
         db=db,
     )

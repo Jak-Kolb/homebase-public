@@ -304,6 +304,55 @@ wheels = [
 ]
 
 [[package]]
+name = "homebase"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "markdownify" },
+    { name = "openpyxl" },
+    { name = "pikepdf" },
+    { name = "pillow" },
+    { name = "pillow-heif" },
+    { name = "pypdf" },
+    { name = "pypdfium2" },
+    { name = "python-docx" },
+    { name = "python-pptx" },
+    { name = "rapidocr-onnxruntime" },
+    { name = "striprtf" },
+    { name = "xlrd" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-aiohttp" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.10" },
+    { name = "markdownify", specifier = ">=1.2.4" },
+    { name = "openpyxl", specifier = ">=3.1.5" },
+    { name = "pikepdf", specifier = ">=10.18.2" },
+    { name = "pillow", specifier = ">=13.0.0" },
+    { name = "pillow-heif", specifier = ">=1.8.1" },
+    { name = "pypdf", specifier = ">=7.1.1" },
+    { name = "pypdfium2", specifier = ">=5.15.2" },
+    { name = "python-docx", specifier = ">=1.2.0" },
+    { name = "python-pptx", specifier = ">=1.0.2" },
+    { name = "rapidocr-onnxruntime", specifier = ">=1.4.4" },
+    { name = "striprtf", specifier = ">=0.0.35" },
+    { name = "xlrd", specifier = ">=2.0.2" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "pytest-aiohttp", specifier = ">=1.0" },
+]
+
+[[package]]
 name = "idna"
 version = "3.20"
 source = { registry = "https://pypi.org/simple" }
@@ -1367,55 +1416,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/25/ec/008fd13d23376e8f7a2f24f56381245218fb2322a17c41c4f944f54eeff9/striprtf-0.0.35.tar.gz", hash = "sha256:a21e8c4f73a791c3f23561df96701488c691ab1749a92487cc9e5fee6ea08455", size = 8017, upload-time = "2026-10-24T15:33:54.876Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/41/32/896d0597748a55913033a3a52de9a9449d0d479a1ac733a1e0178a537170/striprtf-0.0.35-py3-none-any.whl", hash = "sha256:2c8e207f47c9de355374d604167b17c99a06eb4d238e07cfba772f8669db60e4", size = 8448, upload-time = "2026-10-24T15:33:53.947Z" },
-]
-
-[[package]]
-name = "study-hub"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "aiohttp" },
-    { name = "markdownify" },
-    { name = "openpyxl" },
-    { name = "pikepdf" },
-    { name = "pillow" },
-    { name = "pillow-heif" },
-    { name = "pypdf" },
-    { name = "pypdfium2" },
-    { name = "python-docx" },
-    { name = "python-pptx" },
-    { name = "rapidocr-onnxruntime" },
-    { name = "striprtf" },
-    { name = "xlrd" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-    { name = "pytest-aiohttp" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiohttp", specifier = ">=3.10" },
-    { name = "markdownify", specifier = ">=1.2.4" },
-    { name = "openpyxl", specifier = ">=3.1.5" },
-    { name = "pikepdf", specifier = ">=10.18.2" },
-    { name = "pillow", specifier = ">=13.0.0" },
-    { name = "pillow-heif", specifier = ">=1.8.1" },
-    { name = "pypdf", specifier = ">=7.1.1" },
-    { name = "pypdfium2", specifier = ">=5.15.2" },
-    { name = "python-docx", specifier = ">=1.2.0" },
-    { name = "python-pptx", specifier = ">=1.0.2" },
-    { name = "rapidocr-onnxruntime", specifier = ">=1.4.4" },
-    { name = "striprtf", specifier = ">=0.0.35" },
-    { name = "xlrd", specifier = ">=2.0.2" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest", specifier = ">=8.0" },
-    { name = "pytest-aiohttp", specifier = ">=1.0" },
 ]
 
 [[package]]

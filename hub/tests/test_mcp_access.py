@@ -10,8 +10,8 @@ from dataclasses import replace
 import pytest
 from tests.test_mcp_tokens import FUNNEL, HOST, LOOPBACK, TAILNET, TAILNET_HOST, TAILNET_IP, make_cfg, rpc
 
-from study_hub import admin_cli
-from study_hub.api_tokens import (
+from homebase import admin_cli
+from homebase.api_tokens import (
     SCOPES,
     TokenError,
     create_token,
@@ -22,10 +22,10 @@ from study_hub.api_tokens import (
     set_scopes,
     token_hash,
 )
-from study_hub.db import Database
-from study_hub.mcp_server import make_mcp_app
-from study_hub.mcp_tools import load_tools
-from study_hub.notes import NotesStore
+from homebase.db import Database
+from homebase.mcp_server import make_mcp_app
+from homebase.mcp_tools import load_tools
+from homebase.notes import NotesStore
 
 TOOL_SCOPES = {
     "list_subjects": "notes:read", "search_notes": "notes:read", "get_note": "notes:read",
@@ -88,7 +88,7 @@ async def test_tools_list_and_instructions_follow_scopes(mcp, env):
     set_scopes(db, "claude-mac", ["all"], granted=False)
     assert await tool_names(mcp, token) == []
     init = (await (await rpc(mcp, token, "initialize")).json())["result"]["instructions"]
-    assert init == "claude-mac has no tool scopes yet. Jak grants them with: study-hub-admin mcp-token grant claude-mac SCOPE"
+    assert init == "claude-mac has no tool scopes yet. Jak grants them with: homebase-admin mcp-token grant claude-mac SCOPE"
 
 
 async def test_calling_a_tool_without_its_scope_names_the_scope_and_grant_command(mcp, env):
@@ -98,7 +98,7 @@ async def test_calling_a_tool_without_its_scope_names_the_scope_and_grant_comman
     assert result["isError"]
     assert result["content"][0]["text"] == (
         "homebox_status needs the ops:read scope, which grok-mac does not have. "
-        "Jak can grant it with: study-hub-admin mcp-token grant grok-mac ops:read"
+        "Jak can grant it with: homebase-admin mcp-token grant grok-mac ops:read"
     )
     unknown = await (await rpc(mcp, token, "tools/call", {"name": "rm_rf"})).json()
     assert unknown["error"]["message"] == "Unknown tool: rm_rf"
@@ -138,7 +138,7 @@ async def test_binding_refuses_other_doors_and_ips(mcp, env, caplog):
     body = await other_ip.json()
     assert other_ip.status == 403 and body["error"] == "outside_binding"
     assert "it came from 100.64.0.20; claude-homebox may connect from: 100.64.0.30" in body["error_description"]
-    assert "study-hub-admin mcp-token bind claude-homebox" in body["error_description"]
+    assert "homebase-admin mcp-token bind claude-homebox" in body["error_description"]
     funnel = await rpc(mcp, token, "tools/list", host=FUNNEL)
     assert funnel.status == 403
     assert "it came through the funnel door; claude-homebox may use: tailnet loopback" in (await funnel.json())["error_description"]
@@ -253,7 +253,7 @@ def run_cli(*argv) -> int:
 
 
 def test_admin_cli_manages_profiles(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     out = tmp_path / "s" / "claude-mac.token"
     assert run_cli("create", "claude-mac", "--out", str(out)) == 0
     assert run_cli("grant", "claude-mac", "all") == 0

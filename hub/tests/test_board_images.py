@@ -10,10 +10,10 @@ from PIL import Image
 from tests.conftest import origin_for, signup
 from tests.test_board import call, env, mcp, text_of  # noqa: F401  (fixtures)
 
-from study_hub import board_images
-from study_hub.api_tokens import create_token
-from study_hub.board import BoardStore
-from study_hub.db import Database
+from homebase import board_images
+from homebase.api_tokens import create_token
+from homebase.board import BoardStore
+from homebase.db import Database
 
 
 def png(size=(40, 30), color=(200, 30, 30, 255)) -> bytes:

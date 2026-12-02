@@ -12,7 +12,7 @@
   var editing = null;
   var lastViewedSubject = "";
   var lastUsedSubject = "";
-  try { lastUsedSubject = localStorage.getItem("study-hub.last-subject") || ""; } catch (err) {}
+  try { lastUsedSubject = localStorage.getItem("homebase.last-subject") || ""; } catch (err) {}
 
   var SUBJECT_RE = /^[A-Za-z0-9][A-Za-z0-9 _.&()+-]{0,63}$/;
   var SUBJECT_ERROR = "Subject names use letters, digits, spaces and . _ - & ( ) +, up to 64 characters.";
@@ -76,7 +76,7 @@
   function rememberSubject(name) {
     if (!name) return;
     lastUsedSubject = name;
-    try { localStorage.setItem("study-hub.last-subject", name); } catch (err) {}
+    try { localStorage.setItem("homebase.last-subject", name); } catch (err) {}
   }
 
   function subjectNames() {
@@ -134,7 +134,7 @@
   }
 
   // Agent text view: Formatted (rendered Markdown, the default) or Raw; the choice is remembered.
-  var AGENT_MODE_KEY = "studyhub.agentText";
+  var AGENT_MODE_KEY = "homebase.agentText";
   var agentNote = null;
   function agentMode() {
     try { return localStorage.getItem(AGENT_MODE_KEY) === "raw" ? "raw" : "formatted"; } catch (err) { return "formatted"; }
@@ -267,7 +267,7 @@
   function closePdf() {
     document.body.classList.remove("pdf-open");
     viewingPdf = null;
-    if (typeof window.studyHubClosePdf === "function") window.studyHubClosePdf();
+    if (typeof window.homebaseClosePdf === "function") window.homebaseClosePdf();
   }
 
   function rawUrl(path, download, variant) {
@@ -344,15 +344,15 @@
       function startPdf() {
         if (started) return;
         started = true;
-        if (typeof window.studyHubOpenPdf === "function") {
-          window.studyHubOpenPdf(host, url, { path: note.path });
+        if (typeof window.homebaseOpenPdf === "function") {
+          window.homebaseOpenPdf(host, url, { path: note.path });
         } else {
           fallbackPdf(host, url, note.title);
         }
       }
-      if (typeof window.studyHubOpenPdf === "function") startPdf();
+      if (typeof window.homebaseOpenPdf === "function") startPdf();
       else {
-        window.addEventListener("studyhub-pdf-ready", startPdf, { once: true });
+        window.addEventListener("homebase-pdf-ready", startPdf, { once: true });
         setTimeout(startPdf, 10000);
       }
       return;

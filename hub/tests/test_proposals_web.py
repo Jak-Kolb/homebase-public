@@ -10,7 +10,7 @@ from dataclasses import replace
 import pytest
 from tests.conftest import origin_for, signup
 
-from study_hub.server import make_app
+from homebase.server import make_app
 
 PENDING = {"id": 7, "kind": "root", "agent": "claude-homebox", "status": "pending", "review": "Run as root: id",
            "flags": ["root command"], "reason": "", "fingerprint": "f" * 64, "created_at": 0, "expires_at": 0,

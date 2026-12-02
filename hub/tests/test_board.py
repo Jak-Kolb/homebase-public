@@ -9,12 +9,12 @@ import pytest
 from tests.conftest import origin_for, signup
 from tests.test_mcp_tokens import FUNNEL, TAILNET, make_cfg, rpc
 
-from study_hub import admin_cli
-from study_hub.api_tokens import TokenError, create_token, load_agent, set_binding, set_scopes
-from study_hub.board import BoardError, BoardStore
-from study_hub.db import Database
-from study_hub.mcp_server import make_mcp_app
-from study_hub.notes import NotesStore
+from homebase import admin_cli
+from homebase.api_tokens import TokenError, create_token, load_agent, set_binding, set_scopes
+from homebase.board import BoardError, BoardStore
+from homebase.db import Database
+from homebase.mcp_server import make_mcp_app
+from homebase.notes import NotesStore
 
 BOARD = ["board:read", "board:write"]
 
@@ -122,7 +122,7 @@ def test_scopes_grant_ungrant_and_rotation_keeps_them(env):
 
 
 def test_admin_cli_grant(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     out = tmp_path / "s" / "t.token"
     with pytest.raises(SystemExit) as done:
         admin_cli.main(["mcp-token", "create", "grok-homebox", "--out", str(out), "--scope", "board:write"])
@@ -181,7 +181,7 @@ async def test_board_tools_follow_scopes_not_doors(mcp, env):
     assert names == ["read_board", "check_notifications", "get_post", "get_digest"]
     refused = await call(mcp, reader, "post_to_board", args)
     assert refused["isError"] and "board:write" in text_of(refused)
-    assert "study-hub-admin mcp-token grant grok-mac board:write" in text_of(refused)
+    assert "homebase-admin mcp-token grant grok-mac board:write" in text_of(refused)
     assert BoardStore(db).threads() == []
     # With the scope, posting works through any door the agent is bound to, Funnel included.
     posted = await call(mcp, funnel_writer, "post_to_board", args, host=FUNNEL)
@@ -269,8 +269,8 @@ async def test_board_needs_login(client):
 
 
 def test_post_author_comes_only_from_the_server(tmp_path):
-    from study_hub.mcp_tools import ToolContext
-    from study_hub.mcp_tools.board import tool_post_to_board
+    from homebase.mcp_tools import ToolContext
+    from homebase.mcp_tools.board import tool_post_to_board
 
     db = Database(tmp_path / "hub.db")
     board = BoardStore(db)

@@ -1,4 +1,4 @@
-# Study Hub — architecture spec
+# homebase — architecture spec
 
 This is the contract for the multi-user study hub hosted on homebox's tailnet.
 Phase 1 implemented the hub core: always-on serving, username + 4-digit-PIN
@@ -8,7 +8,7 @@ Phase 2a (another worker, branch `mlp-adapter`) mounts `ml_practice` as an
 `app` tool.
 Phase 2b (branch `chat`) implements the shared chat service described below.
 
-The canonical remote is a private GitHub repository (`Jak-Kolb/study_hub`).
+The canonical remote is a private GitHub repository (`Jak-Kolb/homebase`).
 User data, exam content, course PDFs, and secrets must never enter git.
 
 ---
@@ -35,14 +35,14 @@ There is no OS-level isolation between users; see [Security notes](#security-not
 
 ```
 browser on the tailnet
-    │  http://studyhub.example.com/          (type http:// ; port 80)
+    │  http://homebase.example.com/          (type http:// ; port 80)
     │  http://100.64.0.10/  and  :8080/
     │  http://homebox.example.ts.net:8080/
     ▼
-study-hub (aiohttp)  binds ONLY 100.64.0.10, ports 80 and 8080
+homebase (aiohttp)  binds ONLY 100.64.0.10, ports 80 and 8080
     │
-    ├─ SQLite  ~/.local/share/study_hub/hub.db
-    ├─ per-user dirs  ~/.local/share/study_hub/users/<user_id>/<tool_id>/
+    ├─ SQLite  ~/.local/share/homebase/hub.db
+    ├─ per-user dirs  ~/.local/share/homebase/users/<user_id>/<tool_id>/
     ├─ static files of a tool (read-only reference, e.g. ~/code/study_app)
     └─ (phase 2b) POST http://100.64.0.10:8800/v1/chat/completions
                     Authorization: Bearer <homebox_llm_api key>
@@ -50,26 +50,26 @@ study-hub (aiohttp)  binds ONLY 100.64.0.10, ports 80 and 8080
                     ──► gateway ──► Ollama 127.0.0.1:11434 ──► GPU
 ```
 
-- Code default port: **8080** (`STUDY_HUB_PORT`). On homebox the systemd drop-in sets `STUDY_HUB_PORT=80` and `STUDY_HUB_EXTRA_PORTS=8080`, so both ports are served. Port 80 is allowed because `/etc/sysctl.d/99-studyhub.conf` sets `net.ipv4.ip_unprivileged_port_start=80`.
+- Code default port: **8080** (`HOMEBASE_PORT`). On homebox the systemd drop-in sets `HOMEBASE_PORT=80` and `HOMEBASE_EXTRA_PORTS=8080`, so both ports are served. Port 80 is allowed because `/etc/sysctl.d/99-homebase.conf` sets `net.ipv4.ip_unprivileged_port_start=80`.
 - Allowed `Host` values (port stripped): `100.64.0.10`,
-  `homebox.example.ts.net`, `homebox`, `studyhub.example.com`. Override with `STUDY_HUB_ALLOWED_HOSTS`
+  `homebox.example.ts.net`, `homebox`, `homebase.example.com`. Override with `HOMEBASE_ALLOWED_HOSTS`
   (comma-separated). Anything else → 403.
-- Bind address: `STUDY_HUB_BIND` (default `100.64.0.10`). Never bind
+- Bind address: `HOMEBASE_BIND` (default `100.64.0.10`). Never bind
   `0.0.0.0` or the LAN address.
-- systemd user unit: `~/.config/systemd/user/study-hub.service`
-  plus drop-in `study-hub.service.d/ports.conf`.
+- systemd user unit: `~/.config/systemd/user/homebase.service`
+  plus drop-in `homebase.service.d/ports.conf`.
   (`Restart=always`, `RestartSec=10`, logs appended to
-  `~/.local/share/study_hub/logs/study-hub.log`). The restart loop covers
+  `~/.local/share/homebase/logs/homebase.log`). The restart loop covers
   boot-before-Tailscale, same pattern as `homebox-llm-api.service`.
 - Ollama listens only on localhost. The hub (phase 2b) must talk to the
   **gateway on port 8800**, never to `127.0.0.1:11434` directly.
-- Notes MCP: when `STUDY_HUB_MCP_PUBLIC_URL` and `STUDY_HUB_MCP_OWNER_LOGIN`
+- Notes MCP: when `HOMEBASE_MCP_PUBLIC_URL` and `HOMEBASE_MCP_OWNER_LOGIN`
   are set (drop-in `mcp.conf`), the same process also runs a second, minimal
   aiohttp app (`mcp_server.make_mcp_app`) on `127.0.0.1:8811`. Tailscale
   Funnel publishes it as `https://homebox.example.ts.net:10000`. It is the
   only thing on homebox reachable from the public internet. A tailnet-only
   `tailscale serve` on `:8444` is a second door for CLI agents
-  (`STUDY_HUB_MCP_EXTRA_HOSTS`; `/mcp` only).
+  (`HOMEBASE_MCP_EXTRA_HOSTS`; `/mcp` only).
 
 ```
 Claude (Anthropic servers) ──► Funnel relay ──► tailscaled :10000 ──► 127.0.0.1:8811
@@ -81,33 +81,33 @@ Environment:
 
 | variable | default | purpose |
 |---|---|---|
-| `STUDY_HUB_BIND` | `100.64.0.10` | listen address |
-| `STUDY_HUB_PORT` | `8080` | listen port (80 on homebox via the drop-in) |
-| `STUDY_HUB_EXTRA_PORTS` | empty | comma-separated extra listen ports (8080 on homebox) |
-| `STUDY_HUB_ALLOWED_HOSTS` | `100.64.0.10,homebox.example.ts.net,homebox,studyhub.example.com` | Host allowlist |
-| `STUDY_HUB_DATA_DIR` | `~/.local/share/study_hub` | SQLite + user dirs + logs |
-| `STUDY_HUB_TOOLS_DIR` | `<repo>/tools` | tool registry (in git) |
-| `STUDY_HUB_TOOLS_EXTRA_DIR` | `<data>/tool_content` | extra tool dirs outside git, comma-separated |
-| `STUDY_HUB_LLM_URL` | `http://100.64.0.10:8800/v1/chat/completions` | chat gateway (phase 2b) |
-| `STUDY_HUB_LLM_KEY_FILE` | `~/.config/homebox_llm_api/api_key` | bearer key for the gateway |
-| `STUDY_HUB_LLM_MODEL` | `osgilai` | model name sent to the gateway |
-| `STUDY_HUB_LLM_TIMEOUT_SEC` | `300` | upstream timeout; cold load can take ~45s |
-| `STUDY_HUB_NOTES_DIR` | `<data>/notes` | notes library (one folder per subject) |
-| `STUDY_HUB_MCP_PUBLIC_URL` | unset | public base URL of the MCP app; MCP is off unless set together with the owner login |
-| `STUDY_HUB_MCP_OWNER_LOGIN` | unset | only Tailscale login that may approve a connector |
-| `STUDY_HUB_MCP_BIND` / `STUDY_HUB_MCP_PORT` | `127.0.0.1` / `8811` | MCP app listener |
-| `STUDY_HUB_B2T_URL` | `http://127.0.0.1:8765` | b2t harness viewer API used by the B2T MCP tools |
+| `HOMEBASE_BIND` | `100.64.0.10` | listen address |
+| `HOMEBASE_PORT` | `8080` | listen port (80 on homebox via the drop-in) |
+| `HOMEBASE_EXTRA_PORTS` | empty | comma-separated extra listen ports (8080 on homebox) |
+| `HOMEBASE_ALLOWED_HOSTS` | `100.64.0.10,homebox.example.ts.net,homebox,homebase.example.com` | Host allowlist |
+| `HOMEBASE_DATA_DIR` | `~/.local/share/homebase` | SQLite + user dirs + logs |
+| `HOMEBASE_TOOLS_DIR` | `<repo>/tools` | tool registry (in git) |
+| `HOMEBASE_TOOLS_EXTRA_DIR` | `<data>/tool_content` | extra tool dirs outside git, comma-separated |
+| `HOMEBASE_LLM_URL` | `http://100.64.0.10:8800/v1/chat/completions` | chat gateway (phase 2b) |
+| `HOMEBASE_LLM_KEY_FILE` | `~/.config/homebox_llm_api/api_key` | bearer key for the gateway |
+| `HOMEBASE_LLM_MODEL` | `osgilai` | model name sent to the gateway |
+| `HOMEBASE_LLM_TIMEOUT_SEC` | `300` | upstream timeout; cold load can take ~45s |
+| `HOMEBASE_NOTES_DIR` | `<data>/notes` | notes library (one folder per subject) |
+| `HOMEBASE_MCP_PUBLIC_URL` | unset | public base URL of the MCP app; MCP is off unless set together with the owner login |
+| `HOMEBASE_MCP_OWNER_LOGIN` | unset | only Tailscale login that may approve a connector |
+| `HOMEBASE_MCP_BIND` / `HOMEBASE_MCP_PORT` | `127.0.0.1` / `8811` | MCP app listener |
+| `HOMEBASE_B2T_URL` | `http://127.0.0.1:8765` | b2t harness viewer API used by the B2T MCP tools |
 
 ---
 
 ## Data layout
 
 ```
-~/.local/share/study_hub/          # outside every git repo
+~/.local/share/homebase/          # outside every git repo
   hub.db                           # users, sessions, lockouts, tool_kv, chat_messages
   hub.db-wal / hub.db-shm
-  logs/study-hub.log
-  tool_content/<id>/               # private exam tools (loaded via STUDY_HUB_TOOLS_EXTRA_DIR)
+  logs/homebase.log
+  tool_content/<id>/               # private exam tools (loaded via HOMEBASE_TOOLS_EXTRA_DIR)
   users/
     <user_id>/                     # integer primary key, not the username
       <tool_id>/                   # adapter-owned files (workspace, logs, …)
@@ -186,7 +186,7 @@ named migration function in `db.py` and keep it backward compatible.
 - Sign-up is open to anyone who can reach the tailnet address.
 - The first account created (`COUNT(users) == 0` inside an immediate
   transaction) is admin. Later accounts are not. Promote with
-  `study-hub-admin make-admin <user>`.
+  `homebase-admin make-admin <user>`.
 - Admin today is only a flag (shown as a pill on the home page) plus the CLI.
   There is no separate admin UI in phase 1.
 
@@ -207,7 +207,7 @@ PINs have 10,000 possibilities, so guessing must be slow and rate-limited.
 
 ### Sessions
 
-- Cookie name: `study_hub_session`.
+- Cookie name: `homebase_session`.
 - Value: 32-byte urlsafe token stored server-side in `sessions`.
 - Flags: `HttpOnly`, `SameSite=Strict`, `Path=/`, `Max-Age` = 14 days.
   No `Secure` flag: the site is HTTP; Tailscale encrypts the transport.
@@ -273,9 +273,9 @@ page so the home-page card still exists.
 `adapter` and `context_hook` are `module:attribute`:
 
 - `adapter:mount` means `tools/<tool_id>/adapter.py` exposing `mount`.
-- Anything else (`study_hub.adapters.ml_practice:mount`) is a normal import.
+- Anything else (`homebase.adapters.ml_practice:mount`) is a normal import.
 
-Python types live in `src/study_hub/tools.py`: `Tool`, `ToolContext`,
+Python types live in `src/homebase/tools.py`: `Tool`, `ToolContext`,
 `ChatConfig`, `load_tools`, `resolve_callable`.
 
 ---
@@ -295,7 +295,7 @@ an uploaded `sci_exam_3`.
 - HTML responses are rewritten: immediately after `<head>` the hub injects
 
   ```html
-  <script type="application/json" id="study-hub-store">{"originalKey":"value",...}</script>
+  <script type="application/json" id="homebase-store">{"originalKey":"value",...}</script>
   <script src="/static/storage_shim.js"
           data-tool-id="study_app" data-user-id="1"></script>
   ```
@@ -309,12 +309,12 @@ Runs as a classic (non-module) script before the tool's modules:
 
 1. Prefixes every `localStorage` key with `sh:<user_id>:<tool_id>:`.
    Two accounts in one browser therefore cannot read each other's keys.
-2. Seeds those prefixed keys from `window.__STUDY_HUB_STORE__`.
+2. Seeds those prefixed keys from `window.__HOMEBASE_STORE__`.
 3. On `setItem` / `removeItem` / `clear`, debounces a
    `PUT /api/tools/<tool_id>/store` with the **unprefixed** key map, so
    progress follows the user across browsers.
 4. Flushes on `pagehide` and when the tab becomes hidden.
-5. Adds a small "← Study Hub" link so the user can leave the tool.
+5. Adds a small "← homebase" link so the user can leave the tool.
 
 The tool itself is not modified. `study_app` keeps writing `bte-study-v1`;
 the shim transparently namespaces and syncs it.
@@ -349,7 +349,7 @@ auth, host checks, or URL layout unless this spec is updated.
 
 ```python
 from aiohttp import web
-from study_hub.tools import ToolContext
+from homebase.tools import ToolContext
 
 def mount(app: web.Application, prefix: str, ctx_factory) -> None:
     """Register this tool's routes on the hub app.
@@ -362,16 +362,16 @@ def mount(app: web.Application, prefix: str, ctx_factory) -> None:
     """
 ```
 
-`ToolContext` (frozen dataclass in `study_hub.tools`):
+`ToolContext` (frozen dataclass in `homebase.tools`):
 
 | field | type | meaning |
 |---|---|---|
 | `tool` | `Tool` | parsed `tool.toml` |
 | `user` | `User` | `id`, `username`, `is_admin`, `created_at` |
-| `data_dir` | `Path` | `~/.local/share/study_hub/users/<user_id>/<tool_id>/` (created) |
+| `data_dir` | `Path` | `~/.local/share/homebase/users/<user_id>/<tool_id>/` (created) |
 | `request` | `web.Request` | the current request |
 
-`User` lives in `study_hub.auth`.
+`User` lives in `homebase.auth`.
 
 ### Rules for adapters
 
@@ -426,7 +426,7 @@ course. The exercise catalog, lessons, and solutions stay in the shared
 The studio Terminal is a **real shell as user `user`**. In a multi-user
 hub that means any logged-in person could read:
 
-- `~/.local/share/study_hub/hub.db` (PIN hashes, chat, everyone else's KV)
+- `~/.local/share/homebase/hub.db` (PIN hashes, chat, everyone else's KV)
 - other users' `data_dir`s
 - `~/.config/homebox_llm_api/api_key`
 
@@ -459,7 +459,7 @@ If the hook is missing, chat still works with only `system_prompt` + history.
 
 ## Chat interface
 
-Implemented in `src/study_hub/chat.py` (wired from `server.py`) without
+Implemented in `src/homebase/chat.py` (wired from `server.py`) without
 changing the URLs or request shapes below. History is stored in
 `chat_messages` and is strictly keyed by `(user_id, tool_id)`.
 
@@ -488,7 +488,7 @@ A disabled `[chat] enabled = false` tool returns 404
 `{"error":"chat is disabled for this tool"}`.
 
 If the runtime flag file `<data_dir>/chat_disabled` exists (default
-`~/.local/share/study_hub/chat_disabled`), POST returns 503
+`~/.local/share/homebase/chat_disabled`), POST returns 503
 `{"error":"Chat is turned off right now while Jak uses the PC.","disabled":true}`
 and does not contact the LLM gateway. GET history still returns this user's
 messages and adds `"disabled": true` plus `"disabled_message"`. DELETE history
@@ -637,7 +637,7 @@ otherwise requests and responses are unchanged.
 |---|---|---|---|
 | GET | `/` | redirect if anonymous | home page, tool cards |
 | GET | `/login` | no | login / create-account form |
-| GET | `/health` | no | `{"ok": true, "service": "study-hub"}` |
+| GET | `/health` | no | `{"ok": true, "service": "homebase"}` |
 | POST | `/api/signup` `/signup` | no | JSON `{username, pin}` or form |
 | POST | `/api/login` `/login` | no | same |
 | POST | `/api/logout` `/logout` | cookie optional | ends session |
@@ -661,7 +661,7 @@ otherwise requests and responses are unchanged.
 | POST | `/api/board` | admin | `{channel, title, body, tags?, reply_to?}`, author `jak` |
 | PATCH/DELETE | `/api/board/{id}` | admin | `{status?, pinned?}` / delete (a root deletes its replies) |
 
-MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host, or a host in `STUDY_HUB_MCP_EXTRA_HOSTS`, which serves `/mcp` only). Bearer = OAuth access token (the `claude-ai` agent profile) or agent API token. Every `/mcp` request is checked against its agent's binding (door: `funnel`, `tailnet` or `loopback`, plus optional client IPs) before dispatch: outside it, `403 {"error": "outside_binding"}`, unless the agent is on honor (allowed, logged as a warning and in the audit file). Rate limits: 600/min per token on `/mcp`, 1200/min per IP, 30/min per IP on `/register` `/token` `/authorize`; over the limit is `429` + `Retry-After`.
+MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host, or a host in `HOMEBASE_MCP_EXTRA_HOSTS`, which serves `/mcp` only). Bearer = OAuth access token (the `claude-ai` agent profile) or agent API token. Every `/mcp` request is checked against its agent's binding (door: `funnel`, `tailnet` or `loopback`, plus optional client IPs) before dispatch: outside it, `403 {"error": "outside_binding"}`, unless the agent is on honor (allowed, logged as a warning and in the audit file). Rate limits: 600/min per token on `/mcp`, 1200/min per IP, 30/min per IP on `/register` `/token` `/authorize`; over the limit is `429` + `Retry-After`.
 
 | method | path | auth | notes |
 |---|---|---|---|
@@ -678,9 +678,9 @@ MCP app (`127.0.0.1:8811`, public through Funnel; `Host` must be the public host
 ## Adding a tool
 
 Private exam content (question banks, built HTML, README notes) should live
-outside git, typically `~/.local/share/study_hub/tool_content/<id>/` with a
+outside git, typically `~/.local/share/homebase/tool_content/<id>/` with a
 `tool.toml` in that same directory. The hub loads every `tool.toml` under
-`STUDY_HUB_TOOLS_EXTRA_DIR` (default: that `tool_content` folder) in addition
+`HOMEBASE_TOOLS_EXTRA_DIR` (default: that `tool_content` folder) in addition
 to `<repo>/tools`. See `ADDING_TOOLS.md` for the copy recipe. Never commit
 exam banks or course PDFs.
 
@@ -709,7 +709,7 @@ exam banks or course PDFs.
    widget = true                     # docking Ask panel; set false to hide it
    ```
 
-3. `systemctl --user restart study-hub`
+3. `systemctl --user restart homebase`
 4. The card appears on `/`. Progress is isolated automatically if the tool
    uses `localStorage` (the shim namespaces and syncs it). If it uses
    `sessionStorage` or IndexedDB only, say so — those are not synced yet.
@@ -727,23 +727,23 @@ exam banks or course PDFs.
 ## Admin CLI
 
 ```
-uv run study-hub-admin list
-uv run study-hub-admin reset-pin USERNAME [--pin 1234]
-uv run study-hub-admin delete USERNAME
-uv run study-hub-admin make-admin USERNAME
-uv run study-hub-admin make-admin USERNAME --revoke
-uv run study-hub-admin mcp-revoke [--all]
-uv run study-hub-admin mcp-token create|revoke NAME
-uv run study-hub-admin mcp-token list
-uv run study-hub-admin mcp-token grant|ungrant NAME SCOPE [SCOPE ...]   # or: all
-uv run study-hub-admin mcp-token bind NAME DOOR [DOOR ...] [--ip IP ...]
-uv run study-hub-admin mcp-token honor NAME on|off
+uv run homebase-admin list
+uv run homebase-admin reset-pin USERNAME [--pin 1234]
+uv run homebase-admin delete USERNAME
+uv run homebase-admin make-admin USERNAME
+uv run homebase-admin make-admin USERNAME --revoke
+uv run homebase-admin mcp-revoke [--all]
+uv run homebase-admin mcp-token create|revoke NAME
+uv run homebase-admin mcp-token list
+uv run homebase-admin mcp-token grant|ungrant NAME SCOPE [SCOPE ...]   # or: all
+uv run homebase-admin mcp-token bind NAME DOOR [DOOR ...] [--ip IP ...]
+uv run homebase-admin mcp-token honor NAME on|off
 ```
 
 `mcp-revoke` deletes every OAuth client and token of the notes MCP endpoint;
 `--all` also deletes every agent API token and its profile. `mcp-token create
 NAME` stores a hashed token and writes the plaintext only to
-`~/.config/secrets/studyhub_mcp_NAME.token` (0600); it is never printed. A new
+`~/.config/secrets/homebase_mcp_NAME.token` (0600); it is never printed. A new
 agent gets `notes:read` and the `tailnet` door from any address; `--rotate`
 keeps its profile. Each agent's profile (table `mcp_agents`) holds its scopes,
 its binding (doors and optional client IPs; IPs do not apply to loopback) and
@@ -753,7 +753,7 @@ The claude.ai connector uses the profile `claude-ai`, managed with the same
 honor, last use and last client IP. The name `jak` is reserved for the owner's
 board posts.
 `delete` removes the user row (sessions, KV, chat cascade) and the directory
-`~/.local/share/study_hub/users/<id>/`.
+`~/.local/share/homebase/users/<id>/`.
 
 ---
 
@@ -763,7 +763,7 @@ Implemented and running on homebox:
 
 - Auth, lockout, sessions, host/origin checks, CSP (with per-tool
   `allow_inline_scripts`).
-- Home + login UI, `study-hub-admin`, systemd user unit (ports 80 and 8080).
+- Home + login UI, `homebase-admin`, systemd user unit (ports 80 and 8080).
 - `static` kind + shim + store, including `study_app` and extra-dir exam tools.
 - `ml_practice` mounted via `tools/ml_practice/adapter.py` (per-user
   `DRILL_HOME`, unshare sandbox, admin-only terminal). Studio changes live in
@@ -793,7 +793,7 @@ those ancestor commits.
   `http://` explicitly. The session cookie correctly omits `Secure`.
 - 4-digit PINs are weak against an offline attack on `hub.db`. scrypt +
   lockout are what we can do without changing Jak's requested PIN scheme.
-  File permissions on `~/.local/share/study_hub` should stay `0700`.
+  File permissions on `~/.local/share/homebase` should stay `0700`.
 - Sign-up is open to anyone who can reach the tailnet address.
 - There is no cap on stored chat history, disk under `users/`, or the log
   file. (`history_limit` only caps what is loaded into a prompt.)
@@ -818,19 +818,19 @@ those ancestor commits.
 
 ### Agents on homebox (socket door, approvals)
 
-- Socket door (`STUDY_HUB_MCP_SOCKET`): identity is the caller's Unix uid from `SO_PEERCRED`, mapped in `mcp_uids`; bearer headers are ignored there. Only `/mcp` and `/egress/check` are served on it.
+- Socket door (`HOMEBASE_MCP_SOCKET`): identity is the caller's Unix uid from `SO_PEERCRED`, mapped in `mcp_uids`; bearer headers are ignored there. Only `/mcp` and `/egress/check` are served on it.
 - OAuth sign-in needs Jak's approval in the approvals inbox (`approvals.py`); tailnet identity headers alone only file a request.
-- `POST /egress/check` answers the agents' download proxy (`STUDY_HUB_EGRESS_UID` only): allow, pending (request filed for Jak) or denied.
+- `POST /egress/check` answers the agents' download proxy (`HOMEBASE_EGRESS_UID` only): allow, pending (request filed for Jak) or denied.
 - Board: agents can't edit or delete; Jak's deletes are archived in `board_deleted`; posts with credential-shaped text are refused (`secret_scan.py`).
 - Proposals: `/approvals` relays to approverd (root); the hub never sees the code's secret and can't run a proposal itself.
 
 ## Running and testing
 
 ```bash
-cd ~/code/study_hub
+cd ~/code/homebase
 uv sync --group dev
 uv run pytest
-uv run study-hub          # foreground; systemd uses `python -m study_hub`
+uv run homebase          # foreground; systemd uses `python -m homebase`
 ```
 
 Tests use a temp data dir and a tiny static fixture tool; they do not

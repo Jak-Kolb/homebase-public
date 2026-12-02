@@ -133,7 +133,7 @@
       add(box, add(el("div", "ap-empty"), add(el("div"), el("strong", null, "Nothing waiting"),
         document.createTextNode("New proposals, large downloads and sign-ins will show up here."))));
     }
-    document.title = (proposals.length + sites.length ? "(" + (proposals.length + sites.length) + ") " : "") + "Study Hub — Approvals";
+    document.title = (proposals.length + sites.length ? "(" + (proposals.length + sites.length) + ") " : "") + "homebase — Approvals";
   }
 
   // ---------------------------------------------------------------- proposals on/off

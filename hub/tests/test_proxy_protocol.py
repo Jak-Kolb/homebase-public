@@ -9,15 +9,15 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 
-from study_hub.config import Config
-from study_hub.proxy_protocol import (
+from homebase.config import Config
+from homebase.proxy_protocol import (
     PROXY_V1_MAX,
     ProxyProtocolTLSSite,
     is_trusted_proxy_peer,
     parse_proxy_v1_line,
     split_proxy_preamble,
 )
-from study_hub.server import make_app, make_ssl_context
+from homebase.server import make_app, make_ssl_context
 
 
 def test_parse_proxy_v1_tcp4() -> None:
@@ -76,8 +76,8 @@ def test_is_trusted_proxy_peer() -> None:
 
 
 def test_tls_proxy_protocol_defaults_off(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("STUDY_HUB_TLS_PROXY_PROTOCOL", raising=False)
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("HOMEBASE_TLS_PROXY_PROTOCOL", raising=False)
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     cfg = Config.from_env()
     assert cfg.tls_proxy_protocol is False
 
@@ -96,8 +96,8 @@ def test_tls_proxy_protocol_defaults_off(monkeypatch, tmp_path: Path) -> None:
     ],
 )
 def test_tls_proxy_protocol_from_env(monkeypatch, tmp_path: Path, value: str, expected: bool) -> None:
-    monkeypatch.setenv("STUDY_HUB_TLS_PROXY_PROTOCOL", value)
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOMEBASE_TLS_PROXY_PROTOCOL", value)
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     cfg = Config.from_env()
     assert cfg.tls_proxy_protocol is expected
 
@@ -122,7 +122,7 @@ def _make_cert(tmp_path: Path) -> tuple[Path, Path]:
             "-subj",
             "/CN=127.0.0.1",
             "-addext",
-            "subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:studyhub.example.com",
+            "subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:homebase.example.com",
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -135,7 +135,7 @@ def _cfg(data_dir: Path, tools_dir: Path, cert: Path, key: Path, **overrides) ->
     values = dict(
         bind_host="127.0.0.1",
         bind_port=8080,
-        allowed_hosts=frozenset({"127.0.0.1", "localhost", "studyhub.example.com"}),
+        allowed_hosts=frozenset({"127.0.0.1", "localhost", "homebase.example.com"}),
         data_dir=data_dir,
         tools_dir=tools_dir,
         repo_root=data_dir,
@@ -143,7 +143,7 @@ def _cfg(data_dir: Path, tools_dir: Path, cert: Path, key: Path, **overrides) ->
         tls_key=key,
         tls_port=0,
         tls_bind="127.0.0.1",
-        tls_hostnames=frozenset({"studyhub.example.com"}),
+        tls_hostnames=frozenset({"homebase.example.com"}),
         tls_proxy_protocol=True,
     )
     values.update(overrides)

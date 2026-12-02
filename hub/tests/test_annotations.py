@@ -3,8 +3,8 @@ from __future__ import annotations
 import aiohttp
 import pytest
 
-from study_hub.annotations import AnnotationError, AnnotationStore
-from study_hub.db import Database
+from homebase.annotations import AnnotationError, AnnotationStore
+from homebase.db import Database
 from tests.conftest import login, origin_for, signup
 from tests.test_notes import tiny_pdf
 

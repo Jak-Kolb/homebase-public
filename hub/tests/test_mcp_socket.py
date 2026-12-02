@@ -11,8 +11,8 @@ import pytest
 from aiohttp import web
 from tests.test_mcp_tokens import TAILNET, make_cfg
 
-from study_hub import admin_cli
-from study_hub.api_tokens import (
+from homebase import admin_cli
+from homebase.api_tokens import (
     TokenError,
     agent_uids,
     create_token,
@@ -23,10 +23,10 @@ from study_hub.api_tokens import (
     set_uid,
     uid_agent,
 )
-from study_hub.approvals import ApprovalStore
-from study_hub.db import Database
-from study_hub.mcp_server import make_mcp_app
-from study_hub.notes import NotesStore
+from homebase.approvals import ApprovalStore
+from homebase.db import Database
+from homebase.mcp_server import make_mcp_app
+from homebase.notes import NotesStore
 
 ME = os.getuid()  # the test process stands in for an agent's Unix user
 
@@ -148,7 +148,7 @@ def test_set_uid_rules(tmp_path):
 
 
 def test_admin_cli_uid_and_list(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     with pytest.raises(SystemExit) as done:
         admin_cli.main(["mcp-token", "uid", "codex-homebox", str(ME + 7)])
     assert done.value.code == 0

@@ -2,7 +2,7 @@
    Settings menu in their header. Loaded in <head> so the saved scheme is set before
    the first paint. Hosted tools do not load this file. */
 (function () {
-  var KEY = "studyhub.theme";
+  var KEY = "homebase.theme";
   var THEMES = [["midnight", "Midnight"], ["light", "Light"], ["forest", "Forest"], ["ember", "Ember"]];
   var root = document.documentElement;
 

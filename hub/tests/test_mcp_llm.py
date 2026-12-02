@@ -8,14 +8,14 @@ from dataclasses import replace
 import pytest
 from aiohttp import web
 
-from study_hub.api_tokens import create_token, set_binding
-from study_hub.chat import GENERIC_TUTOR
-from study_hub.db import Database
-from study_hub.mcp_server import make_mcp_app
-from study_hub.mcp_tools import llm
-from study_hub.notes import NotesStore
-from study_hub.notes_grounding import ANSWER_RULES
-from study_hub.ratelimit import SlidingWindowLimiter
+from homebase.api_tokens import create_token, set_binding
+from homebase.chat import GENERIC_TUTOR
+from homebase.db import Database
+from homebase.mcp_server import make_mcp_app
+from homebase.mcp_tools import llm
+from homebase.notes import NotesStore
+from homebase.notes_grounding import ANSWER_RULES
+from homebase.ratelimit import SlidingWindowLimiter
 from tests.test_mcp_tokens import FUNNEL, TAILNET, make_cfg, rpc
 
 LLM = ["llm:ask"]

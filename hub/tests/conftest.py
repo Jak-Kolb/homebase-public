@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from study_hub.config import Config
-from study_hub.server import make_app
+from homebase.config import Config
+from homebase.server import make_app
 
 DEMO_HTML = """<!doctype html>
 <html><head><title>Demo</title></head>

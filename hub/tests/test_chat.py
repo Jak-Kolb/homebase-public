@@ -7,8 +7,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from study_hub.chat import API_PROVIDERS, approx_tokens, build_messages, trim_history
-from study_hub.server import make_app
+from homebase.chat import API_PROVIDERS, approx_tokens, build_messages, trim_history
+from homebase.server import make_app
 from tests.conftest import signup
 
 
@@ -292,11 +292,11 @@ async def test_trimming_applied_before_gateway(config, aiohttp_server, aiohttp_c
     client = await aiohttp_client(_app_with_llm(config, server))
     await _as(client, "alice", "1111")
     # Persist a long prior conversation directly so we do not generate it via the GPU stub loop.
-    from study_hub.chat import save_exchange
+    from homebase.chat import save_exchange
 
     db = client.app["db"] if False else None
     # Access the typed key via the running app's chat DB used by handlers.
-    from study_hub.server import DB
+    from homebase.server import DB
 
     db = client.app[DB]
     long_user = "x" * 2000

@@ -9,7 +9,7 @@ import urllib.error
 
 import pytest
 
-from study_hub.mcp_tools import ToolContext, b2t, load_tools
+from homebase.mcp_tools import ToolContext, b2t, load_tools
 
 SECRET = "the quick brown fox jumps over the lazy dog"  # stands in for a participant sentence
 RUN_A = "20261122T045913Z_model_a+gen4g-acoustic_scale-0.5_sweep"

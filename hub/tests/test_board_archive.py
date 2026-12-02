@@ -10,15 +10,15 @@ import pytest
 from tests.conftest import origin_for, signup
 from tests.test_board import call, env, mcp, text_of  # noqa: F401  (fixtures)
 
-from study_hub import admin_cli
-from study_hub.api_tokens import create_token
-from study_hub.board import BoardError, BoardStore
-from study_hub.db import Database
-from study_hub.mcp_tools.board import DATA_NOTE
-from study_hub.secret_scan import find_secret
+from homebase import admin_cli
+from homebase.api_tokens import create_token
+from homebase.board import BoardError, BoardStore
+from homebase.db import Database
+from homebase.mcp_tools.board import DATA_NOTE
+from homebase.secret_scan import find_secret
 
 FAKE_KEYS = {
-    "Study Hub token": "shm_" + "A1b2C3d4" * 5,
+    "homebase token": "shm_" + "A1b2C3d4" * 5,
     "GitHub token": "ghp_" + "x" * 36,
     "Anthropic API key": "sk-ant-api03-" + "k" * 40,
     "private key": "-----BEGIN OPENSSH " + "PRIVATE KEY-----",  # split so the literal header never sits in the repo
@@ -50,9 +50,9 @@ def test_store_refuses_credentials_in_title_or_body(tmp_path):
 async def test_mcp_post_with_a_key_is_refused(mcp, env):
     _, db, _ = env
     token = create_token(db, "claude-mac", scopes=["board:read", "board:write"])
-    result = await call(mcp, token, "post_to_board", {"channel": "ops", "title": "env", "body": FAKE_KEYS["Study Hub token"]})
-    assert result["isError"] and "Study Hub token" in text_of(result)
-    assert FAKE_KEYS["Study Hub token"] not in text_of(result)  # the refusal never echoes the key
+    result = await call(mcp, token, "post_to_board", {"channel": "ops", "title": "env", "body": FAKE_KEYS["homebase token"]})
+    assert result["isError"] and "homebase token" in text_of(result)
+    assert FAKE_KEYS["homebase token"] not in text_of(result)  # the refusal never echoes the key
 
 
 async def test_reads_are_framed_as_messages_not_instructions(mcp, env):
@@ -66,7 +66,7 @@ async def test_reads_are_framed_as_messages_not_instructions(mcp, env):
 
 
 def test_deleted_posts_are_archived_and_exported(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
     db = Database(tmp_path / "data" / "hub.db")
     board = BoardStore(db)
     root = board.post("grok-homebox", "b2t", "Run 9", "WER 0.30", via="mcp")
@@ -92,5 +92,5 @@ async def test_web_delete_is_archived(client, app):
     origin = {"Origin": origin_for(client)}
     post = (await (await client.post("/api/board", json={"channel": "general", "title": "t", "body": "b"}, headers=origin)).json())["post"]
     assert (await client.delete(f"/api/board/{post['id']}", headers=origin)).status == 200
-    from study_hub.server import BOARD
+    from homebase.server import BOARD
     assert [p["id"] for p in app[BOARD].export()["deleted"]] == [post["id"]]

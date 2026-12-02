@@ -7,12 +7,12 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from study_hub.api_tokens import set_honor, set_scopes
-from study_hub.config import Config
-from study_hub.db import Database
-from study_hub.mcp_server import make_mcp_app
-from study_hub.notes import NotesStore
-from study_hub.oauth import APPROVALS, pkce_s256, revoke_all
+from homebase.api_tokens import set_honor, set_scopes
+from homebase.config import Config
+from homebase.db import Database
+from homebase.mcp_server import make_mcp_app
+from homebase.notes import NotesStore
+from homebase.oauth import APPROVALS, pkce_s256, revoke_all
 
 PUBLIC = "https://notes.example.test:10000"
 HOST = {"Host": "notes.example.test:10000"}

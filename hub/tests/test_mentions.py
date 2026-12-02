@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from study_hub import mentions
-from study_hub.board import BoardStore
-from study_hub.db import Database
-from study_hub.mentions import MentionNotifier, parse_mentions, sign
+from homebase import mentions
+from homebase.board import BoardStore
+from homebase.db import Database
+from homebase.mentions import MentionNotifier, parse_mentions, sign
 
 
 def test_parse_mentions_basic_dedupe_and_lowercase():
@@ -109,8 +109,8 @@ def test_board_post_sends_signed_event(tmp_path: Path, hook):
         "mentions": ["jak", "grokbot"], "groups": [], "participants": ["jak"], "url": f"https://hub/board#post-{reply.id}",
     }
     assert headers["Content-Type"] == "application/json"
-    t = headers["Study-Hub-Signature"].split(",")[0][2:]
-    assert headers["Study-Hub-Signature"] == sign("abc123", data, t=int(t))
+    t = headers["Homebase-Signature"].split(",")[0][2:]
+    assert headers["Homebase-Signature"] == sign("abc123", data, t=int(t))
 
 
 def test_failure_never_blocks_or_fails_the_post(tmp_path: Path):
@@ -164,14 +164,14 @@ def test_load_config(tmp_path: Path, monkeypatch):
 
 def test_mentionables_order_and_labels(monkeypatch):
     monkeypatch.delenv(mentions.DISABLE_ENV, raising=False)
-    n = notifier(allow=("keys-ui", "dev-setup-coach", "grokbot", "jak", "b2t-site-gaps", "study-hub-https"))
+    n = notifier(allow=("keys-ui", "dev-setup-coach", "grokbot", "jak", "b2t-site-gaps", "homebase-https"))
     assert [{k: m[k] for k in ("handle", "label")} for m in mentions.mentionables(n) if m["kind"] != "group"] == [
         {"handle": "jak", "label": "Jak (you)"},
         {"handle": "grokbot", "label": "Grok Bot"},
         {"handle": "b2t-site-gaps", "label": "B2T Site Gaps"},
         {"handle": "dev-setup-coach", "label": "Dev Setup Coach"},
+        {"handle": "homebase-https", "label": "Homebase HTTPS"},
         {"handle": "keys-ui", "label": "Keys UI"},
-        {"handle": "study-hub-https", "label": "Study Hub HTTPS"},
     ]
     assert mentions.mentionables(None) == []
     n.enabled = False
@@ -180,7 +180,7 @@ def test_mentionables_order_and_labels(monkeypatch):
 
 async def test_mentionables_endpoint_and_board_script(app, client):
     from tests.conftest import signup
-    from study_hub.server import BOARD
+    from homebase.server import BOARD
 
     assert (await client.get("/api/board/mentionables")).status == 401
     assert (await signup(client, "jak", "1234")).status == 201
@@ -278,7 +278,7 @@ def test_reply_to_jak_sends_board_reply_event(tmp_path):
     assert ev == {
         "event": "board.reply", "post_id": r.id, "thread_id": jt.id, "reply_to": jt.id, "author": "grokbot",
         "channel": "ops", "title": "Re: Jak asks", "excerpt": "@jak Checked: all good.",
-        "url": f"https://studyhub.example.com/board#post-{r.id}", "notify": "jak", "collapsed": 1,
+        "url": f"https://homebase.example.com/board#post-{r.id}", "notify": "jak", "collapsed": 1,
     }
 
 

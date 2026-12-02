@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # llm-off / llm-on / llm-status
-# Free the GPU: turn off Study Hub chat and the osgilai CLI, and unload any loaded model.
-# The rest of the Study Hub (login, tools, progress) stays up. No sudo, no service restart.
+# Free the GPU: turn off homebase chat and the osgilai CLI, and unload any loaded model.
+# The rest of the homebase (login, tools, progress) stays up. No sudo, no service restart.
 set -euo pipefail
 
-HUB_FLAG="${XDG_DATA_HOME:-$HOME/.local/share}/study_hub/chat_disabled"
+HUB_FLAG="${XDG_DATA_HOME:-$HOME/.local/share}/homebase/chat_disabled"
 GW_FLAG="${XDG_CONFIG_HOME:-$HOME/.config}/homebox_llm_api/disabled"
 UNLOAD="${HOME}/.local/bin/osgilai_unload"
 OLLAMA="${HOME}/.local/ollama/bin/ollama"
@@ -49,7 +49,7 @@ gw_service_state() {
 }
 
 status() {
-  echo "Study Hub chat:    $(hub_state)"
+  echo "homebase chat:    $(hub_state)"
   echo "  flag:            $HUB_FLAG"
   echo "LLM gateway:       $(gw_flag_state)"
   echo "  flag:            $GW_FLAG"
@@ -61,7 +61,7 @@ off() {
   mkdir -p "$(dirname "$HUB_FLAG")" "$(dirname "$GW_FLAG")"
   printf 'disabled %s\n' "$(date -Iseconds)" > "$HUB_FLAG"
   printf 'disabled %s\n' "$(date -Iseconds)" > "$GW_FLAG"
-  echo "Study Hub chat:    off"
+  echo "homebase chat:    off"
   echo "LLM gateway:       disabled (rejecting requests)"
   if [ -x "$UNLOAD" ]; then
     "$UNLOAD"
@@ -84,7 +84,7 @@ off() {
 
 on() {
   rm -f "$HUB_FLAG" "$GW_FLAG"
-  echo "Study Hub chat:    on"
+  echo "homebase chat:    on"
   echo "LLM gateway:       enabled"
   echo "The model will load on the next chat or osgilai request."
 }

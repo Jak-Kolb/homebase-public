@@ -7,9 +7,9 @@ import random
 from dataclasses import replace
 from pathlib import Path
 
-from study_hub.db import Database
-from study_hub.notes import NotesStore
-from study_hub.notes_grounding import (
+from homebase.db import Database
+from homebase.notes import NotesStore
+from homebase.notes_grounding import (
     ANSWER_RULES,
     TUTOR_RULES,
     build_grounding,
@@ -18,7 +18,7 @@ from study_hub.notes_grounding import (
     resolve_subject,
     wants_summary,
 )
-from study_hub.server import make_app
+from homebase.server import make_app
 from tests.test_chat import _as, _origin, _sse, _stub_server
 
 NEURO = (

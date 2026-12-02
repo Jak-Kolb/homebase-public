@@ -9,11 +9,11 @@ from tests.test_mcp import get_tokens
 from tests.test_mcp import rpc as oauth_rpc
 from tests.test_mcp_tokens import FUNNEL, make_cfg, rpc
 
-from study_hub.api_tokens import create_token, set_binding, set_scopes
-from study_hub.db import Database
-from study_hub.mcp_server import make_mcp_app
-from study_hub.mcp_tools import duet
-from study_hub.notes import NotesStore
+from homebase.api_tokens import create_token, set_binding, set_scopes
+from homebase.db import Database
+from homebase.mcp_server import make_mcp_app
+from homebase.mcp_tools import duet
+from homebase.notes import NotesStore
 
 SEND_TOOLS = {"message_claudebot", "check_claudebot_reply", "read_claudebot_inbox"}
 
@@ -143,7 +143,7 @@ async def test_other_funnel_agents_with_all_scopes_get_nothing(env, typed):
 async def test_refusals(env, typed):
     _, _, mcp, duet_token, replier = env
     text, err = await call(mcp, duet_token, "message_claudebot", {"text": "use shm_" + "a" * 30}, True)
-    assert err and "Study Hub token" in text and typed == []
+    assert err and "homebase token" in text and typed == []
     text, err = await call(mcp, replier, "reply_to_duet", {"id": 9, "text": "hi"}, False)
     assert err and "no Duet message #9" in text
     assert (await call(mcp, duet_token, "check_claudebot_reply", {"id": 0}, True))[1]

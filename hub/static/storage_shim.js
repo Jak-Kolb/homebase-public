@@ -1,6 +1,6 @@
 /* Namespaces localStorage per (user, tool) and syncs it to the hub.
    This classic script is injected at the top of <head> so it runs before
-   the tool's module scripts. The server also seeds window.__STUDY_HUB_STORE__. */
+   the tool's module scripts. The server also seeds window.__HOMEBASE_STORE__. */
 (function () {
   const script = document.currentScript;
   const toolId = script && script.getAttribute("data-tool-id");
@@ -10,7 +10,7 @@
   const prefix = "sh:" + userId + ":" + toolId + ":";
   const original = window.localStorage;
   let seed = {};
-  const seedEl = document.getElementById("study-hub-store");
+  const seedEl = document.getElementById("homebase-store");
   if (seedEl) {
     try { seed = JSON.parse(seedEl.textContent || "{}"); } catch (_) { seed = {}; }
   }
@@ -103,7 +103,7 @@
 
   const link = document.createElement("a");
   link.href = "/";
-  link.textContent = "← Study Hub";
+  link.textContent = "← homebase";
   link.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483646;background:#1a1f27;color:#8ab4ff;padding:6px 10px;border-radius:999px;font:600 13px system-ui,sans-serif;text-decoration:none;border:1px solid #2a313c;box-shadow:0 2px 8px rgba(0,0,0,.35)";
   function attach() {
     if (document.body) document.body.appendChild(link);

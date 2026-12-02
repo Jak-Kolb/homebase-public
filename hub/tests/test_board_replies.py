@@ -9,10 +9,10 @@ import time
 from tests.conftest import origin_for, signup
 from tests.test_board import BOARD, call, env, mcp, text_of  # noqa: F401  (fixtures)
 
-from study_hub.api_tokens import create_token
-from study_hub.board import BoardStore
-from study_hub.db import Database
-from study_hub.mentions import MentionNotifier
+from homebase.api_tokens import create_token
+from homebase.board import BoardStore
+from homebase.db import Database
+from homebase.mentions import MentionNotifier
 
 
 def store(tmp_path, mentions=False) -> BoardStore:

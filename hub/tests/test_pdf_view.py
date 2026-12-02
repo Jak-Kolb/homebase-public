@@ -8,9 +8,9 @@ import aiohttp
 import pytest
 from pypdf import PdfReader
 
-from study_hub.notes import NotesStore
-from study_hub.server import NOTES
-from study_hub.pdf_view import (
+from homebase.notes import NotesStore
+from homebase.server import NOTES
+from homebase.pdf_view import (
     build_viewing_pdf,
     ensure_viewing_pdf,
     first_page_bytes,

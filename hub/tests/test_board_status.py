@@ -9,9 +9,9 @@ from tests.conftest import origin_for, signup
 from tests.test_board import BOARD, call, env, mcp, text_of  # noqa: F401  (fixtures)
 from tests.test_mcp_tokens import rpc
 
-from study_hub.api_tokens import create_token
-from study_hub.board import BoardError, BoardStore
-from study_hub.db import Database
+from homebase.api_tokens import create_token
+from homebase.board import BoardError, BoardStore
+from homebase.db import Database
 
 import pytest
 
@@ -148,7 +148,7 @@ def test_notifications_rules(tmp_path):
 
 
 def test_caller_handles_and_aliases():
-    from study_hub.mentions import caller_handles
+    from homebase.mentions import caller_handles
 
     assert caller_handles("grokbot") == {"grokbot"}
     assert caller_handles("claude-ai") == {"claude-ai"}
@@ -238,8 +238,8 @@ async def test_agent_token_cannot_delete_over_mcp(mcp, env):
 
 
 async def test_claude_ai_profile_cannot_delete(env):
-    from study_hub.api_tokens import load_agent, set_scopes
-    from study_hub.mcp_server import dispatch, make_mcp_app
+    from homebase.api_tokens import load_agent, set_scopes
+    from homebase.mcp_server import dispatch, make_mcp_app
 
     cfg, db, notes = env
     set_scopes(db, "claude-ai", ["board:write"], granted=True)

@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from study_hub import admin_cli
-from study_hub.api_tokens import (
+from homebase import admin_cli
+from homebase.api_tokens import (
     TokenError,
     create_token,
     list_agents,
@@ -21,12 +21,12 @@ from study_hub.api_tokens import (
     revoke_token,
     set_binding,
 )
-from study_hub.config import Config
-from study_hub.db import Database
-from study_hub.mcp_server import make_mcp_app
-from study_hub.notes import NotesStore
-from study_hub.oauth import revoke_all
-from study_hub.ratelimit import SlidingWindowLimiter
+from homebase.config import Config
+from homebase.db import Database
+from homebase.mcp_server import make_mcp_app
+from homebase.notes import NotesStore
+from homebase.oauth import revoke_all
+from homebase.ratelimit import SlidingWindowLimiter
 
 PUBLIC = "https://notes.example.test:10000"
 HOST = {"Host": "notes.example.test:10000"}
@@ -216,13 +216,13 @@ async def test_funnel_marked_request_never_approves(mcp):
 
 
 def test_admin_cli_writes_0600_file_and_never_prints_token(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("STUDY_HUB_DATA_DIR", str(tmp_path / "data"))
-    out = tmp_path / "secrets" / "studyhub_mcp_claude-mac.token"
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path / "data"))
+    out = tmp_path / "secrets" / "homebase_mcp_claude-mac.token"
     with pytest.raises(SystemExit) as done:
         admin_cli.main(["mcp-token", "create", "claude-mac", "--out", str(out)])
     assert done.value.code == 0
     token = out.read_text().strip()
-    assert token.startswith("shm_") and stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert token.startswith("hbm_") and stat.S_IMODE(out.stat().st_mode) == 0o600
     assert stat.S_IMODE(out.parent.stat().st_mode) == 0o700
     printed = capsys.readouterr()
     assert token not in printed.out + printed.err
@@ -245,16 +245,16 @@ def test_admin_cli_writes_0600_file_and_never_prints_token(tmp_path, monkeypatch
 
 
 def test_config_reads_mcp_env(monkeypatch, tmp_path):
-    monkeypatch.setenv("STUDY_HUB_MCP_RATE_TOKEN_PER_MIN", "7")
-    monkeypatch.setenv("STUDY_HUB_MCP_RATE_IP_PER_MIN", "8")
-    monkeypatch.setenv("STUDY_HUB_MCP_RATE_AUTH_PER_MIN", "9")
-    monkeypatch.setenv("STUDY_HUB_MCP_EXTRA_HOSTS", "a.ts.net:8444, 127.0.0.1:8811")
-    monkeypatch.setenv("STUDY_HUB_MCP_AUDIT_LOG", str(tmp_path / "a.jsonl"))
+    monkeypatch.setenv("HOMEBASE_MCP_RATE_TOKEN_PER_MIN", "7")
+    monkeypatch.setenv("HOMEBASE_MCP_RATE_IP_PER_MIN", "8")
+    monkeypatch.setenv("HOMEBASE_MCP_RATE_AUTH_PER_MIN", "9")
+    monkeypatch.setenv("HOMEBASE_MCP_EXTRA_HOSTS", "a.ts.net:8444, 127.0.0.1:8811")
+    monkeypatch.setenv("HOMEBASE_MCP_AUDIT_LOG", str(tmp_path / "a.jsonl"))
     cfg = Config.from_env()
     assert (cfg.mcp_rate_token_per_min, cfg.mcp_rate_ip_per_min, cfg.mcp_rate_auth_per_min) == (7, 8, 9)
     assert cfg.mcp_extra_hosts == ("a.ts.net:8444", "127.0.0.1:8811")
     assert cfg.mcp_audit_log == (tmp_path / "a.jsonl").resolve()
-    monkeypatch.delenv("STUDY_HUB_MCP_AUDIT_LOG")
+    monkeypatch.delenv("HOMEBASE_MCP_AUDIT_LOG")
     assert Config.from_env().mcp_audit_log is None
 
 

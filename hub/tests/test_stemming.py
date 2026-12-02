@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from study_hub.notes import NotesStore
-from study_hub.stemming import stem
+from homebase.notes import NotesStore
+from homebase.stemming import stem
 
 
 def test_porter_stems():

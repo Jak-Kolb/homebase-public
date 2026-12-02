@@ -1,4 +1,4 @@
-const StudyHub = {
+const Homebase = {
   loginPage() {
     const form = document.getElementById("form");
     const error = document.getElementById("error");
@@ -44,8 +44,8 @@ const StudyHub = {
 };
 
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => StudyHub.loginPage());
+  document.addEventListener("DOMContentLoaded", () => Homebase.loginPage());
 } else {
-  StudyHub.loginPage();
+  Homebase.loginPage();
 }
 

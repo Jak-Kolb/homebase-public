@@ -1,0 +1,15 @@
+[Unit]
+Description=homebase: tailnet study tools (login, per-user progress)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/home/user/code/homebase
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/user/code/homebase/.venv/bin/python -m homebase
+StandardOutput=append:/home/user/.local/share/homebase/logs/homebase.log
+StandardError=inherit
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,5 +1,5 @@
 /* chat_markdown.js: chat answers as Claude/ChatGPT show them: Markdown plus LaTeX math (KaTeX).
-   Shared by the Study Hub Ask widget and ML Practice studio (the same file is copied into both).
+   Shared by the homebase Ask widget and ML Practice studio (the same file is copied into both).
    Classic script, no inline code (CSP script-src 'self'); sets window.ChatMarkdown.
 
    Math is pulled out of the text BEFORE Markdown runs, so Markdown can't eat its backslashes
