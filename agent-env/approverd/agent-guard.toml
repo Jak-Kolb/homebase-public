@@ -1,0 +1,9 @@
+# /etc/agent-guard.toml (root, 0644), written by agent-env. Agents (uids, users) come from /etc/approverd.toml.
+state_dir = "/var/lib/agent-guard"
+log = "/var/log/agent-guard.log"
+repos_root = "/srv/code"
+jak_user = "alice"   # the owner's Unix user
+# What "data" opens: read-only folders agents may be allowed to write into for a while.
+data = []
+# Owner-only repos (their services run as the owner): "git" never opens them.
+skip_repos = []

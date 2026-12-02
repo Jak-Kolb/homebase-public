@@ -1,0 +1,26 @@
+# /etc/approverd.toml (root, 0600), written by agent-env from your config.toml. Read by approverd only.
+state_dir = "/var/lib/approverd"          # root 0700: database, codes.json (the authenticator secret), payloads
+socket = "/run/approverd/approverd.sock"  # 0666; callers are identified by the kernel
+mirrors_dir = "/var/lib/approverd-mirrors" # owned by the owner: pushes run as the owner from here
+jak_uid = 1000                             # the owner's uid and user (the only one who approves)
+jak_user = "alice"
+repos_root = "/srv/code"                   # shared repos agents work in
+public_repos = []                          # repos whose pushes publish (flagged in the review)
+data_roots = []                            # folders `propose data` may write into
+services_system = []                       # system units agents may ask to restart
+services_user = []                         # the owner's user units agents may ask to restart
+
+[limits]
+max_pending_per_agent = 5
+max_per_day = 20
+auto_off_denials = 3
+expire_hours = 24
+
+[hub]
+admin = "/usr/local/bin/homebase-admin"    # for `propose profile` (homebase agent profiles); optional
+deploy = ""                                # a deploy command for `propose deploy-hub`; optional
+repo = "homebase"
+
+# uid -> the agent's homebase profile name and Unix user
+[agents]
+1101 = { name = "claude", user = "agent-claude" }

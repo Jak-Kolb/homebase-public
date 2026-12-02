@@ -34,7 +34,12 @@ Undo everything: `sudo ./agent-env/rollback.sh` (agent home folders are kept).
   override the caps (`verify` compares the live values with the config);
 - `/etc/homebase-agents.nft` and `homebase-agents-firewall.service`: agents may reach only their
   proxy port, DNS and loopback agent ports; the proxy's user may reach only the public internet;
-- `homebase-egress-proxy` (a system service) and `/etc/homebase-egress.toml`.
+- `homebase-egress-proxy` (a system service) and `/etc/homebase-egress.toml`;
+- with `[approverd] enabled = true`: approverd, so agents can `propose` privileged actions (a root
+  command, restarting a listed service, a push, writing into a protected folder) that run only after
+  you review the frozen proposal and enter a code from your authenticator app (`approve`), plus
+  `agent-guard` to lift an agent's safeguards for a while. After apply, enroll in a terminal:
+  `sudo approverd enroll /etc/approverd.toml`. Details: approverd/README.md.
 
 ## On WSL
 

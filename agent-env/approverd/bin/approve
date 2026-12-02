@@ -1,0 +1,4 @@
+#!/bin/sh
+# Installed as /usr/local/bin/approve (root-owned). -I: ignore the current folder and PYTHON* variables, so
+# nothing an agent leaves in a folder can be imported here (the owner types their code into `approve`).
+exec /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/approverd"); from approverd.server import approve_main; approve_main()' "$@"

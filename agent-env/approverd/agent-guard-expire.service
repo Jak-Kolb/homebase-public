@@ -1,0 +1,7 @@
+# /etc/systemd/system/agent-guard-expire.service
+[Unit]
+Description=Turn agents' safeguards back on when an agent-guard time limit ends
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/agent-guard expire

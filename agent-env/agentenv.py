@@ -80,6 +80,9 @@ class Config:
     deny: tuple[str, ...]
     tasks_max: int
     hub_socket: str = ""
+    approverd: bool = False
+    approverd_services_user: tuple[str, ...] = ()
+    approverd_services_system: tuple[str, ...] = ()
 
 
 def load_config(path: Path) -> Config:
@@ -120,6 +123,9 @@ def load_config(path: Path) -> Config:
         proxy_user=str(net.get("proxy_user", "egress")), proxy_uid=int(net.get("proxy_uid", 999)),
         allow=tuple(str(s) for s in net.get("allow", [])), deny=tuple(str(s) for s in net.get("deny", [])),
         tasks_max=int(limits.get("tasks_max", 2048)), hub_socket=str((data.get("homebase") or {}).get("socket", "")),
+        approverd=bool((data.get("approverd") or {}).get("enabled", False)),
+        approverd_services_user=tuple((data.get("approverd") or {}).get("services_user", [])),
+        approverd_services_system=tuple((data.get("approverd") or {}).get("services_system", [])),
     )
 
 
@@ -155,8 +161,12 @@ def nft_rules(cfg: Config) -> str:
         "table inet homebase_agents",
         "delete table inet homebase_agents",
         "table inet homebase_agents {",
+        "  # agent-guard (approverd) adds rules here while the owner has an agent's network safeguards off.",
+        "  chain guard {",
+        "  }",
         "  chain out {",
         "    type filter hook output priority 0; policy accept;",
+        "    jump guard",
     ]
     for a in cfg.agents:
         lines.append(f"    meta skuid {a.uid} ip daddr 127.0.0.1 tcp dport {a.proxy_port} accept")
@@ -281,6 +291,52 @@ WantedBy=multi-user.target
 """
 
 
+def approverd_config(cfg: Config, owner_uid: int) -> str:
+    agents = "\n".join(f'{a.uid} = {{ name = "{a.name}", user = "{a.user}" }}' for a in cfg.agents)
+    return f"""# Written by homebase agent-env. Read by approverd only (root, 0600).
+state_dir = "/var/lib/approverd"
+socket = "/run/approverd/approverd.sock"
+mirrors_dir = "/var/lib/approverd-mirrors"
+jak_uid = {owner_uid}
+jak_user = "{cfg.owner}"
+repos_root = "/srv/code"
+public_repos = []
+data_roots = []
+services_system = {json.dumps(list(cfg.approverd_services_system))}
+services_user = {json.dumps(list(cfg.approverd_services_user))}
+
+[limits]
+max_pending_per_agent = 5
+max_per_day = 20
+auto_off_denials = 3
+expire_hours = 24
+
+[hub]
+admin = "/usr/local/bin/homebase-admin"
+deploy = ""
+repo = "homebase"
+
+[agents]
+{agents}
+"""
+
+
+def guard_config(cfg: Config) -> str:
+    return f"""# Written by homebase agent-env. Agents come from /etc/approverd.toml.
+state_dir = "/var/lib/agent-guard"
+log = "/var/log/agent-guard.log"
+repos_root = "/srv/code"
+jak_user = "{cfg.owner}"
+data = []
+skip_repos = []
+"""
+
+
+def _owner_uid(owner: str) -> int:
+    out = subprocess.run(["id", "-u", owner], capture_output=True, text=True).stdout.strip()
+    return int(out) if out.isdigit() else 1000
+
+
 def build_plan(cfg: Config, existing_users: set[str] | None = None, existing_groups: set[str] | None = None) -> Plan:
     existing_users = existing_users if existing_users is not None else _existing("passwd")
     existing_groups = existing_groups if existing_groups is not None else _existing("group")
@@ -307,6 +363,18 @@ def build_plan(cfg: Config, existing_users: set[str] | None = None, existing_gro
     plan.files["/etc/homebase-egress.toml"] = (0o644, egress_config(cfg))
     plan.files["/usr/local/libexec/homebase-egress-proxy"] = (0o755, (HERE / "egress-proxy").read_text(encoding="utf-8"))
     plan.files["/etc/systemd/system/homebase-egress-proxy.service"] = (0o644, PROXY_UNIT.format(user=cfg.proxy_user))
+    if cfg.approverd:
+        ad = HERE / "approverd"
+        for f in sorted((ad / "approverd").glob("*.py")):
+            plan.files[f"/usr/local/lib/approverd/approverd/{f.name}"] = (0o644, f.read_text(encoding="utf-8"))
+        for b in ("approverd", "approve", "propose"):
+            plan.files[f"/usr/local/bin/{b}"] = (0o755, (ad / "bin" / b).read_text(encoding="utf-8"))
+        plan.files["/usr/local/sbin/agent-guard"] = (0o755, (ad / "bin" / "agent-guard").read_text(encoding="utf-8"))
+        plan.files["/etc/approverd.toml"] = (0o600, approverd_config(cfg, _owner_uid(cfg.owner)))
+        plan.files["/etc/agent-guard.toml"] = (0o644, guard_config(cfg))
+        for unit in ("approverd.service", "agent-guard-expire.service", "agent-guard-expire.timer"):
+            plan.files[f"/etc/systemd/system/{unit}"] = (0o644, (ad / unit).read_text(encoding="utf-8"))
+        plan.commands.append(["install", "-d", "-m", "750", "-o", cfg.owner, "-g", cfg.owner, "/var/lib/approverd-mirrors"])
     plan.commands += [
         ["visudo", "-cf", "/etc/sudoers.d/homebase-agents"],
         ["systemctl", "daemon-reload"],
@@ -315,6 +383,8 @@ def build_plan(cfg: Config, existing_users: set[str] | None = None, existing_gro
         ["systemctl", "enable", "--now", "homebase-egress-proxy.service"],
         ["systemctl", "restart", "homebase-egress-proxy.service"],
     ]
+    if cfg.approverd:
+        plan.commands += [["systemctl", "enable", "--now", "approverd.service", "agent-guard-expire.timer"]]
     return plan
 
 
@@ -368,6 +438,9 @@ def apply(plan: Plan) -> None:
     for cmd in plan.commands:
         print("+ " + " ".join(cmd))
         subprocess.run(cmd, check=True)
+    if any(p.endswith("/approverd.toml") for p in plan.files):
+        print("\napproverd is installed. In a terminal (never a web page), enroll your authenticator:\n"
+              "  sudo approverd enroll /etc/approverd.toml   # scan the QR code; keep the backup codes offline")
     print(f"\nApplied. Check that your sessions still work, then run within {ROLLBACK_AFTER_SEC} s:\n"
           f"  sudo {Path(__file__).resolve()} confirm\nOtherwise everything is undone automatically.")
 

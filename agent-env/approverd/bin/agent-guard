@@ -1,0 +1,4 @@
+#!/bin/sh
+# Installed as /usr/local/sbin/agent-guard (root-owned; run with sudo). -I: nothing from the current
+# folder or PYTHON* variables is imported (you type your code into this).
+exec /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/approverd"); from approverd.guard import main; main()' "$@"

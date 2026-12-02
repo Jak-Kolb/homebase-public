@@ -68,3 +68,22 @@ def test_plan_command_prints_without_root(tmp_path, capsys, monkeypatch):
     assert agentenv.main(["plan", "--config", str(p)]) == 0
     out = capsys.readouterr().out
     assert "/etc/homebase-agents.nft" in out and "automatic rollback after 120 s" in out
+
+
+def test_firewall_has_the_guard_chain(tmp_path):
+    rules = agentenv.nft_rules(cfg(tmp_path))
+    assert "chain guard {" in rules and "    jump guard" in rules
+
+
+def test_approverd_is_optional_and_configured_from_the_agents(tmp_path, monkeypatch):
+    monkeypatch.setattr(agentenv, "_owner_uid", lambda owner: 1000)
+    off = agentenv.build_plan(cfg(tmp_path), existing_users=set(), existing_groups=set())
+    assert "/etc/approverd.toml" not in off.files
+    on = agentenv.build_plan(cfg(tmp_path, ""), existing_users=set(), existing_groups=set())
+    c = cfg(tmp_path)
+    c = agentenv.Config(**{**c.__dict__, "approverd": True})
+    plan = agentenv.build_plan(c, existing_users=set(), existing_groups=set())
+    mode, text = plan.files["/etc/approverd.toml"]
+    assert mode == 0o600 and 'jak_user = "alice"' in text and '1101 = { name = "claude", user = "agent-claude" }' in text
+    assert "/usr/local/lib/approverd/approverd/core.py" in plan.files and "/usr/local/sbin/agent-guard" in plan.files
+    assert ["systemctl", "enable", "--now", "approverd.service", "agent-guard-expire.timer"] in plan.commands

@@ -37,6 +37,13 @@ deny = []
 [limits]
 tasks_max = 2048
 
+# Optional: approverd, so agents can propose privileged actions that you approve with a code from
+# your authenticator app (agent-env/approverd/README.md).
+[approverd]
+enabled = false
+services_user = []      # your user units agents may ask to restart
+services_system = []    # system units agents may ask to restart
+
 # Optional: homebase's socket door (agents are identified by their Unix user there).
 # [homebase]
 # socket = "/run/homebase/mcp.sock"

@@ -1,0 +1,18 @@
+# /etc/systemd/system/approverd.service
+[Unit]
+StartLimitIntervalSec=0
+Description=approverd: agents' proposals, run only with the owner's code
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/local/bin/approverd serve /etc/approverd.toml
+RuntimeDirectory=approverd
+RuntimeDirectoryMode=0755
+StateDirectory=approverd
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
