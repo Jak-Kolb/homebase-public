@@ -37,7 +37,7 @@ from urllib.parse import urlencode, urlparse
 
 from aiohttp import web
 
-from homebase.api_tokens import DOORS, OAUTH_PROFILE, SCOPES, ApiTokenChecker, load_agent
+from homebase.api_tokens import DOORS, OAUTH_PROFILE, SCOPES, load_agent
 from homebase.approvals import Approval, ApprovalStore
 from homebase.auth import iso, now
 from homebase.db import Database
@@ -55,7 +55,7 @@ CONSENT_TTL_SEC = 600
 MAX_CLIENTS = 50
 TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
-STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
+STATIC_DIR = Path(__file__).resolve().parents[3] / "static"
 APPROVALS = web.AppKey("mcp_approvals", ApprovalStore)
 DEFAULT_APPROVALS_URL = "homebase's Approvals page (/approvals)"
 
@@ -125,7 +125,6 @@ class OAuthServer:
         self.owner_login = owner_login.strip().lower()
         self._codes: dict[str, tuple[AuthRequest, float]] = {}
         self._secret = secrets.token_bytes(32)
-        self.api_tokens = ApiTokenChecker(db)
 
     # ------------------------------------------------------------- metadata
 
@@ -345,16 +344,9 @@ class OAuthServer:
             "scope": scope,
         }
 
-    def bearer_identity(self, request: web.Request) -> str | None:
-        """Who a valid bearer token belongs to: 'api:<name>' for a static API token,
-        'oauth:<client_id>' for an OAuth access token, or None."""
-        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-        token = token.strip()
-        if scheme.lower() != "bearer" or not token:
-            return None
-        name = self.api_tokens.check(token)
-        if name is not None:
-            return f"api:{name}"
+    def oauth_identity(self, token: str) -> str | None:
+        """'oauth:<client_id>' for a live OAuth access token, else None. Agent tokens are checked
+        by the MCP server itself before this runs."""
         with self.db.connect() as conn:
             row = conn.execute(
                 "SELECT client_id, expires_at FROM oauth_tokens WHERE token_hash = ? AND kind = 'access'",

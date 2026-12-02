@@ -48,14 +48,19 @@ SCOPES = {
 NOTES_READ, BOARD_READ, BOARD_WRITE = "notes:read", "board:read", "board:write"
 # Where a request came from (mcp_server.request_door), in plain words.
 DOORS = {
-    "tailnet": "the tailnet (tailscale serve on :8444)",
-    "loopback": "homebox itself (a direct local connection)",
-    "funnel": "the public internet (the Tailscale Funnel URL)",
-    "socket": "homebox's local socket, as its own Unix user (no token)",
+    "loopback": "this machine (a direct local connection)",
+    "socket": "this machine's local socket, as its own Unix user (no token)",
 }
+# Plugins add more (homebase.plugins: Registry.add_door), e.g. a tailnet or a public tunnel.
 OAUTH_PROFILE = "claude-ai"  # the claude.ai connector; it has no API token
 NEW_TOKEN_SCOPES = (NOTES_READ,)
-NEW_TOKEN_DOORS = ("tailnet",)
+NEW_TOKEN_DOORS = ("loopback",)  # a plugin may change it (Registry.set_new_token_doors)
+
+
+def new_token_doors() -> tuple[str, ...]:
+    from homebase import plugins
+
+    return plugins.active().new_token_doors or NEW_TOKEN_DOORS
 RESERVED_NAMES = frozenset({"jak"})  # board author for the owner's web UI posts
 LAST_USED_WRITE_SEC = 60  # write last_used_at at most once a minute per agent (sooner if its IP changes)
 
@@ -197,7 +202,7 @@ def create_token(db: Database, name: str, *, replace: bool = False, scopes=()) -
         if row is None:
             conn.execute(
                 "INSERT INTO mcp_agents (name, scope, doors, ips, honor, created_at) VALUES (?, ?, ?, '', 0, ?)",
-                (name, _text(scopes or NEW_TOKEN_SCOPES, SCOPES), _text(NEW_TOKEN_DOORS, DOORS), stamp),
+                (name, _text(scopes or NEW_TOKEN_SCOPES, SCOPES), _text(new_token_doors(), DOORS), stamp),
             )
         elif scopes:
             conn.execute(
@@ -347,3 +352,11 @@ def write_secret_file(path: Path, token: str, *, overwrite: bool = False) -> Pat
         fh.write(token + "\n")
     os.chmod(path, 0o600)
     return path
+
+
+def revoke_oauth(db: Database) -> tuple[int, int]:
+    """Delete every OAuth client and token (connectors must sign in again). Agent tokens stay."""
+    with db.transaction() as conn:
+        tokens = conn.execute("DELETE FROM oauth_tokens").rowcount
+        clients = conn.execute("DELETE FROM oauth_clients").rowcount
+    return clients, tokens

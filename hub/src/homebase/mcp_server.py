@@ -41,6 +41,7 @@ from homebase.api_tokens import (
     NOTES_READ,
     Agent,
     AgentUsage,
+    ApiTokenChecker,
     TokenError,
     agent_name,
     check_name,
@@ -54,7 +55,6 @@ from homebase.db import Database
 from homebase.mcp_audit import AuditLog
 from homebase.mcp_tools import McpTool, ToolContext, load_tools
 from homebase.notes import NotesStore
-from homebase.oauth import APPROVALS, OAUTH, TAILNET_NETS, OAuthServer, add_oauth_routes
 from homebase.ratelimit import SlidingWindowLimiter, client_ip, too_many
 
 log = logging.getLogger("homebase.mcp")
@@ -69,6 +69,9 @@ TOKEN_LIMITER = web.AppKey("mcp_token_limiter", SlidingWindowLimiter)
 IP_LIMITER = web.AppKey("mcp_ip_limiter", SlidingWindowLimiter)
 AUTH_LIMITER = web.AppKey("mcp_auth_limiter", SlidingWindowLimiter)
 MCP_CFG = web.AppKey("mcp_cfg", Config)
+MCP_DB = web.AppKey("mcp_db", Database)
+API_TOKENS = web.AppKey("mcp_api_tokens", ApiTokenChecker)
+APPROVALS = web.AppKey("mcp_approvals", ApprovalStore)
 AUTH_PATHS = frozenset({"/register", "/token", "/authorize"})
 SOCKET_PATHS = frozenset({"/mcp", "/egress/check"})
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -203,32 +206,62 @@ def peer_uid(request: web.Request) -> int | None:
 
 
 def request_door(request: web.Request) -> str:
-    """The door a request came through: funnel (Tailscale Funnel marks its requests), tailnet (a
-    tailnet client address, forwarded by `tailscale serve`), loopback (a direct local connection with
-    no forwarded address), or unknown."""
-    if request.headers.get("Tailscale-Funnel-Request"):
-        return "funnel"
+    """The door a request came through: the first plugin door whose resolver claims it (e.g. a
+    tailnet or a public tunnel), else loopback (a direct local connection with no forwarded
+    address), else unknown."""
+    for name, (_description, resolver) in plugins.active().doors.items():
+        if resolver(request):
+            return name
     try:
         addr = ipaddress.ip_address(client_ip(request))
     except ValueError:
         return "unknown"
-    if any(addr in net for net in TAILNET_NETS):
-        return "tailnet"
     if addr.is_loopback and not request.headers.get("X-Forwarded-For", "").strip():
         return "loopback"
     return "unknown"
+
+
+def bearer_identity(request: web.Request) -> str | None:
+    """Who a valid bearer token belongs to: 'api:<name>' for an agent token, whatever a plugin's
+    bearer resolver returns (e.g. 'oauth:<client id>'), or None."""
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
+        return None
+    name = request.app[API_TOKENS].check(token)
+    if name is not None:
+        return f"api:{name}"
+    for resolve in plugins.active().bearers:
+        who = resolve(request, token)
+        if who:
+            return who
+    return None
+
+
+def unauthorized(request: web.Request) -> web.Response:
+    custom = plugins.active().mcp_unauthorized
+    return custom(request) if custom is not None else plain_unauthorized(request)
+
+
+def plain_unauthorized(request: web.Request) -> web.Response:
+    challenge = "Bearer" + (' error="invalid_token"' if request.headers.get("Authorization") else "")
+    return web.json_response(
+        {"error": "unauthorized", "error_description": "An agent token is required (homebase-admin mcp-token create)."},
+        status=401,
+        headers={"WWW-Authenticate": challenge, "Cache-Control": "no-store"},
+    )
 
 
 async def check_caller(request: web.Request) -> tuple[str, Agent, str, str] | web.Response:
     """Authenticate a /mcp request and check it against its agent's binding. Returns (who, agent,
     door, ip), or the response to send instead: 401 without a valid token, 403 from outside the
     binding (unless the agent is on honor, which allows it and logs it)."""
-    server = request.app[OAUTH]
+    db = request.app[MCP_DB]
     uid = peer_uid(request)
     if uid is not None:
         # Socket door: the kernel names the caller. Any Authorization header is ignored, so a
         # copied token can't make one Unix user pose as another agent here.
-        name = uid_agent(server.db, uid)
+        name = uid_agent(db, uid)
         if name is None:
             log.warning("mcp request over the socket from unmapped uid %s refused", uid)
             return web.json_response({
@@ -238,11 +271,11 @@ async def check_caller(request: web.Request) -> tuple[str, Agent, str, str] | we
             }, status=403)
         who, door, ip = f"unix:{name}", "socket", f"uid {uid}"
     else:
-        who = server.bearer_identity(request)
+        who = bearer_identity(request)
         if who is None:
-            return server.unauthorized(request)
+            return unauthorized(request)
         name, door, ip = agent_name(who), request_door(request), client_ip(request)
-    agent = load_agent(server.db, name)
+    agent = load_agent(db, name)
     problem = "it has no agent profile" if agent is None else agent.binding_problem(door, ip)
     if problem is not None:
         allowed = agent is not None and agent.honor
@@ -264,7 +297,6 @@ async def check_caller(request: web.Request) -> tuple[str, Agent, str, str] | we
 
 
 async def mcp_post(request: web.Request) -> web.Response:
-    server = request.app[OAUTH]
     checked = await check_caller(request)
     if isinstance(checked, web.Response):
         return checked
@@ -274,7 +306,7 @@ async def mcp_post(request: web.Request) -> web.Response:
         log.warning("rate limited %s on /mcp", who)
         return too_many(retry, "requests for this token")
     origin = request.headers.get("Origin")
-    if origin and origin != server.issuer:
+    if origin and origin != request.app[MCP_CFG].mcp_public_url.rstrip("/"):
         return web.json_response({"error": "origin not allowed"}, status=403)
     try:
         message = await request.json()
@@ -337,11 +369,13 @@ PUBLIC_CSP = (
 
 def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore | None = None) -> web.Application:
     if not cfg.mcp_enabled:
-        raise ValueError("MCP needs HOMEBASE_MCP_PUBLIC_URL and HOMEBASE_MCP_OWNER_LOGIN")
-    public_host = urlparse(cfg.mcp_public_url).netloc.lower()
-    # Extra hosts are private doors (tailnet-only `tailscale serve`, loopback for agents on
-    # homebox). They serve /mcp only, with the same bearer tokens; OAuth stays on the public host.
-    private_hosts = frozenset(h.lower() for h in cfg.mcp_extra_hosts) - {public_host}
+        raise ValueError("The MCP server is off; set HOMEBASE_MCP=1 to turn it on")
+    registry = plugins.load(cfg.plugins, activate=True)
+    public_host = urlparse(cfg.mcp_public_url).netloc.lower() if cfg.mcp_public_url else ""
+    # Extra hosts are private doors (this machine, or a private network in front of it). They serve
+    # /mcp only, with the same bearer tokens; anything else a plugin adds stays on the public host.
+    local = {f"127.0.0.1:{cfg.mcp_port}", f"localhost:{cfg.mcp_port}"}
+    private_hosts = frozenset({*(h.lower() for h in cfg.mcp_extra_hosts), *local}) - {public_host}
     alias_hosts = frozenset(h.lower() for h in cfg.mcp_alias_hosts) - {public_host}
 
     @web.middleware
@@ -355,17 +389,23 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
         host = request.host.lower()
         if uid is not None:
             # Socket door: local callers identified by uid; Host means nothing here.
+            kind = "socket"
             if request.path not in SOCKET_PATHS:
                 raise web.HTTPNotFound(text="not found")
         elif host in alias_hosts:
+            kind = "alias"
             if request.path != "/mcp":
                 raise web.HTTPNotFound(text="not found")
-        elif host != public_host:
+        elif public_host and host == public_host:
+            kind = "public"
+        else:
+            kind = "private"
             if host not in private_hosts:
                 raise web.HTTPForbidden(text="unknown host")
-            if request.path != "/mcp" or request.headers.get("Tailscale-Funnel-Request"):
-                # Funnel (public internet) traffic cannot use a private door by forging Host.
+            if request.path != "/mcp":
                 raise web.HTTPNotFound(text="not found")
+        for guard_check in registry.mcp_guards:
+            guard_check(request, kind)
         ip = f"uid {uid}" if uid is not None else client_ip(request)
         retry = request.app[IP_LIMITER].hit(ip)
         if retry is None and request.path in AUTH_PATHS:
@@ -382,20 +422,19 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
         return response
 
     app = web.Application(middlewares=[guard])
-    app[OAUTH] = OAuthServer(db, cfg.mcp_public_url, cfg.mcp_owner_login, cfg.approvals_url)
+    app[MCP_DB] = db
+    app[API_TOKENS] = ApiTokenChecker(db)
     app[APPROVALS] = ApprovalStore(db)
     app[NOTES_STORE] = notes
     app[BOARD_STORE] = board or BoardStore(db)
     app[USAGE] = AgentUsage(db)
     app[WRITE_LIMITER] = SlidingWindowLimiter(cfg.board_rate_posts_per_min)
     app[MCP_CFG] = cfg
-    registry = plugins.load(cfg.plugins, activate=True)
     app[MCP_TOOLS] = load_tools(registry)
     app[AUDIT] = AuditLog(cfg.mcp_audit_log, cfg.mcp_audit_max_bytes) if cfg.mcp_audit_log else None
     app[TOKEN_LIMITER] = SlidingWindowLimiter(cfg.mcp_rate_token_per_min)
     app[IP_LIMITER] = SlidingWindowLimiter(cfg.mcp_rate_ip_per_min)
     app[AUTH_LIMITER] = SlidingWindowLimiter(cfg.mcp_rate_auth_per_min)
-    add_oauth_routes(app)
     app.add_routes(
         [
             web.post("/mcp", mcp_post),

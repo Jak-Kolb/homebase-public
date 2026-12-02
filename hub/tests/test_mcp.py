@@ -12,7 +12,7 @@ from homebase.config import Config
 from homebase.db import Database
 from homebase.mcp_server import make_mcp_app
 from homebase.notes import NotesStore
-from homebase.oauth import APPROVALS, pkce_s256, revoke_all
+from homebase.owner_plugin.oauth import APPROVALS, pkce_s256, revoke_all
 
 PUBLIC = "https://notes.example.test:10000"
 HOST = {"Host": "notes.example.test:10000"}

@@ -88,6 +88,7 @@ class Config:
     tls_proxy_protocol: bool = False
     notes_dir: Path | None = None
     mcp_public_url: str | None = None
+    mcp_on: bool = False
     mcp_bind: str = "127.0.0.1"
     mcp_port: int = 8811
     mcp_owner_login: str | None = None
@@ -149,6 +150,7 @@ class Config:
             tls_proxy_protocol=_env_flag("HOMEBASE_TLS_PROXY_PROTOCOL"),
             notes_dir=_optional_path_from_env("HOMEBASE_NOTES_DIR"),
             mcp_public_url=os.environ.get("HOMEBASE_MCP_PUBLIC_URL", "").strip().rstrip("/") or None,
+            mcp_on=_env_flag("HOMEBASE_MCP"),
             mcp_bind=os.environ.get("HOMEBASE_MCP_BIND", "127.0.0.1"),
             mcp_port=int(os.environ.get("HOMEBASE_MCP_PORT", "8811")),
             mcp_owner_login=os.environ.get("HOMEBASE_MCP_OWNER_LOGIN", "").strip() or None,
@@ -195,5 +197,5 @@ class Config:
 
     @property
     def mcp_enabled(self) -> bool:
-        """The public MCP listener runs only with both a public URL and an owner login."""
-        return bool(self.mcp_public_url and self.mcp_owner_login)
+        """The MCP server is off unless HOMEBASE_MCP=1 (or a public MCP URL is configured)."""
+        return self.mcp_on or bool(self.mcp_public_url)

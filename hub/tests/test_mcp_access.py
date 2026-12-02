@@ -141,7 +141,7 @@ async def test_binding_refuses_other_doors_and_ips(mcp, env, caplog):
     assert "homebase-admin mcp-token bind claude-homebox" in body["error_description"]
     funnel = await rpc(mcp, token, "tools/list", host=FUNNEL)
     assert funnel.status == 403
-    assert "it came through the funnel door; claude-homebox may use: tailnet loopback" in (await funnel.json())["error_description"]
+    assert "it came through the funnel door; claude-homebox may use: loopback tailnet" in (await funnel.json())["error_description"]
     assert (await mcp.get("/mcp", headers={**FUNNEL, "Authorization": f"Bearer {token}"})).status == 403
     refusals = [e for e in audit_entries(cfg) if e.get("event") == "outside_binding"]
     assert [(e["door"], e["ip"], e["outcome"]) for e in refusals] == [
@@ -265,7 +265,7 @@ def test_admin_cli_manages_profiles(tmp_path, monkeypatch, capsys):
     assert run_cli("list") == 0
     listing = capsys.readouterr().out.splitlines()
     assert listing[0].split() == ["name", "kind", "scopes", "doors", "IPs", "honor", "last", "used", "last", "IP"]
-    assert listing[1].split() == ["claude-ai", "oauth", "notes:read", "board:read", "tailnet", "funnel", "any", "off", "never", "-"]
+    assert listing[1].split() == ["claude-ai", "oauth", "notes:read", "board:read", "funnel", "tailnet", "any", "off", "never", "-"]
     assert listing[2].split() == ["claude-mac", "token", "all", "tailnet", "100.64.0.20", "off", "never", "-"]
     assert out.read_text().strip() not in "\n".join(listing)
     assert run_cli("create", "claude-ai", "--out", str(tmp_path / "s" / "x.token")) == 1

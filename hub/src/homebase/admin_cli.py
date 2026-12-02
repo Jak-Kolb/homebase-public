@@ -13,6 +13,7 @@ from pathlib import Path
 
 from homebase import plugins
 from homebase.api_tokens import (
+    revoke_oauth,
     DOORS,
     OAUTH_PROFILE,
     SCOPES,
@@ -36,7 +37,6 @@ from homebase.auth import Auth, AuthError
 from homebase.board import BoardStore
 from homebase.config import Config
 from homebase.db import Database
-from homebase.oauth import revoke_all
 
 
 def _auth() -> tuple[Auth, Config, Database]:
@@ -131,7 +131,7 @@ def cmd_make_admin(args: argparse.Namespace) -> int:
 def cmd_mcp_revoke(args: argparse.Namespace) -> int:
     _, _, db = _auth()
     try:
-        clients, tokens = revoke_all(db)
+        clients, tokens = revoke_oauth(db)
         api = revoke_all_api(db) if args.all else 0
     finally:
         db.close()

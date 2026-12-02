@@ -25,7 +25,7 @@ from homebase.config import Config
 from homebase.db import Database
 from homebase.mcp_server import make_mcp_app
 from homebase.notes import NotesStore
-from homebase.oauth import revoke_all
+from homebase.owner_plugin.oauth import revoke_all
 from homebase.ratelimit import SlidingWindowLimiter
 
 PUBLIC = "https://notes.example.test:10000"

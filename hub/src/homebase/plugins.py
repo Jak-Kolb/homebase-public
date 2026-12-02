@@ -50,6 +50,9 @@ class Registry:
     doors: dict[str, tuple[str, Callable]] = field(default_factory=dict)
     bearers: list[Callable] = field(default_factory=list)
     peer_identities: list[Callable] = field(default_factory=list)
+    mcp_guards: list[Callable] = field(default_factory=list)
+    mcp_unauthorized: Callable | None = None
+    new_token_doors: tuple[str, ...] | None = None
     startup: list[Callable] = field(default_factory=list)
     mcp_startup: list[Callable] = field(default_factory=list)
 
@@ -79,6 +82,20 @@ class Registry:
 
     def add_peer_identity(self, fn: Callable) -> None:
         self.peer_identities.append(fn)
+
+    def add_mcp_guard(self, fn: Callable) -> None:
+        """fn(request, host_kind) runs on every MCP request after the Host check (host_kind: public,
+        private, alias or socket) and may raise an aiohttp HTTP error to refuse it."""
+        self.mcp_guards.append(fn)
+
+    def set_mcp_unauthorized(self, fn: Callable) -> None:
+        """fn(request) builds the 401 for an MCP request without a valid token (e.g. an OAuth
+        challenge). Without one, a plain Bearer challenge is sent."""
+        self.mcp_unauthorized = fn
+
+    def set_new_token_doors(self, doors: tuple[str, ...]) -> None:
+        """The doors a newly created agent token may use (core default: loopback)."""
+        self.new_token_doors = tuple(doors)
 
     def on_startup(self, fn: Callable) -> None:
         self.startup.append(fn)
