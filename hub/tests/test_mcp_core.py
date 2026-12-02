@@ -41,3 +41,18 @@ async def test_core_mcp_tokens_local_door_and_plain_challenge(tmp_path, aiohttp_
     assert names == {"list_subjects", "search_notes", "get_note"}
     assert (await client.get("/.well-known/oauth-authorization-server", headers={"Host": LOCAL})).status == 404
     assert (await rpc(client, token, "ping", host="evil.example:8811")).status == 403
+
+
+async def test_owner_instructions_are_the_last_layer(tmp_path, aiohttp_client):
+    own = tmp_path / "agents.md"
+    own.write_text("Always reply in one paragraph.")
+    cfg = replace(core_cfg(tmp_path), agent_instructions_file=own)
+    db = Database(cfg.db_path)
+    client = await aiohttp_client(make_mcp_app(cfg, db, NotesStore(cfg.notes_root, cfg.notes_cache_dir)))
+    token = create_token(db, "agent-two")
+    init = (await (await rpc(client, token, "initialize")).json())["result"]["instructions"]
+    assert init.index("homebase notes is a library") < init.index("From the owner of this hub:")
+    assert init.rstrip().endswith("Always reply in one paragraph.")
+    own.write_text("Use bullet points.")  # read fresh on the next connect
+    init = (await (await rpc(client, token, "initialize")).json())["result"]["instructions"]
+    assert init.rstrip().endswith("Use bullet points.")

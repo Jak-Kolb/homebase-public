@@ -104,9 +104,29 @@ INSTRUCTIONS = (
 )
 
 
-def instructions(agent: Agent) -> str:
+OWNER_INSTRUCTIONS_MAX = 8000
+
+
+def owner_instructions(cfg: Config | None) -> str:
+    """The owner's layer (HOMEBASE_AGENT_INSTRUCTIONS), read fresh so edits apply on the next connect."""
+    path = cfg.agent_instructions_file if cfg is not None else None
+    if path is None:
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        log.warning("agent instructions file %s can't be read", path)
+        return ""
+    return text[:OWNER_INSTRUCTIONS_MAX]
+
+
+def instructions(agent: Agent, cfg: Config | None = None) -> str:
+    """Three layers: the core's per-scope rules, each plugin's, then the owner's own text."""
     pairs = [*INSTRUCTIONS, *plugins.active().instructions]
     parts = [text for scope, text in pairs if scope in agent.scopes]
+    own = owner_instructions(cfg)
+    if parts and own:
+        parts.append("From the owner of this hub:\n" + own)
     if not parts:
         return (
             f"{agent.name} has no tool scopes yet. The owner grants them with: "
@@ -135,7 +155,7 @@ async def dispatch(
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": SERVER_INFO,
-            "instructions": instructions(agent),
+            "instructions": instructions(agent, app.get(MCP_CFG)),
         }
     if method == "ping":
         return {}

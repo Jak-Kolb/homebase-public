@@ -770,3 +770,9 @@ button.toggle { margin: 8px 0 0; padding: 4px 0; }
 .access-table td:first-child, .access-table th:first-child { text-align: left; }
 .wrap-row { flex-wrap: wrap; gap: .8rem; margin: .5rem 0 1rem; }
 ul.plain { list-style: none; padding: 0; }
+
+/* First-run card */
+.firstrun { border: 1px solid var(--border, #ddd); border-radius: 8px; padding: .8rem 1.2rem; margin: 0 0 1.5rem; }
+.firstrun li { margin: .3rem 0; list-style: none; }
+.firstrun li.done { opacity: .7; }
+.firstrun li.optional { font-size: .92em; opacity: .85; }

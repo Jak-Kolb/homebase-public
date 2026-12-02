@@ -161,6 +161,56 @@ def render(template: str, **ctx: str) -> str:
 # --------------------------------------------------------------------------- pages
 
 
+SAMPLES_SUBJECT = "Sample"
+
+
+def samples_dir(cfg: Config) -> Path:
+    return cfg.repo_root.parent / "examples" / "materials"
+
+
+def first_run_card(request: web.Request, user: User) -> str:
+    """The admin's checklist on the home page until it is dismissed (in the browser) or done."""
+    if not user.is_admin:
+        return ""
+    cfg = request.app[CFG]
+    has_files = bool(request.app[NOTES].notes())
+    has_model = bool(cfg.llm_url and cfg.llm_model)
+    def row(done: bool, text: str) -> str:
+        return f"<li class='{'done' if done else 'todo'}'>{'✓' if done else '○'} {text}</li>"
+    samples = (" or <button type='button' class='secondary' id='addSamples'>add sample materials</button>"
+               if samples_dir(cfg).is_dir() and not has_files else "")
+    ask = ("Ask a question about it: open Materials and use the Ask panel." if has_model
+           else "Ask a question about it: first set a model (HOMEBASE_LLM_URL and HOMEBASE_LLM_MODEL, "
+                "or run ./setup again), then use the Ask panel on Materials.")
+    return (
+        "<section class='firstrun' id='firstRun' hidden>"
+        "<h2>Getting started</h2><ol>"
+        + row(has_files, f"Upload your first file on <a href='/notes'>Materials</a>{samples}.")
+        + row(False, ask)
+        + "<li class='optional'>Optional: add a study tool (a folder with a tool.toml; see docs/study-tools.md).</li>"
+        "<li class='optional'>Optional: let agents read your notes or post to the <a href='/board'>Board</a> "
+        "(docs/agents.md).</li></ol>"
+        "<button type='button' class='text' id='dismissFirstRun'>Hide this</button></section>"
+        "<script src='/static/firstrun.js'></script>"
+    )
+
+
+async def api_notes_samples(request: web.Request) -> web.Response:
+    """Copy the sample materials into the library (admin; files that exist are left alone)."""
+    require_admin(request)
+    src = samples_dir(request.app[CFG])
+    store = request.app[NOTES]
+    added = []
+    for f in sorted(src.glob("*.md")) if src.is_dir() else []:
+        if f.name.lower() == "readme.md":
+            continue
+        rel = f"{SAMPLES_SUBJECT}/{f.name}"
+        if not (store.root / rel).exists():
+            await asyncio.to_thread(store.save_text, rel, f.read_text(encoding="utf-8"))
+            added.append(rel)
+    return web.json_response({"ok": True, "added": added})
+
+
 async def page_home(request: web.Request) -> web.StreamResponse:
     user = current_user(request)
     if user is None:
@@ -187,6 +237,7 @@ async def page_home(request: web.Request) -> web.StreamResponse:
         admin=" <span class='pill'>admin</span>" if user.is_admin else "",
         materials=materials_nav(user),
         cards="\n".join(cards),
+        firstrun=first_run_card(request, user),
     )
     return web.Response(text=body, content_type="text/html")
 
@@ -1065,6 +1116,7 @@ def make_app(config: Config | None = None) -> web.Application:
             web.post("/api/notes/annotations", api_annotations_create),
             web.patch("/api/notes/annotations/{ann_id}", api_annotations_update),
             web.delete("/api/notes/annotations/{ann_id}", api_annotations_delete),
+            web.post("/api/notes/samples", api_notes_samples),
             web.get("/access", page_access),
             web.get("/api/access", api_access),
             web.patch("/api/access/{username}", api_access_update),
