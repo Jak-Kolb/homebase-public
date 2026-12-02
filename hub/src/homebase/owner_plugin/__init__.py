@@ -11,7 +11,7 @@ import ipaddress
 
 from aiohttp import web
 
-from homebase.owner_plugin import oauth
+from homebase.owner_plugin import oauth, tls
 from homebase.mcp_tools import b2t, duet, llm, ops
 from homebase.ratelimit import client_ip
 
@@ -75,6 +75,8 @@ def register(reg) -> None:
     reg.on_mcp_startup(_oauth_setup)
     reg.add_bearer(_oauth_bearer)
     reg.set_mcp_unauthorized(_oauth_unauthorized)
+    reg.add_web_guard(tls.redirect_guard)
+    reg.add_sites(tls.start_tls_site)
 
 
 INSTRUCTIONS_B2T = ("B2T research (Jak's brain-to-text project on homebox): list_runs, get_run_summary, compare_runs, get_registry "

@@ -53,6 +53,8 @@ class Registry:
     mcp_guards: list[Callable] = field(default_factory=list)
     mcp_unauthorized: Callable | None = None
     new_token_doors: tuple[str, ...] | None = None
+    web_guards: list[Callable] = field(default_factory=list)
+    sites: list[Callable] = field(default_factory=list)
     startup: list[Callable] = field(default_factory=list)
     mcp_startup: list[Callable] = field(default_factory=list)
 
@@ -96,6 +98,16 @@ class Registry:
     def set_new_token_doors(self, doors: tuple[str, ...]) -> None:
         """The doors a newly created agent token may use (core default: loopback)."""
         self.new_token_doors = tuple(doors)
+
+    def add_web_guard(self, fn: Callable) -> None:
+        """fn(request, cfg) runs on every web request after the Host check; it may raise an aiohttp
+        HTTP exception (e.g. a redirect)."""
+        self.web_guards.append(fn)
+
+    def add_sites(self, fn: Callable) -> None:
+        """async fn(runner, cfg) -> list of URLs: start extra listeners for the web app (e.g. TLS)
+        when the hub is run with the homebase command."""
+        self.sites.append(fn)
 
     def on_startup(self, fn: Callable) -> None:
         self.startup.append(fn)

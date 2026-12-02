@@ -8,14 +8,8 @@ from types import SimpleNamespace
 from aiohttp import web
 
 from homebase.config import COOKIE_NAME, Config
-from homebase.server import (
-    https_redirect_location,
-    make_app,
-    make_ssl_context,
-    origin_ok,
-    set_session_cookie,
-    tls_listen_host,
-)
+from homebase.owner_plugin.tls import https_redirect_location, make_ssl_context, tls_listen_host
+from homebase.server import make_app, origin_ok, set_session_cookie
 
 
 def _cfg(data_dir: Path, tools_dir: Path, **overrides) -> Config:

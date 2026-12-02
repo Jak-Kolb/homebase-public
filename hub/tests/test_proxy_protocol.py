@@ -10,14 +10,15 @@ import pytest
 from aiohttp import web
 
 from homebase.config import Config
-from homebase.proxy_protocol import (
+from homebase.owner_plugin.proxy_protocol import (
     PROXY_V1_MAX,
     ProxyProtocolTLSSite,
     is_trusted_proxy_peer,
     parse_proxy_v1_line,
     split_proxy_preamble,
 )
-from homebase.server import make_app, make_ssl_context
+from homebase.owner_plugin.tls import make_ssl_context
+from homebase.server import make_app
 
 
 def test_parse_proxy_v1_tcp4() -> None:

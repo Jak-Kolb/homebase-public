@@ -6,8 +6,6 @@ import json
 import asyncio
 import logging
 import os
-import signal
-import ssl
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -32,7 +30,6 @@ from homebase.chat import (
     setup_chat,
 )
 from homebase.config import COOKIE_NAME, Config
-from homebase.proxy_protocol import ProxyProtocolTLSSite
 from homebase.ratelimit import PathOnlyAccessLogger
 from homebase.db import Database
 from homebase.notes import (
@@ -107,58 +104,6 @@ def origin_ok(request: web.Request) -> bool:
     if not origin:
         return False
     return origin == f"{request.scheme}://{request.host}"
-
-
-def host_header_port(request: web.Request) -> int | None:
-    host = request.host
-    if host.startswith("[") and "]" in host:
-        rest = host[host.index("]") + 1 :]
-        if rest.startswith(":"):
-            try:
-                return int(rest[1:])
-            except ValueError:
-                return None
-        return None
-    if host.count(":") == 1:
-        _, maybe_port = host.rsplit(":", 1)
-        if maybe_port.isdigit():
-            return int(maybe_port)
-    return None
-
-
-def https_redirect_location(request: web.Request, cfg: Config) -> str | None:
-    """Return a 308 Location if this plain-HTTP request should move to HTTPS.
-
-    Redirects are opt-in (cert and key must be configured) and apply only to
-    hostnames in cfg.tls_hostnames on the default HTTP port (missing or 80).
-    Requests by IP, homebox names, or extra ports such as 8080 stay on HTTP.
-    """
-    if not cfg.tls_enabled:
-        return None
-    if request.secure or request.scheme == "https":
-        return None
-    host = hostname_of(request)
-    if host not in cfg.tls_hostnames:
-        return None
-    port = host_header_port(request)
-    if port is not None and port != 80:
-        return None
-    path = request.rel_url.path_qs
-    if not path.startswith("/"):
-        path = "/" + path
-    return f"https://{host}{path}"
-
-
-def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
-    return ctx
-
-
-def tls_listen_host(cfg: Config, http_host: str) -> str:
-    """Address for the HTTPS listener; defaults to the HTTP bind host."""
-    return cfg.tls_bind or http_host
 
 
 def safe_next(value: str | None) -> str:
@@ -951,9 +896,8 @@ def make_app(config: Config | None = None) -> web.Application:
     ) -> web.StreamResponse:
         if hostname_of(request) not in cfg.allowed_hosts:
             raise web.HTTPForbidden(text="unknown host")
-        redirect_to = https_redirect_location(request, cfg)
-        if redirect_to is not None:
-            raise web.HTTPPermanentRedirect(location=redirect_to)
+        for guard_check in plugins.active().web_guards:
+            guard_check(request, cfg)
         method = request.method.upper()
         upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
         if method not in ("GET", "HEAD", "OPTIONS") or upgrade:
@@ -1078,23 +1022,18 @@ def main(argv: list[str] | None = None) -> None:
     extra = [int(p) for p in os.environ.get("HOMEBASE_EXTRA_PORTS", "").split(",") if p.strip()]
     ports = [port, *(p for p in extra if p != port)]
     urls = [f"http://{host}:{p}/" for p in ports]
-    ssl_ctx = None
-    if cfg.tls_enabled:
-        ssl_ctx = make_ssl_context(cfg.tls_cert, cfg.tls_key)
-        tls_host = tls_listen_host(cfg, host)
-        urls.append(f"https://{tls_host}:{cfg.tls_port}/")
+    registry = plugins.active()
     mcp_app = None
     if cfg.mcp_enabled:
         from homebase.mcp_server import make_mcp_app
 
         mcp_app = make_mcp_app(cfg, app[DB], app[NOTES], app[BOARD])
-        urls.append(f"http://{cfg.mcp_bind}:{cfg.mcp_port}/mcp (MCP, public as {cfg.mcp_public_url}/mcp)")
+        public = f", public as {cfg.mcp_public_url}/mcp" if cfg.mcp_public_url else ""
+        urls.append(f"http://{cfg.mcp_bind}:{cfg.mcp_port}/mcp (MCP{public})")
         if cfg.mcp_socket is not None:
             urls.append(f"unix:{cfg.mcp_socket} (MCP socket door)")
-    elif cfg.mcp_public_url:
-        log.warning("HOMEBASE_MCP_PUBLIC_URL is set without HOMEBASE_MCP_OWNER_LOGIN; MCP stays off")
     log.info("homebase listening on %s (data=%s)", ", ".join(urls), cfg.data_dir)
-    if ssl_ctx is None and len(ports) == 1 and mcp_app is None:
+    if not registry.sites and len(ports) == 1 and mcp_app is None:
         web.run_app(app, host=host, port=port, print=None, access_log_class=PathOnlyAccessLogger)
         return
 
@@ -1103,24 +1042,9 @@ def main(argv: list[str] | None = None) -> None:
         await runner.setup()
         for p in ports:
             await web.TCPSite(runner, host, p).start()
-        if ssl_ctx is not None:
-            if cfg.tls_proxy_protocol:
-                await ProxyProtocolTLSSite(runner, tls_host, cfg.tls_port, ssl_ctx).start()
-            else:
-                await web.TCPSite(runner, tls_host, cfg.tls_port, ssl_context=ssl_ctx).start()
-            loop = asyncio.get_running_loop()
-
-            def _reload_cert() -> None:
-                try:
-                    ssl_ctx.load_cert_chain(certfile=str(cfg.tls_cert), keyfile=str(cfg.tls_key))
-                    log.info("reloaded TLS certificate from %s", cfg.tls_cert)
-                except Exception:
-                    log.exception("failed to reload TLS certificate")
-
-            try:
-                loop.add_signal_handler(signal.SIGHUP, _reload_cert)
-            except (NotImplementedError, RuntimeError):
-                log.warning("SIGHUP cert reload is not available on this platform")
+        for start_sites in registry.sites:
+            for url in await start_sites(runner, cfg):
+                log.info("homebase also listening on %s", url)
         mcp_runner = None
         if mcp_app is not None:
             mcp_runner = web.AppRunner(mcp_app, access_log_class=PathOnlyAccessLogger)
