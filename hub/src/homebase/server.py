@@ -569,7 +569,9 @@ async def api_notes_raw(request: web.Request) -> web.StreamResponse:
         raise web.HTTPNotFound(text="No note at that path.")
     download = request.query.get("download", "").lower() in {"1", "true", "yes"}
     kind = kind_of(path.suffix) or ""
-    inline = (not download) and kind in {"pdf", "image", "md", "txt", "code", "json", "csv"}
+    # Uploaded markup (SVG, HTML, XML) is never shown inline on this origin, only downloaded.
+    markup = path.suffix.lower() in {".svg", ".svgz", ".html", ".htm", ".xhtml", ".xml"}
+    inline = (not download) and not markup and kind in {"pdf", "image", "md", "txt", "code", "json", "csv"}
     headers = {
         "Content-Type": content_type(path),
         "Content-Disposition": content_disposition(path.name, download=not inline),

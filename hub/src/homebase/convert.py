@@ -6,6 +6,10 @@ writes derived text under the notes cache directory.
 
 from __future__ import annotations
 
+import sys
+
+import os
+
 import csv
 import hashlib
 import io
@@ -23,6 +27,12 @@ log = logging.getLogger("homebase.convert")
 MAX_TABLE_ROWS = 200
 MAX_TABLE_COLS = 40
 MAX_TEXT_CHARS = 400_000
+# Limits against hostile or huge uploads (decompression bombs, endless documents).
+MAX_PDF_PAGES = 2000
+MAX_OCR_PAGES = 300
+MAX_UNZIPPED_BYTES = 512 * 1024 * 1024  # .docx/.xlsx/.pptx are zip files
+MAX_IMAGE_PIXELS = 80_000_000
+OFFICE_ZIPS = {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
 MIN_PAGE_CHARS = 40
 PDF_OCR_SCALE = 2.0  # ~144 DPI; enough for OCR, cheap on CPU
 
@@ -299,7 +309,10 @@ def convert_path(path: Path, rel: str, cache_dir: Path) -> IndexResult:
     kind = kind_of(suffix) or "file"
     title = path.stem
     try:
-        result = _convert_uncached(path, rel, kind, title)
+        if kind not in {"md", "txt"} and isolated_conversion():
+            result = convert_isolated(path, rel, kind, title)
+        else:
+            result = _convert_uncached(path, rel, kind, title)
     except ConvertError as exc:
         result = IndexResult(status="failed", error=str(exc), title=title)
     except Exception as exc:
@@ -313,8 +326,24 @@ def convert_path(path: Path, rel: str, cache_dir: Path) -> IndexResult:
     return result
 
 
+def check_zip_size(path: Path) -> None:
+    """Refuse an Office file whose contents would unpack beyond MAX_UNZIPPED_BYTES (a zip bomb)."""
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(path) as zf:
+            total = sum(info.file_size for info in zf.infolist())
+    except zipfile.BadZipFile as exc:
+        raise ConvertError("This file is damaged (not a valid Office document).") from exc
+    if total > MAX_UNZIPPED_BYTES:
+        raise ConvertError(f"This file unpacks to {total // (1024 * 1024)} MB, more than the "
+                           f"{MAX_UNZIPPED_BYTES // (1024 * 1024)} MB limit.")
+
+
 def _convert_uncached(path: Path, rel: str, kind: str, title: str) -> IndexResult:
     suffix = path.suffix.lower()
+    if suffix in OFFICE_ZIPS:
+        check_zip_size(path)
     if kind in {"md", "txt"}:
         text = _read_text(path)
         heading = _first_heading(text) or title
@@ -344,6 +373,70 @@ def _convert_uncached(path: Path, rel: str, kind: str, title: str) -> IndexResul
     if kind in {"json", "code"}:
         return _plain(path, rel, kind, title)
     raise ConvertError("This file type isn't supported.")
+
+
+# --------------------------------------------------------------------------- isolation
+
+CONVERT_TIMEOUT_SEC = 300
+_NETNS: bool | None = None
+
+
+def isolated_conversion() -> bool:
+    """Parse uploads in a separate process (default). HOMEBASE_CONVERT_IN_PROCESS=1 turns it off."""
+    return os.environ.get("HOMEBASE_CONVERT_IN_PROCESS", "").strip().lower() not in ("1", "true", "yes")
+
+
+def _netns_available() -> bool:
+    """Whether `unshare -rn` (an unprivileged user + network namespace) works here."""
+    global _NETNS
+    if _NETNS is None:
+        try:
+            _NETNS = shutil.which("unshare") is not None and subprocess.run(
+                ["unshare", "-rn", "true"], capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _NETNS = False
+    return _NETNS
+
+
+def _limits() -> None:  # runs in the child before exec
+    import resource
+
+    # No address-space limit: native parsers and OCR reserve large virtual ranges for threads and
+    # fail under one. Instead the kernel's out-of-memory killer picks this process first, so a
+    # memory blow-up takes the converter, never the hub.
+    try:
+        with open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write("1000")
+    except OSError:
+        pass
+    resource.setrlimit(resource.RLIMIT_CPU, (CONVERT_TIMEOUT_SEC, CONVERT_TIMEOUT_SEC + 5))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024 * 1024, 1024 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.setsid()
+
+
+def convert_isolated(path: Path, rel: str, kind: str, title: str) -> IndexResult:
+    """Run the parsers in a child process: CPU and file-size limits, first in line for the OOM killer, a timeout, no network
+    when `unshare -rn` works, and a minimal environment. A crash or blow-up fails only this file."""
+    cmd = [sys.executable, "-m", "homebase.convert_worker", str(path), rel, kind, title]
+    if _netns_available():
+        cmd = ["unshare", "-rn", *cmd]
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"),
+           "LANG": "C.UTF-8", "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    for key in ("XDG_CACHE_HOME", "TMPDIR"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    try:
+        done = subprocess.run(cmd, capture_output=True, timeout=CONVERT_TIMEOUT_SEC, env=env,
+                              preexec_fn=_limits, cwd=str(path.parent))
+    except subprocess.TimeoutExpired:
+        raise ConvertError(f"This file took more than {CONVERT_TIMEOUT_SEC // 60} minutes to convert.") from None
+    if done.returncode != 0 or not done.stdout:
+        log.warning("isolated conversion of %s ended with %s: %s", path.name, done.returncode,
+                    done.stderr[-300:].decode("utf-8", "replace"))
+        raise ConvertError("Could not convert this file (the converter stopped: too large or damaged).")
+    data = json.loads(done.stdout)
+    return IndexResult(**{k: data.get(k, "") for k in ("status", "markdown", "error", "engine", "title")})
 
 
 def _capped(text: str) -> str:
@@ -455,13 +548,17 @@ def _pdf(path: Path, rel: str, title: str) -> IndexResult:
     except Exception as exc:
         raise ConvertError(f"Could not read this PDF: {exc}") from exc
     used_ocr = False
+    ocr_pages = 0
     parts = [file_header(rel, "pdf", title)]
-    for i in range(page_count):
+    if page_count > MAX_PDF_PAGES:
+        parts.append(f"*(only the first {MAX_PDF_PAGES} of {page_count} pages are indexed)*")
+    for i in range(min(page_count, MAX_PDF_PAGES)):
         try:
             text = (reader.pages[i].extract_text() or "").strip()
         except Exception:
             text = ""
-        if len(text) < MIN_PAGE_CHARS:
+        if len(text) < MIN_PAGE_CHARS and ocr_pages < MAX_OCR_PAGES:
+            ocr_pages += 1
             ocr = _ocr_pdf_page(path, i)
             if ocr:
                 text = ocr
