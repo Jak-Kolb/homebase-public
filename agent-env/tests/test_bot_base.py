@@ -183,6 +183,8 @@ def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeyp
     assert "/usr/local/sbin/homebase-bot-session" in plan.files
     sudoers_mode, sudoers_body = plan.files["/etc/sudoers.d/homebase-bots"]
     assert sudoers_mode == 0o440 and f"{owner} ALL=(root) NOPASSWD: /usr/local/sbin/homebase-bot-session" in sudoers_body
+    active_sudoers = "\n".join(ln for ln in sudoers_body.splitlines() if not ln.lstrip().startswith("#"))
+    assert "use_pty" in active_sudoers and "log_output" not in active_sudoers
     assert ["visudo", "-cf", "/etc/sudoers.d/homebase-bots"] in plan.commands
     hub_mode, hub_env = plan.files["/etc/homebase-bots/hub.env"]
     assert hub_mode == 0o600 and "HOMEBASE_PLUGINS" not in hub_env
@@ -215,8 +217,8 @@ def test_bot_session_helper_enforces_owner_journal_firewall_and_sandbox(tmp_path
     with sqlite3.connect(db_path) as conn:
         conn.execute("""CREATE TABLE managed_bots (
             generation TEXT PRIMARY KEY, profile TEXT UNIQUE, digest TEXT, instance TEXT,
-            name TEXT, uid INTEGER, port INTEGER, state TEXT, mode TEXT)""")
-        conn.execute("INSERT INTO managed_bots VALUES ('" + "a" * 32 + "', 'reviewer', 'd', 'hb1', 'agent-hb1', 41001, 11001, 'ready', 'on-demand')")
+            name TEXT, uid INTEGER, port INTEGER, state TEXT, mode TEXT, adapter TEXT)""")
+        conn.execute("INSERT INTO managed_bots VALUES ('" + "a" * 32 + "', 'reviewer', 'd', 'hb1', 'agent-hb1', 41001, 11001, 'ready', 'on-demand', 'codex')")
     row = mod.load_bot("reviewer", db_path)
     with pytest.raises(mod.SessionError, match="Invalid"):
         mod.load_bot("../bad", db_path)
@@ -227,7 +229,8 @@ def test_bot_session_helper_enforces_owner_journal_firewall_and_sandbox(tmp_path
     home = tmp_path / "homes" / "agent-hb1"
     workspace = home / "runner"
     workspace.mkdir(parents=True)
-    (workspace / "bot.json").write_text(json.dumps({"adapter": "codex"}))
+    # Tampering bot-writable bot.json must NOT affect adapter resolution (read only from root journal).
+    (workspace / "bot.json").write_text(json.dumps({"adapter": "claude"}))
     acct = SimpleNamespace(pw_name="agent-hb1", pw_uid=41001, pw_gid=41001, pw_dir=str(home), pw_gecos="homebase-" + "a" * 32)
     assert mod.verify_identity(row, getpwnam=lambda n: acct) is acct
     bad_acct = SimpleNamespace(**{**acct.__dict__, "pw_gecos": "other"})
@@ -242,26 +245,43 @@ def test_bot_session_helper_enforces_owner_journal_firewall_and_sandbox(tmp_path
     env_dir = tmp_path / "base" / "instances" / "hb1"
     env_dir.mkdir(parents=True)
     env_file = env_dir / "environment"
-    env_file.write_text(f"HOME={home}\nHTTPS_PROXY=http://127.0.0.1:11001\nIGNORED=1\n")
+    env_file.write_text(f"HOME={home}\nHTTPS_PROXY=http://127.0.0.1:11001\n")
     env_file.chmod(0o644)
     with pytest.raises(mod.SessionError, match="permissions"):
-        mod.load_env("hb1", acct, owner_uid=os.getuid())
+        mod.verify_env_file("hb1", owner_uid=os.getuid())
     env_file.chmod(0o600)
-    env = mod.load_env("hb1", acct, term="xterm-256color", owner_uid=os.getuid())
-    assert env["HTTPS_PROXY"] == "http://127.0.0.1:11001" and "IGNORED" not in env
+    assert mod.verify_env_file("hb1", owner_uid=os.getuid()) == env_file
 
-    cmd_cli, cwd = mod.build_command("cli", row, acct, env)
-    assert cwd == workspace
-    assert cmd_cli[0] == "systemd-run" and "--reuid=41001" in cmd_cli and cmd_cli[-1] == "codex"
-    cmd_sh, _ = mod.build_command("sh", row, acct, env)
+    required_props = {
+        "User=agent-hb1", "Group=agent-hb1", f"EnvironmentFile={env_file}",
+        "ProtectSystem=strict", "ProtectHome=yes", f"ReadWritePaths={home}",
+        "SocketBindDeny=any", "NoNewPrivileges=yes", "PrivateTmp=yes", "PrivateIPC=yes",
+        "PrivateDevices=yes", "RestrictSUIDSGID=yes", "RestrictNamespaces=yes",
+        "CapabilityBoundingSet=", "KillMode=control-group",
+        "ExecStartPre=+/usr/sbin/nft list table inet hb1",
+        "ExecStartPre=+/usr/sbin/nft list table inet homebase_agents",
+    }
+    cmd_cli = mod.build_command("cli", row, acct, env_file, term="xterm-256color")
+    assert cmd_cli[:2] == ["systemd-run", "--pty"] and "--scope" not in cmd_cli
+    assert "--unit=homebase-bot-session-hb1" in cmd_cli and cmd_cli[-1] == "codex"
+    assert required_props <= set(cmd_cli)
+    assert any(p.startswith("BindsTo=") and "homebase-bot-policy@hb1.service" in p for p in cmd_cli)
+
+    with pytest.raises(mod.SessionError, match="Root journal"):
+        mod.build_command("cli", {**row, "adapter": ""}, acct, env_file)
+
+    cmd_sh = mod.build_command("sh", row, acct, env_file)
     assert cmd_sh[-3:] == ["/bin/bash", "--noprofile", "--norc"]
-    # attach checks private tmux socket ownership and never uses the default tmux server.
+    assert required_props <= set(cmd_sh)
+
+    # attach verifies private tmux socket ownership and binds lifetime to homebase-bot@hb1.service.
     sock_path = tmp_path / "run" / "homebase-bot-hb1" / "tmux.sock"
     sock_path.parent.mkdir(parents=True)
     sock_path.write_text("")
     with pytest.raises(mod.SessionError, match="ownership"):
-        mod.build_command("attach", row, acct, env)
+        mod.build_command("attach", row, acct, env_file)
     monkeypatch.setattr(Path, "lstat", lambda p: SimpleNamespace(st_mode=0o140600, st_uid=41001) if p == sock_path else os.lstat(p))
-    cmd_attach, _ = mod.build_command("attach", row, acct, env)
+    cmd_attach = mod.build_command("attach", row, acct, env_file)
+    assert required_props <= set(cmd_attach)
+    assert any(p.startswith("BindsTo=") and "homebase-bot@hb1.service" in p for p in cmd_attach)
     assert "tmux" in cmd_attach and str(sock_path) in cmd_attach and "=bot" in cmd_attach
-

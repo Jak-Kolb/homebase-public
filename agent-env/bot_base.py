@@ -99,7 +99,8 @@ WantedBy=multi-user.target
 
 
 SUDOERS_BOTS = """# Written by homebase bot_base (checked with visudo -c). Owner reaches managed bots; nothing else.
-Defaults!/usr/local/sbin/homebase-bot-session use_pty, log_output, iolog_dir=/var/log/sudo-io/homebase-bots
+# Keep use_pty (blocks TIOCSTI), omit log_output so interactive CLI sign-in codes/tokens are never logged.
+Defaults!/usr/local/sbin/homebase-bot-session use_pty
 {owner} ALL=(root) NOPASSWD: /usr/local/sbin/homebase-bot-session
 """
 

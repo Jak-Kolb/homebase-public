@@ -67,6 +67,7 @@ def test_provision_cleanup_retry_and_default_grant(env):
     assert len(host.accounts) == 2
     assert api_tokens.load_agent(db, "first").scopes == {"board:read"}
     first, second = lifecycle.list_managed(db)
+    assert svc.db.execute("SELECT adapter FROM managed_bots WHERE generation=?", (first["generation"],)).fetchone()[0] == "codex"
     with pytest.raises(Refused):
         handle(svc, 9999, {"op": "bot_remove", "generation": first["generation"]})
     with pytest.raises(ValueError):
@@ -82,6 +83,7 @@ def test_timed_permanent_and_restore_are_per_account(env):
     lifecycle.connect(db, [{"handle": h, "adapter": "claude"} for h in ("first", "second")],
                       "", load_tools().values(), call)
     first, second = lifecycle.list_managed(db)
+    assert svc.db.execute("SELECT adapter FROM managed_bots WHERE generation=?", (first["generation"],)).fetchone()[0] == "claude"
     used = set()
     def verify(code):
         if code in used:
@@ -246,6 +248,7 @@ def test_failed_remove_relocks_firewall_and_reconcile_isolates_errors(env, tmp_p
     lifecycle.connect(db, [{"handle": h, "adapter": "codex"} for h in ("first", "second")],
                       "", load_tools().values(), call)
     first, second = lifecycle.list_managed(db)
+    assert svc.db.execute("SELECT adapter FROM managed_bots WHERE generation=?", (first["generation"],)).fetchone()[0] == "codex"
     svc.check_guard_code = lambda code: True
     call({"op": "bot_network", "generation": first["generation"], "revision": 0, "choice": "timed", "minutes": 1, "code": "111111"})
     call({"op": "bot_network", "generation": second["generation"], "revision": 0, "choice": "timed", "minutes": 1, "code": "222222"})
@@ -284,9 +287,17 @@ def test_failed_remove_relocks_firewall_and_reconcile_isolates_errors(env, tmp_p
     lhost = object.__new__(bot_accounts.LinuxHost)
     monkeypatch.setattr(bot_accounts, "HOMES", tmp_path / "homes")
     monkeypatch.setattr(lhost, "identity", lambda r: SimpleNamespace(pw_uid=41000))
+    stopped = []
+    monkeypatch.setattr(lhost, "run_optional", lambda *a: stopped.append(a))
     monkeypatch.setattr(lhost, "run", lambda *a, **kw: None)
     with pytest.raises(Refused, match="missing"):
         lhost.remove({"name": "agent-hb1", "instance": "hb1", "uid": 41000})
+    assert ("systemctl", "stop", "homebase-bot-session-hb1.service") in stopped
+
+    # Stopping the bot runner also stops any interactive homebase-bot-session unit.
+    stopped.clear()
+    lhost.runner({"name": "agent-hb1", "instance": "hb1", "uid": 41000, "mode": "on-demand"}, start=False)
+    assert ("systemctl", "stop", "homebase-bot-session-hb1.service") in stopped
 
 
 def test_network_internet_default_open_opt_in_totp_lockout_and_audit(env, tmp_path, monkeypatch):

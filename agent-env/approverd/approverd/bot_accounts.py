@@ -59,6 +59,9 @@ class LinuxHost:
         if result["exit"]:
             raise Refused(f"Host step failed: {Path(argv[0]).name}. Check the host service log.")
 
+    def run_optional(self, *argv):
+        return self.svc.runner.run(list(argv), timeout=60)
+
     def available(self, uid, name):
         try:
             pwd.getpwuid(uid)
@@ -146,7 +149,10 @@ class LinuxHost:
     def runner(self, row, start):
         if self.identity(row) is None:
             raise Refused("Sandbox account is missing.")
-        unit = f"homebase-bot@{row['instance']}.service"
+        instance = row["instance"]
+        unit = f"homebase-bot@{instance}.service"
+        if not start:
+            self.run_optional("systemctl", "stop", f"homebase-bot-session-{instance}.service")
         if row["mode"] == "always-on":
             self.run("systemctl", "enable" if start else "disable", "--now", unit)
         else:
@@ -194,6 +200,7 @@ table inet {unit} {{
     def remove(self, row):
         name, unit = row["name"], row["instance"]
         account = self.identity(row)
+        self.run_optional("systemctl", "stop", f"homebase-bot-session-{unit}.service")
         self.run("systemctl", "disable", "--now", f"homebase-bot@{unit}.service")
         if account:
             # userdel refuses a busy UID. Check the journal again before removing its home.
@@ -221,7 +228,11 @@ def schema(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS managed_bots (
         generation TEXT PRIMARY KEY, profile TEXT UNIQUE, digest TEXT NOT NULL, instance TEXT UNIQUE NOT NULL,
         name TEXT UNIQUE NOT NULL, uid INTEGER UNIQUE NOT NULL, port INTEGER UNIQUE NOT NULL, state TEXT NOT NULL, mode TEXT NOT NULL,
+        adapter TEXT NOT NULL DEFAULT '',
         network TEXT NOT NULL DEFAULT 'protected', expires REAL, revision INTEGER NOT NULL DEFAULT 0)""")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(managed_bots)")}
+    if "adapter" not in cols:
+        conn.execute("ALTER TABLE managed_bots ADD COLUMN adapter TEXT NOT NULL DEFAULT ''")
     conn.execute("""CREATE TABLE IF NOT EXISTS managed_bot_meta (
         key TEXT PRIMARY KEY, value INTEGER NOT NULL)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS bot_audit (
@@ -314,15 +325,18 @@ def operation(svc, caller, req, host=None):
         else:
             raise Refused("No free managed bot identity.")
         try:
-            conn.execute("""INSERT INTO managed_bots(generation,profile,digest,instance,name,uid,port,state,mode)
-                            VALUES(?,?,?,?,?,?,?,'creating',?)""",
-                         (generation, req["profile"], digest, unit, name, uid, port, req["mode"]))
+            conn.execute("""INSERT INTO managed_bots(generation,profile,digest,instance,name,uid,port,state,mode,adapter)
+                            VALUES(?,?,?,?,?,?,?,'creating',?,?)""",
+                         (generation, req["profile"], digest, unit, name, uid, port, req["mode"], req["adapter"]))
         except sqlite3.IntegrityError:
             raise Refused("An enrollment already owns this profile.") from None
         conn.execute(
             "INSERT INTO managed_bot_meta(key, value) VALUES('next_idx', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             ((idx + 1) % 8000,),
         )
+        row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
+    elif not row["adapter"]:
+        conn.execute("UPDATE managed_bots SET adapter=? WHERE generation=?", (req["adapter"], generation))
         row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
     try:
         host.create(row, req)

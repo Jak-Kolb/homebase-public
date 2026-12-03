@@ -60,7 +60,7 @@ def test_supervisor_uses_only_its_own_socket_and_workspace(tmp_path, monkeypatch
     monkeypatch.setattr(runner, "monitor", lambda client, runtime: 0)
     assert runner.supervise(workspace, tmp_path) == 17
     args, = seen
-    assert args[:2] == ["tmux", "-S"] and Path(args[2]).is_relative_to(tmp_path)
+    assert args[:2] == ["tmux", "-S"] and Path(args[2]) == tmp_path / "tmux.sock"
     assert args[args.index("-c")+1] == str(workspace)
     assert "send-keys" not in args
     with pytest.raises(ValueError):

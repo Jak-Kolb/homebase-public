@@ -6,13 +6,13 @@ Usage:
   sudo homebase-bot-session cli PROFILE      # run the bot's configured CLI interactively in its sandbox
   sudo homebase-bot-session sh PROFILE       # open a shell in the bot's workspace to install/sign in its CLI
 
-Never touches the default tmux server or arbitrary accounts: resolves PROFILE strictly from
-approverd's root-owned journal, verifies Unix identity and live nftables rules, then drops privileges.
+Never touches the default tmux server, arbitrary accounts, or bot-writable metadata as root:
+resolves PROFILE and adapter strictly from approverd's root-owned journal, verifies Unix identity
+and live nftables rules, then starts a hardened transient systemd service bound to the enrollment.
 """
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import pwd
 import re
@@ -82,63 +82,89 @@ def verify_firewall(instance: str, runner=subprocess.run) -> None:
             raise SessionError(f"Network policy table inet/{table} is not loaded; refusing to start session.")
 
 
-def load_env(instance: str, account, term: str | None = None, *, owner_uid: int = 0) -> dict[str, str]:
+def verify_env_file(instance: str, *, owner_uid: int = 0) -> Path:
     env_file = BASE / "instances" / instance / "environment"
     if env_file.is_symlink() or not env_file.is_file():
         raise SessionError("Bot environment file is missing.")
     info = env_file.lstat()
     if info.st_uid != owner_uid or info.st_mode & 0o077:
         raise SessionError("Bot environment file permissions are unsafe.")
-    env = {
-        "USER": account.pw_name,
-        "LOGNAME": account.pw_name,
-        "LANG": "C.UTF-8",
-        "TERM": term if term and TERM_RE.fullmatch(term) else "xterm-256color",
-    }
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        if "=" in line and not line.startswith("#"):
-            key, _, val = line.partition("=")
-            if key in {"HOME", "PATH", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"}:
-                env[key] = val
-    return env
+    return env_file
 
 
-def build_command(action: str, row: dict, account, env: dict[str, str]) -> tuple[list[str], Path]:
+def build_command(
+    action: str, row: dict, account, env_file: Path, *, term: str | None = None
+) -> list[str]:
+    """Build a hardened transient systemd service matching BOT_UNIT protections and enrollment lifetime."""
     if action not in {"attach", "cli", "sh"}:
         raise SessionError("Action must be attach, cli, or sh.")
-    workspace = Path(account.pw_dir) / "runner"
-    if workspace.is_symlink() or not workspace.is_dir():
-        raise SessionError("Managed bot workspace is missing.")
-    env_argv = ["env", "-i", *(f"{k}={v}" for k, v in sorted(env.items()))]
-    drop = ["setpriv", f"--reuid={account.pw_uid}", f"--regid={account.pw_gid}", "--init-groups", "--reset-env", "--"]
+    instance = row["instance"]
+    home = Path(account.pw_dir)
+    workspace = home / "runner"
+    safe_term = term if term and TERM_RE.fullmatch(term) else "xterm-256color"
+    binds = [
+        f"homebase-bot-policy@{instance}.service",
+        f"homebase-bot-proxy@{instance}.service",
+        "approverd.service",
+        "agent-guard-expire.timer",
+    ]
+    rw_paths = [str(home)]
     if action == "attach":
-        sock = RUN / f"homebase-bot-{row['instance']}" / "tmux.sock"
+        sock = RUN / f"homebase-bot-{instance}" / "tmux.sock"
         try:
             st = sock.lstat()
         except FileNotFoundError:
             raise SessionError("Bot runner tmux socket is not active. Start the bot first.") from None
         if not stat.S_ISSOCK(st.st_mode) or st.st_uid != account.pw_uid:
             raise SessionError("Unexpected tmux socket ownership.")
-        cmd = [*drop, *env_argv, "tmux", "-S", str(sock), "-f", "/dev/null", "attach-session", "-t", "=bot"]
-        return cmd, workspace
-    if action == "cli":
-        meta_path = workspace / "bot.json"
-        if meta_path.is_symlink() or not meta_path.is_file():
-            raise SessionError("Bot metadata is missing.")
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        program = PROGRAMS.get(meta.get("adapter"))
+        binds.append(f"homebase-bot@{instance}.service")
+        rw_paths.append(str(sock.parent))
+        target = ["tmux", "-S", str(sock), "-f", "/dev/null", "attach-session", "-t", "=bot"]
+    elif action == "cli":
+        program = PROGRAMS.get(row.get("adapter") or "")
         if not program:
-            raise SessionError("Unknown local CLI adapter.")
+            raise SessionError("Root journal has no recognized local CLI adapter for this bot.")
         target = [program]
     else:
         target = ["/bin/bash", "--noprofile", "--norc"]
-    scoped = [
-        "systemd-run", "--scope", "--quiet", "--collect",
-        "-p", "MemoryHigh=8G", "-p", "MemoryMax=10G", "-p", "TasksMax=2048",
-        f"--description=homebase bot {row['profile']} ({action})",
-        "--", *drop, *env_argv, *target,
+
+    props = [
+        f"BindsTo={' '.join(binds)}",
+        f"After={' '.join(binds)}",
+        f"User={account.pw_name}",
+        f"Group={account.pw_name}",
+        f"WorkingDirectory={workspace}",
+        f"EnvironmentFile={env_file}",
+        "Environment=LANG=C.UTF-8",
+        f"Environment=TERM={safe_term}",
+        "UMask=0077",
+        "MemoryHigh=8G",
+        "MemoryMax=10G",
+        "TasksMax=2048",
+        "SocketBindDeny=any",
+        "NoNewPrivileges=yes",
+        "PrivateTmp=yes",
+        "PrivateIPC=yes",
+        "PrivateDevices=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        *(f"ReadWritePaths={p}" for p in rw_paths),
+        "RestrictSUIDSGID=yes",
+        "RestrictNamespaces=yes",
+        "CapabilityBoundingSet=",
+        "KillMode=control-group",
+        f"ExecStartPre=+/usr/sbin/nft list table inet {instance}",
+        "ExecStartPre=+/usr/sbin/nft list table inet homebase_agents",
     ]
-    return scoped, workspace
+    argv = [
+        "systemd-run", "--pty", "--quiet", "--wait", "--collect",
+        f"--unit=homebase-bot-session-{instance}",
+        f"--description=homebase bot {row['profile']} ({action})",
+    ]
+    for prop in props:
+        argv += ["-p", prop]
+    argv += ["--", *target]
+    return argv
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -151,12 +177,11 @@ def main(argv: list[str] | None = None) -> int:
         row = load_bot(args.profile)
         account = verify_identity(row)
         verify_firewall(row["instance"])
-        env = load_env(row["instance"], account, term=os.environ.get("TERM"))
-        cmd, workspace = build_command(args.action, row, account, env)
+        env_file = verify_env_file(row["instance"])
+        cmd = build_command(args.action, row, account, env_file, term=os.environ.get("TERM"))
     except (SessionError, OSError, ValueError) as exc:
         print(f"homebase-bot-session: {exc}", file=sys.stderr)
         return 1
-    os.chdir(workspace)
     os.execvp(cmd[0], cmd)
     return 0
 
