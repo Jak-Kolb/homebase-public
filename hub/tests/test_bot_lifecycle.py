@@ -413,3 +413,26 @@ def test_setup_owner_is_immutable_on_delete_and_legacy_cascade_migrates(tmp_path
                 conn.execute("DELETE FROM users WHERE id=1")
     finally:
         migrated.close()
+
+
+def test_connect_and_disconnect_do_not_hold_db_lock_during_approverd_calls(env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    db, _, _, call = env
+    seen_unblocked = []
+
+    def probe_db():
+        with db.connect() as conn:
+            return conn.execute("SELECT 1").fetchone()[0]
+
+    def checking_call(req):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # Would deadlock if Database._lock were held across approverd calls.
+            assert pool.submit(probe_db).result(timeout=2) == 1
+        seen_unblocked.append(req["op"])
+        return call(req)
+
+    lifecycle.connect(db, [{"handle": "nonblocking", "adapter": "codex"}], "", load_tools().values(), checking_call)
+    row, = lifecycle.list_managed(db)
+    lifecycle.disconnect(db, "nonblocking", row["generation"], checking_call)
+    assert seen_unblocked == ["bot_create", "bot_remove"]
