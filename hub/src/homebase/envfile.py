@@ -41,13 +41,19 @@ def parse(text: str) -> dict[str, str]:
 def load() -> Path | None:
     """Apply the first .env found; returns its path (None when there is none)."""
     loaded = None
+    explicit = bool(os.environ.get("HOMEBASE_ENV_FILE"))
     for path in candidates():
         if path.is_file():
             for key, value in parse(path.read_text(encoding="utf-8")).items():
                 os.environ.setdefault(key, value)
             loaded = path
             break
-    if SANDBOX_DEFAULTS.is_file():
-        for key, value in parse(SANDBOX_DEFAULTS.read_text(encoding="utf-8")).items():
-            os.environ.setdefault(key, value)
+    if not explicit and SANDBOX_DEFAULTS.is_file() and not SANDBOX_DEFAULTS.is_symlink():
+        try:
+            info = SANDBOX_DEFAULTS.lstat()
+            if info.st_uid == os.getuid() and not (info.st_mode & 0o077):
+                for key, value in parse(SANDBOX_DEFAULTS.read_text(encoding="utf-8")).items():
+                    os.environ.setdefault(key, value)
+        except OSError:
+            pass
     return loaded

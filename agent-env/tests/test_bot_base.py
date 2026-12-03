@@ -184,6 +184,9 @@ def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeyp
     sudoers_mode, sudoers_body = plan.files["/etc/sudoers.d/homebase-bots"]
     assert sudoers_mode == 0o440 and f"{owner} ALL=(root) NOPASSWD: /usr/local/sbin/homebase-bot-session" in sudoers_body
     assert ["visudo", "-cf", "/etc/sudoers.d/homebase-bots"] in plan.commands
+    hub_mode, hub_env = plan.files["/etc/homebase-bots/hub.env"]
+    assert hub_mode == 0o600 and "HOMEBASE_PLUGINS" not in hub_env
+    assert ["chown", f"{owner}:{owner}", "/etc/homebase-bots/hub.env"] in plan.commands
 
 
 def _load_session_module():

@@ -182,7 +182,8 @@ def plan(owner, dns=None):
     base.files["/etc/sudoers.d/homebase-bots"] = 0o440, SUDOERS_BOTS.format(owner=owner)
     base.commands += [["visudo", "-cf", "/etc/sudoers.d/homebase-bots"],
                       ["install", "-d", "-m", "755", BASE], ["install", "-d", "-m", "711", HOMES], ["install", "-d", "-m", "755", BASE + "/instances"],
-                      ["install", "-d", "-m", "2750", "-o", owner, "-g", cfg.group, "/run/homebase"]]
+                      ["install", "-d", "-m", "2750", "-o", owner, "-g", cfg.group, "/run/homebase"],
+                      ["chown", f"{owner}:{owner}", BASE + "/hub.env"]]
     base.files["/etc/tmpfiles.d/homebase-bots.conf"] = (0o644, f"d /run/homebase 2750 {owner} {cfg.group} -\n")
     for name, unit in (("policy@", POLICY_UNIT), ("proxy@", PROXY_UNIT.format(user=cfg.proxy_user, group=cfg.group))):
         base.files[f"/etc/systemd/system/homebase-bot-{name}.service"] = 0o644, unit
@@ -191,9 +192,8 @@ def plan(owner, dns=None):
     base.files["/usr/local/libexec/homebase-bot.py"] = 0o644, (HERE.parent / "hub/src/homebase/bot_runner.py").read_text()
     data = {"schema": 1, "group": cfg.group, "gid": gid, "proxy_uid": proxy_uid, "hub_socket": cfg.hub_socket,
             "dns": list(cfg.dns), "allow": cfg.allow, "deny": cfg.deny}
-    base.files[BASE + "/hub.env"] = 0o644, (
-        f"HOMEBASE_MCP=1\nHOMEBASE_MCP_SOCKET={cfg.hub_socket}\nHOMEBASE_EGRESS_UID={cfg.proxy_uid}\n"
-        "HOMEBASE_PLUGINS=homebase.channels\n")
+    base.files[BASE + "/hub.env"] = 0o600, (
+        f"HOMEBASE_MCP=1\nHOMEBASE_MCP_SOCKET={cfg.hub_socket}\nHOMEBASE_EGRESS_UID={cfg.proxy_uid}\n")
     base.files[BASE + "/base.toml"] = 0o600, "".join(f"{key} = {json.dumps(val)}\n" for key, val in data.items())
     return base
 

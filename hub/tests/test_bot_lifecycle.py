@@ -436,3 +436,37 @@ def test_connect_and_disconnect_do_not_hold_db_lock_during_approverd_calls(env):
     row, = lifecycle.list_managed(db)
     lifecycle.disconnect(db, "nonblocking", row["generation"], checking_call)
     assert seen_unblocked == ["bot_create", "bot_remove"]
+
+
+def test_envfile_sandbox_defaults_require_implicit_env_and_owner_private_file(tmp_path, monkeypatch):
+    from homebase import envfile
+
+    defaults = tmp_path / "hub.env"
+    defaults.write_text("HOMEBASE_MCP=1\nHOMEBASE_EGRESS_UID=999\n")
+    monkeypatch.setattr(envfile, "SANDBOX_DEFAULTS", defaults)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(envfile, "PROJECT_ROOT", tmp_path / "empty_root")
+    monkeypatch.delenv("HOMEBASE_MCP", raising=False)
+    monkeypatch.delenv("HOMEBASE_EGRESS_UID", raising=False)
+    monkeypatch.delenv("HOMEBASE_ENV_FILE", raising=False)
+
+    # World-readable sandbox defaults are ignored.
+    defaults.chmod(0o644)
+    envfile.load()
+    assert "HOMEBASE_MCP" not in os.environ
+
+    # Explicit HOMEBASE_ENV_FILE skips SANDBOX_DEFAULTS even when 0600 and owner-owned.
+    defaults.chmod(0o600)
+    explicit = tmp_path / "custom.env"
+    explicit.write_text("HOMEBASE_PORT=9999\n")
+    monkeypatch.setenv("HOMEBASE_ENV_FILE", str(explicit))
+    envfile.load()
+    assert os.environ.get("HOMEBASE_PORT") == "9999" and "HOMEBASE_MCP" not in os.environ
+    monkeypatch.delenv("HOMEBASE_PORT", raising=False)
+    monkeypatch.delenv("HOMEBASE_ENV_FILE", raising=False)
+
+    # Implicit load applies owner-owned 0600 defaults, while .env still wins on conflicts.
+    (tmp_path / ".env").write_text("HOMEBASE_MCP=0\n")
+    envfile.load()
+    assert os.environ.get("HOMEBASE_MCP") == "0"
+    assert os.environ.get("HOMEBASE_EGRESS_UID") == "999"
