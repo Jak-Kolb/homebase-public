@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from homebase.api_tokens import SCOPES
+from homebase.api_tokens import SCOPES, active_scopes
 from homebase.board import BoardStore
 from homebase.config import Config
 from homebase.notes import NotesStore
@@ -89,11 +89,12 @@ def load_tools(registry=None) -> dict[str, McpTool]:
     from homebase.mcp_tools import board, notes
 
     registry = registry if registry is not None else plugins.active()
+    valid_scopes = active_scopes(registry)
     tools: dict[str, McpTool] = {}
     for tool in [*notes.TOOLS, *board.TOOLS, *registry.mcp_tools]:
         if tool.name in tools:
             raise ValueError(f"duplicate MCP tool name: {tool.name}")
-        if tool.scope not in SCOPES:
+        if tool.scope not in valid_scopes:
             raise ValueError(f"MCP tool {tool.name} has unknown scope {tool.scope!r}")
         tools[tool.name] = tool
     return tools

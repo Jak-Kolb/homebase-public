@@ -385,7 +385,7 @@ def main(argv: list[str] | None = None) -> None:
 
     envfile.load()  # the same settings as the hub (.env from ./setup)
     homebase._accept_legacy_env()
-    plugins.load()  # plugin scopes and doors become valid CLI choices
+    plugins.load(activate=True)  # plugin scopes and doors become valid CLI choices
     parser = argparse.ArgumentParser(prog="homebase-admin")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

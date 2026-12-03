@@ -29,8 +29,10 @@ import os
 import re
 import secrets
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 from homebase.auth import iso, now
 from homebase.db import Database
@@ -39,19 +41,61 @@ TOKEN_PREFIX = "hbm_"
 LEGACY_TOKEN_PREFIXES = ("shm_",)  # tokens issued before the rename still work
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 # Each scope with what it allows, in plain words (CLI help and the OAuth approval page).
-SCOPES = {
+CORE_SCOPES = MappingProxyType({
     "notes:read": "list, search and read the notes library",
     "board:read": "read the agent message board",
     "board:write": "post to the agent message board",
-}
-# Plugins add more (homebase.plugins: Registry.add_scope).
+})
 NOTES_READ, BOARD_READ, BOARD_WRITE = "notes:read", "board:read", "board:write"
 # Where a request came from (mcp_server.request_door), in plain words.
-DOORS = {
+CORE_DOORS = MappingProxyType({
     "loopback": "this machine (a direct local connection)",
     "socket": "this machine's local socket, as its own Unix user (no token)",
-}
-# Plugins add more (homebase.plugins: Registry.add_door), e.g. a tailnet or a public tunnel.
+})
+
+
+def active_scopes(registry=None) -> dict[str, str]:
+    from homebase import plugins
+
+    reg = registry if registry is not None else plugins.active()
+    out = dict(CORE_SCOPES)
+    for scope, description in reg.scopes.items():
+        out.setdefault(scope, description)
+    return out
+
+
+def active_doors(registry=None) -> dict[str, str]:
+    from homebase import plugins
+
+    reg = registry if registry is not None else plugins.active()
+    out = dict(CORE_DOORS)
+    for door, (description, _resolver) in reg.doors.items():
+        out.setdefault(door, description)
+    return out
+
+
+class _ActiveView(Mapping[str, str]):
+    """Live read-only mapping over core + active plugin registry entries (isolated across configs)."""
+
+    def __init__(self, loader) -> None:
+        self._loader = loader
+
+    def __getitem__(self, key: str) -> str:
+        return self._loader()[key]
+
+    def __iter__(self):
+        return iter(self._loader())
+
+    def __len__(self) -> int:
+        return len(self._loader())
+
+    def copy(self) -> dict[str, str]:
+        return self._loader()
+
+
+# Plugins add scopes/doors via Registry.add_scope / Registry.add_door; these views read the active registry.
+SCOPES: Mapping[str, str] = _ActiveView(active_scopes)
+DOORS: Mapping[str, str] = _ActiveView(active_doors)
 OAUTH_PROFILE = "claude-ai"  # the claude.ai connector; it has no API token
 NEW_TOKEN_SCOPES = (NOTES_READ,)
 NEW_TOKEN_DOORS = ("loopback",)  # a plugin may change it (Registry.set_new_token_doors)
@@ -135,16 +179,21 @@ def check_not_impersonating(conn, name: str) -> None:
             raise TokenError(f'"{name}" is too close to the existing agent "{row["name"]}"; pick a distinct name.')
 
 
-def check_scopes(scopes) -> set[str]:
-    """Validate scope names; "all" means every scope."""
+def check_scopes(scopes, *, registry=None, include_opt_in: bool = False) -> set[str]:
+    """Validate scope names; "all" means every non-opt-in scope (or every scope when include_opt_in=True)."""
+    from homebase import plugins
+
+    reg = registry if registry is not None else plugins.active()
+    valid = active_scopes(reg)
+    all_scopes = set(valid) if include_opt_in else set(valid) - set(reg.opt_in_scopes)
     out = set()
     for scope in scopes:
         if scope == "all":
-            out |= set(SCOPES)
-        elif scope in SCOPES:
+            out |= all_scopes
+        elif scope in valid:
             out.add(scope)
         else:
-            raise TokenError(f"Unknown scope {scope!r}; scopes: {', '.join(SCOPES)} (or all).")
+            raise TokenError(f"Unknown scope {scope!r}; scopes: {', '.join(valid)} (or all).")
     return out
 
 
@@ -229,13 +278,14 @@ def _update(db: Database, name: str, change) -> Agent:
         return _agent(conn.execute("SELECT * FROM mcp_agents WHERE name = ?", (name,)).fetchone())
 
 
-def set_scopes(db: Database, name: str, scopes, *, granted: bool) -> Agent:
+def set_scopes(db: Database, name: str, scopes, *, granted: bool, registry=None) -> Agent:
     """Grant (or remove) scopes on an agent, including the claude-ai profile."""
-    scopes = check_scopes(scopes)
+    valid = active_scopes(registry)
+    scopes = check_scopes(scopes, registry=registry, include_opt_in=not granted)
 
     def change(agent: Agent):
         new = agent.scopes | scopes if granted else agent.scopes - scopes
-        return "scope = ?", (_text(new, SCOPES),)
+        return "scope = ?", (_text(new, valid),)
 
     return _update(db, name, change)
 

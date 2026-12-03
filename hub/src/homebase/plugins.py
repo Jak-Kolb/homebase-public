@@ -42,6 +42,7 @@ class NavLink:
 class Registry:
     names: tuple[str, ...] = ()
     scopes: dict[str, str] = field(default_factory=dict)
+    opt_in_scopes: set[str] = field(default_factory=set)
     instructions: list[tuple[str, str]] = field(default_factory=list)
     mcp_tools: list = field(default_factory=list)
     routes: list[Callable] = field(default_factory=list)
@@ -58,9 +59,11 @@ class Registry:
     startup: list[Callable] = field(default_factory=list)
     mcp_startup: list[Callable] = field(default_factory=list)
 
-    def add_scope(self, name: str, description: str, instructions: str = "") -> None:
+    def add_scope(self, name: str, description: str, instructions: str = "", *, include_in_all: bool = True) -> None:
         """A new MCP scope; instructions (optional) go to agents holding it, in MCP initialize."""
         self.scopes[name] = description
+        if not include_in_all:
+            self.opt_in_scopes.add(name)
         if instructions:
             self.instructions.append((name, instructions))
 
@@ -137,8 +140,6 @@ def load(names: tuple[str, ...] | None = None, *, activate: bool = False) -> Reg
         if activate:
             ACTIVE = _LOADED[names]
         return _LOADED[names]
-    from homebase import api_tokens
-
     reg = Registry(names=names)
     for name in names:
         module = importlib.import_module(name)
@@ -146,10 +147,6 @@ def load(names: tuple[str, ...] | None = None, *, activate: bool = False) -> Reg
         if register is None:
             raise ValueError(f"plugin {name} has no register(reg) function")
         register(reg)
-    for scope, description in reg.scopes.items():
-        api_tokens.SCOPES.setdefault(scope, description)
-    for door, (description, _resolver) in reg.doors.items():
-        api_tokens.DOORS.setdefault(door, description)
     _LOADED[names] = reg
     if activate:
         ACTIVE = reg

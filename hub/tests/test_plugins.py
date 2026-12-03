@@ -11,11 +11,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins"))
 
 
 def test_example_plugin_registers_scope_tool_and_nav():
-    reg = plugins.load(("hello_plugin",))
-    assert "hello:read" in api_tokens.SCOPES
-    assert load_tools(reg)["hello"].scope == "hello:read"
-    assert [n.href for n in reg.nav] == ["/hello"]
-    assert ("hello:read", "hello says hello; call it to check a plugin loaded.") in reg.instructions
+    prev = plugins.ACTIVE
+    try:
+        reg = plugins.load(("hello_plugin",), activate=True)
+        assert "hello:read" in api_tokens.SCOPES
+        assert load_tools(reg)["hello"].scope == "hello:read"
+        assert [n.href for n in reg.nav] == ["/hello"]
+        assert ("hello:read", "hello says hello; call it to check a plugin loaded.") in reg.instructions
+        plugins.load((), activate=True)
+        assert "hello:read" not in api_tokens.SCOPES
+    finally:
+        plugins.ACTIVE = prev
 
 
 def test_no_plugins_means_core_tools_only():

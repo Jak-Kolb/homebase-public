@@ -13,12 +13,7 @@ from tests.mcp_helpers import make_cfg
 
 @pytest.fixture
 def mailbox(tmp_path, monkeypatch):
-    # A plugin instance registers scopes for the app it initializes. Keep its
-    # registration and active-app pointers out of other tests in this process.
-    scopes = api_tokens.SCOPES.copy()
-    monkeypatch.setattr(api_tokens, "SCOPES", scopes)
-    monkeypatch.setattr(mcp_tools, "SCOPES", scopes)
-    monkeypatch.setattr(plugins, "_LOADED", plugins._LOADED.copy())
+    # Only restore ACTIVE after this test activates homebase.channels; SCOPES/DOORS isolate automatically.
     monkeypatch.setattr(plugins, "ACTIVE", plugins.ACTIVE)
     cfg = replace(make_cfg(tmp_path), plugins=("homebase.channels",), mcp_audit_log=tmp_path / "audit.log")
     db = Database(cfg.db_path)
@@ -105,3 +100,34 @@ def test_concurrent_retries_allocate_a_single_id_and_keep_unread_history(mailbox
             assert conn.execute("SELECT count(*) FROM channel_messages WHERE id=1").fetchone()[0] == 0
     finally:
         other.close()
+
+
+def test_channel_scopes_are_isolated_across_configs_and_excluded_from_grant_all(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugins, "ACTIVE", plugins.ACTIVE)
+    plugins.load((), activate=True)
+    # Non-activating load must not leak channel scopes into the active config.
+    reg = plugins.load(("homebase.channels",))
+    assert channels.SEND not in api_tokens.SCOPES and channels.REPLY not in api_tokens.SCOPES
+    assert "message_bot" in mcp_tools.load_tools(reg)
+
+    # Activating channels makes the scopes available, but 'all' never auto-grants opt-in channel scopes.
+    plugins.load(("homebase.channels",), activate=True)
+    assert channels.SEND in api_tokens.SCOPES and channels.REPLY in api_tokens.SCOPES
+    db = Database(tmp_path / "iso.db")
+    try:
+        api_tokens.create_token(db, "generalist")
+        agent = api_tokens.set_scopes(db, "generalist", ["all"], granted=True)
+        assert channels.SEND not in agent.scopes and channels.REPLY not in agent.scopes
+        assert not any(t.allows(agent) for t in channels.TOOLS)
+        # Explicit grant works, and ungrant all still revokes opt-in scopes too.
+        agent = api_tokens.set_scopes(db, "generalist", [channels.SEND], granted=True)
+        assert channels.SEND in agent.scopes
+        agent = api_tokens.set_scopes(db, "generalist", ["all"], granted=False)
+        assert agent.scopes == frozenset()
+        # Switching back to core config isolates SCOPES immediately without global leakage.
+        plugins.load((), activate=True)
+        assert channels.SEND not in api_tokens.SCOPES
+        with pytest.raises(api_tokens.TokenError):
+            api_tokens.set_scopes(db, "generalist", [channels.SEND], granted=True)
+    finally:
+        db.close()

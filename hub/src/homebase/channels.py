@@ -180,7 +180,7 @@ def setup(app):
 
 
 def register(reg):
-    reg.add_scope(SEND, "send requests and read replies from allowed bots")
-    reg.add_scope(REPLY, "pull and answer your own channel requests")
+    reg.add_scope(SEND, "send requests and read replies from allowed bots", include_in_all=False)
+    reg.add_scope(REPLY, "pull and answer your own channel requests", include_in_all=False)
     reg.add_mcp_tools(TOOLS)
     reg.on_mcp_startup(setup)
