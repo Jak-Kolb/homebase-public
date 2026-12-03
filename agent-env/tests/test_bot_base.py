@@ -180,3 +180,85 @@ def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeyp
 
     base_cfg = tomllib.loads(plan.files["/etc/homebase-bots/base.toml"][1])
     assert base_cfg["dns"] == ["10.255.255.254"]
+    assert "/usr/local/sbin/homebase-bot-session" in plan.files
+    sudoers_mode, sudoers_body = plan.files["/etc/sudoers.d/homebase-bots"]
+    assert sudoers_mode == 0o440 and f"{owner} ALL=(root) NOPASSWD: /usr/local/sbin/homebase-bot-session" in sudoers_body
+    assert ["visudo", "-cf", "/etc/sudoers.d/homebase-bots"] in plan.commands
+
+
+def _load_session_module():
+    import importlib.machinery
+    import importlib.util
+
+    path = AGENT_ENV / "homebase-bot-session"
+    loader = importlib.machinery.SourceFileLoader("homebase_bot_session", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_bot_session_helper_enforces_owner_journal_firewall_and_sandbox(tmp_path, monkeypatch):
+    mod = _load_session_module()
+    cfg = tmp_path / "approverd.toml"
+    cfg.write_text('jak_user = "alice"\n')
+    with pytest.raises(mod.SessionError, match="sudo"):
+        mod.verify_caller(cfg, euid=1000, sudo_user="alice")
+    with pytest.raises(mod.SessionError, match="setup owner"):
+        mod.verify_caller(cfg, euid=0, sudo_user="mallory")
+    assert mod.verify_caller(cfg, euid=0, sudo_user="alice") == "alice"
+
+    db_path = tmp_path / "approverd.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""CREATE TABLE managed_bots (
+            generation TEXT PRIMARY KEY, profile TEXT UNIQUE, digest TEXT, instance TEXT,
+            name TEXT, uid INTEGER, port INTEGER, state TEXT, mode TEXT)""")
+        conn.execute("INSERT INTO managed_bots VALUES ('" + "a" * 32 + "', 'reviewer', 'd', 'hb1', 'agent-hb1', 41001, 11001, 'ready', 'on-demand')")
+    row = mod.load_bot("reviewer", db_path)
+    with pytest.raises(mod.SessionError, match="Invalid"):
+        mod.load_bot("../bad", db_path)
+
+    monkeypatch.setattr(mod, "HOMES", tmp_path / "homes")
+    monkeypatch.setattr(mod, "BASE", tmp_path / "base")
+    monkeypatch.setattr(mod, "RUN", tmp_path / "run")
+    home = tmp_path / "homes" / "agent-hb1"
+    workspace = home / "runner"
+    workspace.mkdir(parents=True)
+    (workspace / "bot.json").write_text(json.dumps({"adapter": "codex"}))
+    acct = SimpleNamespace(pw_name="agent-hb1", pw_uid=41001, pw_gid=41001, pw_dir=str(home), pw_gecos="homebase-" + "a" * 32)
+    assert mod.verify_identity(row, getpwnam=lambda n: acct) is acct
+    bad_acct = SimpleNamespace(**{**acct.__dict__, "pw_gecos": "other"})
+    with pytest.raises(mod.SessionError, match="ownership journal"):
+        mod.verify_identity(row, getpwnam=lambda n: bad_acct)
+
+    # Firewall must fail closed if either table is missing.
+    with pytest.raises(mod.SessionError, match="not loaded"):
+        mod.verify_firewall("hb1", runner=lambda *a, **kw: SimpleNamespace(returncode=1))
+    mod.verify_firewall("hb1", runner=lambda *a, **kw: SimpleNamespace(returncode=0))
+
+    env_dir = tmp_path / "base" / "instances" / "hb1"
+    env_dir.mkdir(parents=True)
+    env_file = env_dir / "environment"
+    env_file.write_text(f"HOME={home}\nHTTPS_PROXY=http://127.0.0.1:11001\nIGNORED=1\n")
+    env_file.chmod(0o644)
+    with pytest.raises(mod.SessionError, match="permissions"):
+        mod.load_env("hb1", acct, owner_uid=os.getuid())
+    env_file.chmod(0o600)
+    env = mod.load_env("hb1", acct, term="xterm-256color", owner_uid=os.getuid())
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:11001" and "IGNORED" not in env
+
+    cmd_cli, cwd = mod.build_command("cli", row, acct, env)
+    assert cwd == workspace
+    assert cmd_cli[0] == "systemd-run" and "--reuid=41001" in cmd_cli and cmd_cli[-1] == "codex"
+    cmd_sh, _ = mod.build_command("sh", row, acct, env)
+    assert cmd_sh[-3:] == ["/bin/bash", "--noprofile", "--norc"]
+    # attach checks private tmux socket ownership and never uses the default tmux server.
+    sock_path = tmp_path / "run" / "homebase-bot-hb1" / "tmux.sock"
+    sock_path.parent.mkdir(parents=True)
+    sock_path.write_text("")
+    with pytest.raises(mod.SessionError, match="ownership"):
+        mod.build_command("attach", row, acct, env)
+    monkeypatch.setattr(Path, "lstat", lambda p: SimpleNamespace(st_mode=0o140600, st_uid=41001) if p == sock_path else os.lstat(p))
+    cmd_attach, _ = mod.build_command("attach", row, acct, env)
+    assert "tmux" in cmd_attach and str(sock_path) in cmd_attach and "=bot" in cmd_attach
+

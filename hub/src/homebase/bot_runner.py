@@ -169,16 +169,22 @@ def monitor(client, runtime):
 def supervise(directory, runtime, *, continuous=True):
     """A tmux control client stays attached as long as its private session lives."""
     program = command(_read_bundle(directory), continuous)
-    with tempfile.TemporaryDirectory(dir=runtime, prefix="bot-") as tmp:
-        sock = str(Path(tmp) / "tmux")
-        status = Path(tmp) / "exit"
-        # Multi-argument tmux commands exec directly. Nothing from a mailbox goes to a terminal.
-        argv = ["tmux", "-S", sock, "-f", "/dev/null", "-C", "new-session", "-s", "bot",
-                "-c", str(directory), sys.executable, str(Path(__file__).resolve()), "--child", program, str(status)]
+    run_dir = Path(runtime)
+    sock = run_dir / "tmux.sock"
+    status = run_dir / "exit"
+    sock.unlink(missing_ok=True)
+    status.unlink(missing_ok=True)
+    # Multi-argument tmux commands exec directly. Nothing from a mailbox goes to a terminal.
+    argv = ["tmux", "-S", str(sock), "-f", "/dev/null", "-C", "new-session", "-s", "bot",
+            "-c", str(directory), sys.executable, "-I", str(Path(__file__).resolve()), "--child", program, str(status)]
+    try:
         with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                               env={k: v for k, v in os.environ.items() if k != "TMUX"}) as client:
             error = monitor(client, runtime)
         return int(status.read_text()) if status.is_file() else error or 1
+    finally:
+        sock.unlink(missing_ok=True)
+        status.unlink(missing_ok=True)
 
 
 def main(argv=None):

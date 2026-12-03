@@ -98,6 +98,12 @@ WantedBy=multi-user.target
 """
 
 
+SUDOERS_BOTS = """# Written by homebase bot_base (checked with visudo -c). Owner reaches managed bots; nothing else.
+Defaults!/usr/local/sbin/homebase-bot-session use_pty, log_output, iolog_dir=/var/log/sudo-io/homebase-bots
+{owner} ALL=(root) NOPASSWD: /usr/local/sbin/homebase-bot-session
+"""
+
+
 def detect_dns(resolv_path=Path("/etc/resolv.conf"), fallback=("127.0.0.53",)):
     """Read valid nameserver IPs from resolv.conf (handles WSL2 resolvers like 10.255.255.254)."""
     found = []
@@ -172,7 +178,10 @@ def plan(owner, dns=None):
     base.files["/etc/homebase-agents.nft"] = 0o644, "\n".join(rules) + "\n"
     base.commands = [cmd for cmd in base.commands if cmd[0] != "visudo" and
                      "homebase-egress-proxy.service" not in cmd]
-    base.commands += [["install", "-d", "-m", "755", BASE], ["install", "-d", "-m", "711", HOMES], ["install", "-d", "-m", "755", BASE + "/instances"],
+    base.files["/usr/local/sbin/homebase-bot-session"] = 0o755, (HERE / "homebase-bot-session").read_text()
+    base.files["/etc/sudoers.d/homebase-bots"] = 0o440, SUDOERS_BOTS.format(owner=owner)
+    base.commands += [["visudo", "-cf", "/etc/sudoers.d/homebase-bots"],
+                      ["install", "-d", "-m", "755", BASE], ["install", "-d", "-m", "711", HOMES], ["install", "-d", "-m", "755", BASE + "/instances"],
                       ["install", "-d", "-m", "2750", "-o", owner, "-g", cfg.group, "/run/homebase"]]
     base.files["/etc/tmpfiles.d/homebase-bots.conf"] = (0o644, f"d /run/homebase 2750 {owner} {cfg.group} -\n")
     for name, unit in (("policy@", POLICY_UNIT), ("proxy@", PROXY_UNIT.format(user=cfg.proxy_user, group=cfg.group))):

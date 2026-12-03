@@ -1,0 +1,165 @@
+#!/usr/bin/python3 -I
+"""Owner-only helper to reach a kit-managed bot for CLI sign-in, folder trust, or runner attach.
+
+Usage:
+  sudo homebase-bot-session attach PROFILE   # attach to the running bot's private tmux session
+  sudo homebase-bot-session cli PROFILE      # run the bot's configured CLI interactively in its sandbox
+  sudo homebase-bot-session sh PROFILE       # open a shell in the bot's workspace to install/sign in its CLI
+
+Never touches the default tmux server or arbitrary accounts: resolves PROFILE strictly from
+approverd's root-owned journal, verifies Unix identity and live nftables rules, then drops privileges.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pwd
+import re
+import sqlite3
+import stat
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+APPROVERD_CFG = Path("/etc/approverd.toml")
+APPROVERD_DB = Path("/var/lib/approverd/approverd.db")
+BASE = Path("/etc/homebase-bots")
+HOMES = Path("/var/lib/homebase-bots/homes")
+RUN = Path("/run")
+PROGRAMS = {"codex": "codex", "claude": "claude", "antigravity": "agy", "grok": "grok"}
+PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+TERM_RE = re.compile(r"^[A-Za-z0-9._+-]{1,40}$")
+
+
+class SessionError(ValueError):
+    """Refusal safe to display to the owner."""
+
+
+def verify_caller(cfg_path: Path = APPROVERD_CFG, *, euid: int | None = None, sudo_user: str | None = None) -> str:
+    if (os.geteuid() if euid is None else euid) != 0:
+        raise SessionError("Run with sudo: sudo homebase-bot-session <attach|cli|sh> PROFILE")
+    cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    owner = str(cfg.get("jak_user") or "")
+    if not owner:
+        raise SessionError("approverd.toml has no configured owner.")
+    invoker = os.environ.get("SUDO_USER", "") if sudo_user is None else sudo_user
+    if invoker and invoker != owner:
+        raise SessionError("Only the configured setup owner may open a managed bot session.")
+    return owner
+
+
+def load_bot(profile: str, db_path: Path = APPROVERD_DB) -> dict:
+    if not PROFILE_RE.fullmatch(profile or ""):
+        raise SessionError("Invalid bot profile.")
+    if not db_path.is_file():
+        raise SessionError("approverd database is missing.")
+    with sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM managed_bots WHERE profile=? AND state='ready'", (profile,)).fetchone()
+    if row is None:
+        raise SessionError(f"Unknown or inactive managed bot {profile!r}.")
+    return dict(row)
+
+
+def verify_identity(row: dict, getpwnam=pwd.getpwnam):
+    name = row["name"]
+    try:
+        account = getpwnam(name)
+    except KeyError:
+        raise SessionError("Sandbox Unix account is missing.") from None
+    expected = (row["uid"], str(HOMES / name), "homebase-" + row["generation"])
+    if (account.pw_uid, account.pw_dir, account.pw_gecos) != expected:
+        raise SessionError("Unix identity differs from the ownership journal.")
+    return account
+
+
+def verify_firewall(instance: str, runner=subprocess.run) -> None:
+    for table in ("homebase_agents", instance):
+        res = runner(["/usr/sbin/nft", "list", "table", "inet", table], capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            raise SessionError(f"Network policy table inet/{table} is not loaded; refusing to start session.")
+
+
+def load_env(instance: str, account, term: str | None = None, *, owner_uid: int = 0) -> dict[str, str]:
+    env_file = BASE / "instances" / instance / "environment"
+    if env_file.is_symlink() or not env_file.is_file():
+        raise SessionError("Bot environment file is missing.")
+    info = env_file.lstat()
+    if info.st_uid != owner_uid or info.st_mode & 0o077:
+        raise SessionError("Bot environment file permissions are unsafe.")
+    env = {
+        "USER": account.pw_name,
+        "LOGNAME": account.pw_name,
+        "LANG": "C.UTF-8",
+        "TERM": term if term and TERM_RE.fullmatch(term) else "xterm-256color",
+    }
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.startswith("#"):
+            key, _, val = line.partition("=")
+            if key in {"HOME", "PATH", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"}:
+                env[key] = val
+    return env
+
+
+def build_command(action: str, row: dict, account, env: dict[str, str]) -> tuple[list[str], Path]:
+    if action not in {"attach", "cli", "sh"}:
+        raise SessionError("Action must be attach, cli, or sh.")
+    workspace = Path(account.pw_dir) / "runner"
+    if workspace.is_symlink() or not workspace.is_dir():
+        raise SessionError("Managed bot workspace is missing.")
+    env_argv = ["env", "-i", *(f"{k}={v}" for k, v in sorted(env.items()))]
+    drop = ["setpriv", f"--reuid={account.pw_uid}", f"--regid={account.pw_gid}", "--init-groups", "--reset-env", "--"]
+    if action == "attach":
+        sock = RUN / f"homebase-bot-{row['instance']}" / "tmux.sock"
+        try:
+            st = sock.lstat()
+        except FileNotFoundError:
+            raise SessionError("Bot runner tmux socket is not active. Start the bot first.") from None
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != account.pw_uid:
+            raise SessionError("Unexpected tmux socket ownership.")
+        cmd = [*drop, *env_argv, "tmux", "-S", str(sock), "-f", "/dev/null", "attach-session", "-t", "=bot"]
+        return cmd, workspace
+    if action == "cli":
+        meta_path = workspace / "bot.json"
+        if meta_path.is_symlink() or not meta_path.is_file():
+            raise SessionError("Bot metadata is missing.")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        program = PROGRAMS.get(meta.get("adapter"))
+        if not program:
+            raise SessionError("Unknown local CLI adapter.")
+        target = [program]
+    else:
+        target = ["/bin/bash", "--noprofile", "--norc"]
+    scoped = [
+        "systemd-run", "--scope", "--quiet", "--collect",
+        "-p", "MemoryHigh=8G", "-p", "MemoryMax=10G", "-p", "TasksMax=2048",
+        f"--description=homebase bot {row['profile']} ({action})",
+        "--", *drop, *env_argv, *target,
+    ]
+    return scoped, workspace
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="homebase-bot-session", description="Reach a managed local bot sandbox.")
+    parser.add_argument("action", choices=("attach", "cli", "sh"))
+    parser.add_argument("profile")
+    args = parser.parse_args(argv)
+    try:
+        verify_caller()
+        row = load_bot(args.profile)
+        account = verify_identity(row)
+        verify_firewall(row["instance"])
+        env = load_env(row["instance"], account, term=os.environ.get("TERM"))
+        cmd, workspace = build_command(args.action, row, account, env)
+    except (SessionError, OSError, ValueError) as exc:
+        print(f"homebase-bot-session: {exc}", file=sys.stderr)
+        return 1
+    os.chdir(workspace)
+    os.execvp(cmd[0], cmd)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

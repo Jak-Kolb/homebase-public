@@ -73,9 +73,12 @@ configuration takes precedence. The final downloadable release is a later packag
 Sign in as the original setup owner and open **Bots**. On an older database, the local operator
 binds the setup owner once with `homebase bots select-owner USERNAME`. Connect creates a dedicated,
 locked account, protected home, context, socket identity, isolated proxy and network policy. The
-account name and UID stay off the page. Install the selected provider's CLI for the target account
-or make it available on the system path. Complete provider sign-in and trust in that account.
-**Start** opens the dedicated runner. **Stop** stops it. On-demand is the default. An explicitly
+account name and UID stay off the page. Install the selected provider's CLI for the target account or make it available on the system path.
+Use `sudo homebase-bot-session sh PROFILE` (or `cli PROFILE`) to install/sign in inside that bot's
+firewall and proxy environment, or `sudo homebase-bot-session attach PROFILE` to attach to the
+running runner's private tmux pane to accept a folder-trust prompt. Because managed bots run with
+`SocketBindDeny=any` and a proxy-only firewall, prefer device-code or token-based CLI sign-in over
+localhost OAuth callbacks. **Start** opens the dedicated runner. **Stop** stops it. On-demand is the default. An explicitly
 enrolled always-on service is enabled on first Start. Disconnect revokes hub access before removing
 host resources and the managed home. Cleanup can be retried if the host was unavailable. Adoption
 through the registry importer leaves ownership of pre-existing accounts with the operator.
