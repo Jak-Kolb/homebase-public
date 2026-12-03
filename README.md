@@ -14,11 +14,12 @@ cloud account required.
 
 ## Install
 
-    git clone https://github.com/<user>/homebase-public && cd homebase-public
+    git clone https://github.com/Jak-Kolb/homebase-public && cd homebase-public
     ./setup
 
-`./setup` asks three things (a model, your username and a password), writes `.env`, checks the
-install and starts homebase at http://127.0.0.1:8080/. It needs [uv](https://docs.astral.sh/uv/).
+`./setup` asks where to keep data (the default is fine), then a model, your username and a
+password; writes `.env`; checks the install; and starts homebase at http://127.0.0.1:8080/.
+It needs [uv](https://docs.astral.sh/uv/).
 Run `cd hub && uv run homebase doctor` any time to check the install; every problem comes with
 its fix.
 

@@ -3,6 +3,18 @@
 # password), then it writes .env (mode 0600), runs `homebase doctor` and starts the hub on
 # 127.0.0.1. Safe to run again: it keeps an existing .env unless you choose to replace it.
 set -euo pipefail
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+  cat <<'EOF'
+Usage: ./setup
+Install and start homebase on this machine. Needs uv.
+
+Asks where to keep data, then a model, your username and a password. Writes
+.env (mode 0600), runs homebase doctor, and starts the hub on 127.0.0.1
+(port HOMEBASE_PORT, default 8080). Safe to run again: it keeps an existing
+.env unless you choose to replace it.
+EOF
+  exit 0
+fi
 cd "$(dirname "$(readlink -f "$0")")"
 ROOT=$PWD
 say() { printf '\n== %s\n' "$*"; }
