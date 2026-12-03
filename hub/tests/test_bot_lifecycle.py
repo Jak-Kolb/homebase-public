@@ -163,6 +163,10 @@ def test_host_plan_isolates_users_and_never_accepts_a_command(tmp_path, monkeypa
     assert observed[-1][1] == row["name"]
     folder = bot_accounts.BASE / "instances" / row["instance"]
     assert not (folder / "enrollment.json").exists()
+    import tomllib
+    proxy_cfg = tomllib.loads((folder / "proxy.toml").read_text())
+    assert proxy_cfg["agents"] == {"sample": row["port"]}
+    assert proxy_cfg["log"] == "/var/log/homebase-egress/connections.jsonl"
     assert all("start" not in cmd or "homebase-bot@" not in " ".join(cmd) for cmd, _ in observed)
     assert "meta skuid 41666 counter drop" in (folder / "policy.nft").read_text()
     host.network(row, "open")

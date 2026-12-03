@@ -97,7 +97,8 @@ class LinuxHost:
         self.write_policy(row, "protected")
         proxy = ("allow = " + json.dumps(self.policy["allow"]) + "\ndeny = " + json.dumps(self.policy["deny"]) +
                  "\nhub_socket = " + json.dumps(self.policy["hub_socket"]) +
-                 f"\n[agents]\n{unit} = {row['port']}\n")
+                 '\nlog = "/var/log/homebase-egress/connections.jsonl"' +
+                 f"\n[agents]\n{json.dumps(req['profile'])} = {row['port']}\n")
         (folder / "proxy.toml").write_text(proxy)
         (folder / "proxy.toml").chmod(0o644)
         proxy_url = f"http://127.0.0.1:{row['port']}"

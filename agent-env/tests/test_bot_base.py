@@ -151,3 +151,31 @@ def test_failed_install_rollback_tolerates_unloaded_systemd_units(sandbox_base, 
     assert not env.state_file.exists()
     assert not (env.base_dir / "instances").exists()
     assert not env.base_dir.exists()
+
+
+def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeypatch):
+    import tomllib
+
+    resolv = tmp_path / "resolv.conf"
+    resolv.write_text("# WSL2 resolver\nnameserver 10.255.255.254\nnameserver 10.255.255.254\n")
+    assert bot_base.detect_dns(resolv) == ("10.255.255.254",)
+
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    plan = bot_base.plan(owner, dns=["10.255.255.254"])
+    proxy_unit = plan.files["/etc/systemd/system/homebase-bot-proxy@.service"][1]
+    assert "BindsTo=homebase-bot-policy@%i.service homebase-agents-firewall.service" in proxy_unit
+    assert "SupplementaryGroups=agents" in proxy_unit
+    assert "InaccessiblePaths=-/srv/code" in proxy_unit
+    assert "LogsDirectory=homebase-egress" in proxy_unit
+    assert "ExecStartPre=+/usr/sbin/nft list table inet homebase_agents" in proxy_unit
+
+    bot_unit = plan.files["/etc/systemd/system/homebase-bot@.service"][1]
+    assert "ExecStartPre=+/usr/sbin/nft list table inet %i" in bot_unit
+
+    nft = plan.files["/etc/homebase-agents.nft"][1]
+    assert "ip daddr 10.255.255.254 udp dport 53 accept" in nft
+    assert "ip daddr 10.255.255.254 tcp dport 53 accept" in nft
+    assert "::ffff:0:0/96" in nft
+
+    base_cfg = tomllib.loads(plan.files["/etc/homebase-bots/base.toml"][1])
+    assert base_cfg["dns"] == ["10.255.255.254"]

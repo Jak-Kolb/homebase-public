@@ -5,6 +5,7 @@ import argparse
 import fcntl
 import grp
 import hashlib
+import ipaddress
 import json
 import os
 import pwd
@@ -37,15 +38,21 @@ WantedBy=multi-user.target
 
 PROXY_UNIT = """[Unit]
 Description=Homebase bot download proxy %i
-BindsTo=homebase-bot-policy@%i.service
-After=homebase-bot-policy@%i.service network-online.target
+BindsTo=homebase-bot-policy@%i.service homebase-agents-firewall.service
+After=homebase-bot-policy@%i.service homebase-agents-firewall.service network-online.target
 
 [Service]
 User={user}
+Group={user}
+SupplementaryGroups={group}
+LogsDirectory=homebase-egress
+LogsDirectoryMode=0750
+ExecStartPre=+/usr/sbin/nft list table inet homebase_agents
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/homebase-egress-proxy /etc/homebase-bots/instances/%i/proxy.toml
 NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
+InaccessiblePaths=-/srv/code
 PrivateTmp=yes
 Restart=on-failure
 
@@ -66,6 +73,7 @@ EnvironmentFile=/etc/homebase-bots/instances/%i/environment
 RuntimeDirectory=homebase-bot-%i
 RuntimeDirectoryMode=0700
 UMask=0077
+ExecStartPre=+/usr/sbin/nft list table inet %i
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/homebase-bot.py --managed /var/lib/homebase-bots/homes/agent-%i/runner
 MemoryHigh=8G
 MemoryMax=10G
@@ -89,6 +97,26 @@ WantedBy=multi-user.target
 """
 
 
+def detect_dns(resolv_path=Path("/etc/resolv.conf"), fallback=("127.0.0.53",)):
+    """Read valid nameserver IPs from resolv.conf (handles WSL2 resolvers like 10.255.255.254)."""
+    found = []
+    try:
+        text = Path(resolv_path).read_text(encoding="utf-8")
+    except OSError:
+        return tuple(fallback)
+    for line in text.splitlines():
+        parts = line.split("#", 1)[0].split()
+        if len(parts) >= 2 and parts[0] == "nameserver":
+            raw = parts[1].split("%", 1)[0]
+            try:
+                addr = ipaddress.ip_address(raw).compressed
+            except ValueError:
+                continue
+            if addr not in found:
+                found.append(addr)
+    return tuple(found) if found else tuple(fallback)
+
+
 def first_free(candidates, lookup):
     for value in candidates:
         try:
@@ -98,13 +126,15 @@ def first_free(candidates, lookup):
     raise ValueError("No free numeric identity for the sandbox base.")
 
 
-def plan(owner):
+def plan(owner, dns=None):
     user = pwd.getpwnam(owner)
     if not user.pw_uid:
         raise ValueError("Select the unprivileged hub owner.")
     # Agent-env's config template describes legacy static agents. This path only installs the base.
     cfg = replace(agentenv.load_config(HERE / "config.example.toml"), owner=owner, agents=(),
                   approverd=True, hub_socket="/run/homebase/mcp.sock")
+    resolvers = tuple(ipaddress.ip_address(d).compressed for d in dns) if dns else detect_dns(fallback=cfg.dns)
+    cfg = replace(cfg, dns=resolvers)
     if STATE.exists():
         saved = json.loads(STATE.read_text())
         gid, proxy_uid = saved["gid"], saved["proxy_uid"]
@@ -129,19 +159,28 @@ def plan(owner):
     end = rules.index("  chain in {")
     rules = [line for line in rules[:end] if "{  }" not in line] + ["}"]
     idx = next(i for i, line in enumerate(rules) if f"meta skuid {cfg.proxy_uid} " in line)
-    rules.insert(idx, f"    meta skuid {cfg.proxy_uid} ip daddr 127.0.0.1 tcp sport 11000-18999 ct state established accept")
+    tcp_dns = [f"    meta skuid {cfg.proxy_uid} {'ip6' if ':' in d else 'ip'} daddr {d} tcp dport 53 accept" for d in cfg.dns]
+    rules[idx:idx] = [
+        f"    meta skuid {cfg.proxy_uid} ip daddr 127.0.0.1 tcp sport 11000-18999 ct state established accept",
+        *tcp_dns,
+    ]
+    rules = [
+        line.replace("ip6 daddr { ::1, fc00::/7,", "ip6 daddr { ::1, ::ffff:0:0/96, fc00::/7,")
+        for line in rules
+    ]
     base.files["/etc/homebase-agents.nft"] = 0o644, "\n".join(rules) + "\n"
     base.commands = [cmd for cmd in base.commands if cmd[0] != "visudo" and
                      "homebase-egress-proxy.service" not in cmd]
     base.commands += [["install", "-d", "-m", "755", BASE], ["install", "-d", "-m", "711", HOMES], ["install", "-d", "-m", "755", BASE + "/instances"],
                       ["install", "-d", "-m", "2750", "-o", owner, "-g", cfg.group, "/run/homebase"]]
     base.files["/etc/tmpfiles.d/homebase-bots.conf"] = (0o644, f"d /run/homebase 2750 {owner} {cfg.group} -\n")
-    for name, unit in (("policy@", POLICY_UNIT), ("proxy@", PROXY_UNIT.format(user=cfg.proxy_user))):
+    for name, unit in (("policy@", POLICY_UNIT), ("proxy@", PROXY_UNIT.format(user=cfg.proxy_user, group=cfg.group))):
         base.files[f"/etc/systemd/system/homebase-bot-{name}.service"] = 0o644, unit
     base.files["/etc/systemd/system/homebase-bot@.service"] = 0o644, BOT_UNIT
     base.files["/usr/local/bin/homebase-mcp"] = 0o755, (HERE / "homebase-mcp").read_text()
     base.files["/usr/local/libexec/homebase-bot.py"] = 0o644, (HERE.parent / "hub/src/homebase/bot_runner.py").read_text()
-    data = {"schema": 1, "group": cfg.group, "gid": gid, "proxy_uid": proxy_uid, "hub_socket": cfg.hub_socket, "allow": cfg.allow, "deny": cfg.deny}
+    data = {"schema": 1, "group": cfg.group, "gid": gid, "proxy_uid": proxy_uid, "hub_socket": cfg.hub_socket,
+            "dns": list(cfg.dns), "allow": cfg.allow, "deny": cfg.deny}
     base.files[BASE + "/hub.env"] = 0o644, (
         f"HOMEBASE_MCP=1\nHOMEBASE_MCP_SOCKET={cfg.hub_socket}\nHOMEBASE_EGRESS_UID={cfg.proxy_uid}\n"
         "HOMEBASE_PLUGINS=homebase.channels\n")
@@ -330,8 +369,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "install", "uninstall"))
     parser.add_argument("--owner", required=True)
+    parser.add_argument("--dns", action="append", help="DNS resolver IP for the egress proxy (default: from /etc/resolv.conf)")
     args = parser.parse_args()
-    base = plan(args.owner)
+    base = plan(args.owner, dns=args.dns)
     if args.action == "plan":
         agentenv.print_plan(base)
         return
