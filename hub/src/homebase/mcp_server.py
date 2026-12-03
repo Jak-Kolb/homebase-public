@@ -211,7 +211,7 @@ async def dispatch(
         audit = app[AUDIT]
         if audit is not None:
             await asyncio.to_thread(
-                audit.record, caller=who, door=door, ip=ip, tool=name, args=args, status=status,
+                audit.record, caller=who, door=door, ip=ip, tool=name, args=args if tool.audit_args else {}, status=status,
                 duration_ms=elapsed_ms, results=ctx.meta.get("results"),
             )
         return {"content": [{"type": "text", "text": text}, *ctx.content], "isError": is_error}

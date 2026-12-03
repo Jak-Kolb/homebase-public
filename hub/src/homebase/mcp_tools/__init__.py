@@ -54,6 +54,7 @@ class McpTool:
     # If set, only these agent profiles see and can call the tool, whatever scopes others hold.
     agents: frozenset[str] | None = None
 
+    audit_args: bool = True
     def allows(self, agent) -> bool:
         return self.scope in agent.scopes and (self.agents is None or agent.name in self.agents)
 

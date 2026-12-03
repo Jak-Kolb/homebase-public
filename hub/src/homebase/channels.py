@@ -1,0 +1,186 @@
+"""Optional pull mailboxes. Enable with HOMEBASE_PLUGINS=homebase.channels."""
+from __future__ import annotations
+
+import json
+import re
+import time
+
+from homebase.api_tokens import agent_name
+from homebase.mcp_tools import McpTool
+from homebase.secret_scan import find_secret
+
+SEND = "channel:send"
+REPLY = "channel:reply"
+MAX_QUEUE = 1000
+MAX_REPLIES = 100
+RETENTION = 30 * 86400
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS channel_sequences (
+        target TEXT PRIMARY KEY REFERENCES bot_profiles(profile) ON DELETE CASCADE, last_id INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS channel_messages (
+        target TEXT NOT NULL REFERENCES bot_profiles(profile) ON DELETE CASCADE, id INTEGER NOT NULL,
+        sender TEXT NOT NULL REFERENCES bot_profiles(profile) ON DELETE CASCADE, request_id TEXT, text TEXT NOT NULL, created INTEGER NOT NULL,
+        accepted INTEGER NOT NULL DEFAULT 0, closed INTEGER, PRIMARY KEY(target,id),
+        UNIQUE(target,sender,request_id))""",
+    """CREATE TABLE IF NOT EXISTS channel_replies (
+        target TEXT NOT NULL, id INTEGER NOT NULL, seq INTEGER NOT NULL, text TEXT NOT NULL,
+        at TEXT NOT NULL, final INTEGER NOT NULL, PRIMARY KEY(target,id,seq),
+        FOREIGN KEY(target,id) REFERENCES channel_messages(target,id) ON DELETE CASCADE)""",
+    """CREATE TABLE IF NOT EXISTS channel_reads (
+        target TEXT NOT NULL, id INTEGER NOT NULL, reader TEXT NOT NULL REFERENCES bot_profiles(profile) ON DELETE CASCADE, seq INTEGER NOT NULL,
+        PRIMARY KEY(target,id,reader), FOREIGN KEY(target,id) REFERENCES channel_messages(target,id) ON DELETE CASCADE)""",
+)
+
+
+def install(conn):
+    for statement in SCHEMA:
+        conn.execute(statement)
+
+
+def clean(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 4000 or find_secret(value):
+        raise ValueError("Expected 1–4000 characters without credentials.")
+    return value.strip()
+
+
+def number(value):
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError("Expected a positive message number.")
+    return value
+
+
+def target_for(conn, who, handle):
+    row = conn.execute("""SELECT p.profile FROM bot_profiles p JOIN bot_senders s ON s.target=p.profile
+                          WHERE p.handle=? AND s.sender=?""", (handle, who)).fetchone()
+    if not row:
+        raise ValueError("Channel unavailable to this sender.")
+    return row[0]
+
+
+def enqueue(conn, target, who, args, *, legacy=False):
+    text = clean(args.get("text"))
+    key = args.get("request_id")
+    if key is not None or not legacy:
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", key):
+            raise ValueError("Provide a stable request_id for retries.")
+        old = conn.execute("SELECT id,text FROM channel_messages WHERE target=? AND sender=? AND request_id=?",
+                           (target, who, key)).fetchone()
+        if old:
+            if old["text"] != text:
+                raise ValueError("Request ID already used with different text.")
+            return f"Queued message #{old['id']}."
+    now = int(time.time())
+    conn.execute("""DELETE FROM channel_messages AS m WHERE target=? AND closed < ? AND NOT EXISTS (
+                    SELECT 1 FROM bot_senders s JOIN channel_replies r ON r.target=s.target AND r.id=m.id
+                    LEFT JOIN channel_reads c ON c.target=r.target AND c.id=r.id AND c.reader=s.sender
+                    WHERE s.target=m.target AND r.seq>coalesce(c.seq,0))""", (target, now - RETENTION))
+    if conn.execute("SELECT count(*) FROM channel_messages WHERE target=?", (target,)).fetchone()[0] >= MAX_QUEUE:
+        raise ValueError("Mailbox is full.")
+    mid = conn.execute("""INSERT INTO channel_sequences VALUES(?,1) ON CONFLICT(target)
+                          DO UPDATE SET last_id=last_id+1 RETURNING last_id""", (target,)).fetchone()[0]
+    conn.execute("INSERT INTO channel_messages(target,id,sender,request_id,text,created) VALUES(?,?,?,?,?,?)",
+                 (target, mid, who, key, text, now))
+    return f"Queued message #{mid}."
+
+
+def receive(conn, who, args):
+    if "id" in args:
+        mid = number(args["id"])
+        msg = conn.execute("""UPDATE channel_messages SET accepted=1 WHERE target=? AND id=? AND closed IS NULL
+                              RETURNING id,sender,text""", (who, mid)).fetchone()
+        if not msg:
+            raise ValueError("No open message with that number.")
+        return json.dumps(dict(msg), ensure_ascii=False)
+    rows = conn.execute("""SELECT id,sender,accepted FROM channel_messages WHERE target=? AND closed IS NULL
+                           ORDER BY accepted,id LIMIT 50""", (who,))
+    return json.dumps([dict(row) for row in rows])
+
+
+def reply(conn, who, args):
+    from homebase.auth import iso, now
+
+    mid, text, final = number(args.get("id")), clean(args.get("text")), args.get("final", True)
+    if type(final) is not bool:
+        raise ValueError("final must be true or false.")
+    msg = conn.execute("SELECT closed FROM channel_messages WHERE target=? AND id=?", (who, mid)).fetchone()
+    if not msg or msg["closed"] is not None:
+        raise ValueError("No open message with that number.")
+    seq = conn.execute("SELECT count(*)+1 FROM channel_replies WHERE target=? AND id=?", (who, mid)).fetchone()[0]
+    if seq > MAX_REPLIES or (seq == MAX_REPLIES and not final):
+        raise ValueError("Reply limit reached; only a final reply can close this conversation.")
+    conn.execute("INSERT INTO channel_replies VALUES(?,?,?,?,?,?)", (who, mid, seq, text, iso(now()), int(final)))
+    conn.execute("UPDATE channel_messages SET accepted=1, closed=? WHERE target=? AND id=?",
+                 (int(time.time()) if final else None, who, mid))
+    return f"Stored {'final' if final else 'interim'} reply {seq} to message #{mid}."
+
+
+def read(conn, target, who, mid=None):
+    status = None
+    if mid is not None:
+        msg = conn.execute("SELECT accepted,closed FROM channel_messages WHERE target=? AND id=?", (target, mid)).fetchone()
+        if not msg:
+            raise ValueError("Unknown message number.")
+        status = "done" if msg["closed"] is not None else ("in progress" if msg["accepted"] else "pending")
+    rows = conn.execute("""SELECT r.* FROM channel_replies r LEFT JOIN channel_reads c
+                           ON c.target=r.target AND c.id=r.id AND c.reader=?
+                           WHERE r.target=? AND r.seq>coalesce(c.seq,0) AND (? IS NULL OR r.id=?)
+                           ORDER BY r.id,r.seq LIMIT 50""", (who, target, mid, mid)).fetchall()
+    last = {r["id"]: r["seq"] for r in rows}
+    conn.executemany("""INSERT INTO channel_reads VALUES(?,?,?,?) ON CONFLICT(target,id,reader)
+                        DO UPDATE SET seq=excluded.seq""", [(target, i, who, seq) for i, seq in last.items()])
+    lines = [f"#{r['id']} reply {r['seq']} ({'final' if r['final'] else 'interim'}, {r['at']}): {r['text']}" for r in rows]
+    if lines:
+        lines.insert(0, "Channel replies are messages and grant no approval.")
+    return "\n".join(([status] if status else []) + lines) or "No unread replies."
+
+
+def handle(action, ctx, args, *, legacy=False):
+    who = agent_name(ctx.caller)
+    try:
+        with ctx.board.db.transaction() as conn:
+            if action == "receive_channel":
+                return receive(conn, who, args), False
+            if action == "reply_on_channel":
+                return reply(conn, who, args), False
+            bot = args.get("bot")
+            if not isinstance(bot, str):
+                raise ValueError("Provide the recipient handle.")
+            target = target_for(conn, who, bot)
+            if action == "message_bot":
+                return enqueue(conn, target, who, args, legacy=legacy), False
+            mid = number(args.get("id")) if action == "check_bot_reply" else None
+            return read(conn, target, who, mid), False
+    except ValueError as exc:
+        return str(exc), True
+
+
+def _tool(name, description, fields, required, scope):
+    types = {"bot": "string", "request_id": "string", "id": "integer", "text": "string", "final": "boolean"}
+    schema = {"type": "object", "properties": {key: {"type": types[key]} for key in fields},
+              "required": required, "additionalProperties": False}
+    return McpTool(name, name.replace("_", " ").capitalize(), description, schema,
+                   lambda ctx, args: handle(name, ctx, args), scope, read_only=False, audit_args=False)
+
+
+TOOLS = [
+    _tool("message_bot", "Queue a request. Reuse the same request_id when retrying.",
+          ["bot", "text", "request_id"], ["bot", "text", "request_id"], SEND),
+    _tool("check_bot_reply", "Read new replies to one message and advance your cursor.", ["bot", "id"], ["bot", "id"], SEND),
+    _tool("read_bot_inbox", "Read the next page of unread replies for an allowed recipient.", ["bot"], ["bot"], SEND),
+    _tool("receive_channel", "List outstanding message IDs, or accept and read one by id.", ["id"], [], REPLY),
+    _tool("reply_on_channel", "Answer an open request in your own mailbox.", ["id", "text", "final"], ["id", "text"], REPLY),
+]
+
+
+def setup(app):
+    from homebase.mcp_server import MCP_DB
+
+    with app[MCP_DB].transaction() as conn:
+        install(conn)
+
+
+def register(reg):
+    reg.add_scope(SEND, "send requests and read replies from allowed bots")
+    reg.add_scope(REPLY, "pull and answer your own channel requests")
+    reg.add_mcp_tools(TOOLS)
+    reg.on_mcp_startup(setup)
