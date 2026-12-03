@@ -586,3 +586,33 @@ async def test_ollama_pull_streaming_progress_and_ask_activation(
     assert ask2.status == 200
     aevents2 = _parse_ndjson(await ask2.text())
     assert "".join(ev["d"] for ev in aevents2 if ev.get("t") == "text") == "Local qwen3.5:9b ready"
+
+
+async def test_chat_widget_wizard_ui_contract_and_csp(config, tmp_path, aiohttp_client):
+    cfg = _unconfigured(config, tmp_path)
+    client = await aiohttp_client(make_app(cfg))
+    await _as(client, "owner", "1111")
+
+    js_resp = await client.get("/static/chat_widget.js")
+    assert js_resp.status == 200
+    js = await js_resp.text()
+    assert "Set up personal chatbot" in js
+    assert "Cloud API" in js
+    assert "Local Ollama" in js
+    assert "/api/chat/setup/status" in js
+    assert "/api/chat/setup/cloud/test" in js
+    assert "/api/chat/setup/cloud" in js
+    assert "/api/chat/setup/ollama/select" in js
+    assert "/api/chat/setup/ollama/pull" in js
+    assert "disclosure_accepted" in js
+    assert "study notes" in js
+    assert 'cloudKeyInput.value = ""' in js
+    # CSP script-src 'self': no inline event handler strings in wizard DOM creation.
+    assert "onclick=" not in js.lower()
+    assert "onchange=" not in js.lower()
+
+    css_resp = await client.get("/static/chat_widget.css")
+    assert css_resp.status == 200
+    css = await css_resp.text()
+    for selector in (".sh-chat-setup-btn", ".sh-chat-wizard", ".sh-chat-disclosure", ".sh-chat-pull-progress"):
+        assert selector in css

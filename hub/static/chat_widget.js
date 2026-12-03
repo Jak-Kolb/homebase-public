@@ -201,6 +201,135 @@
     role: "status",
   });
 
+  // Unconfigured banner: shown only until Ask has a model configured.
+  var setupBannerText = el("p", { class: "sh-chat-setup-text" });
+  var setupBannerBtn = el("button", {
+    type: "button",
+    class: "sh-chat-setup-btn",
+    text: "Set up personal chatbot",
+    hidden: "hidden",
+  });
+  var setupBanner = el("div", {
+    class: "sh-chat-setup-banner",
+    hidden: "hidden",
+    role: "region",
+    "aria-label": "Personal chatbot setup",
+  }, [setupBannerText, setupBannerBtn]);
+
+  // Two-path personal chatbot wizard (Cloud API | Local Ollama), strict CSP (no inline handlers).
+  var wizardBackBtn = el("button", { type: "button", class: "sh-chat-wiz-back", text: "Back" });
+  var wizardHead = el("div", { class: "sh-chat-wiz-head" }, [
+    el("strong", { text: "Set up personal chatbot" }),
+    wizardBackBtn,
+  ]);
+  var tabCloudBtn = el("button", {
+    type: "button",
+    role: "tab",
+    class: "sh-chat-wiz-tab active",
+    "aria-selected": "true",
+    text: "Cloud API",
+  });
+  var tabOllamaBtn = el("button", {
+    type: "button",
+    role: "tab",
+    class: "sh-chat-wiz-tab",
+    "aria-selected": "false",
+    text: "Local Ollama",
+  });
+  var wizardTabs = el("div", { class: "sh-chat-wiz-tabs", role: "tablist" }, [tabCloudBtn, tabOllamaBtn]);
+  var wizardStatus = el("div", { class: "sh-chat-wiz-status", hidden: "hidden", role: "status" });
+
+  // Cloud API tab controls
+  var cloudProviderSel = el("select", { class: "sh-chat-wiz-input", "aria-label": "Cloud provider" });
+  [
+    ["openai", "OpenAI"],
+    ["anthropic", "Anthropic (Claude)"],
+    ["gemini", "Google (Gemini)"],
+    ["xai", "xAI (Grok)"],
+    ["custom", "Custom OpenAI-compatible URL"],
+  ].forEach(function (pair) {
+    cloudProviderSel.appendChild(el("option", { value: pair[0], text: pair[1] }));
+  });
+  var cloudUrlInput = el("input", {
+    type: "url",
+    class: "sh-chat-wiz-input",
+    placeholder: "https://api.example.com/v1/",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  var cloudUrlField = el("label", { class: "sh-chat-wiz-field", hidden: "hidden" }, [
+    el("span", { text: "OpenAI-compatible base URL" }),
+    cloudUrlInput,
+  ]);
+  var cloudKeyInput = el("input", {
+    type: "password",
+    class: "sh-chat-wiz-input",
+    placeholder: "Paste API key",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  var cloudTestBtn = el("button", {
+    type: "button",
+    class: "sh-chat-wiz-secondary",
+    text: "Test key & load models",
+  });
+  var cloudModelSel = el("select", {
+    class: "sh-chat-wiz-input",
+    "aria-label": "Model",
+    disabled: "disabled",
+  }, [el("option", { value: "", text: "Test your key to load models" })]);
+  var cloudDisclosureText = el("p", {
+    class: "sh-chat-disclosure-text",
+    text: "When you enable a cloud model, your questions and matching passages from your study notes are sent to that provider's servers.",
+  });
+  var cloudDisclosureCheck = el("input", { type: "checkbox" });
+  var cloudDisclosureBox = el("div", { class: "sh-chat-disclosure" }, [
+    cloudDisclosureText,
+    el("label", { class: "sh-chat-disclosure-check" }, [
+      cloudDisclosureCheck,
+      el("span", { text: "I understand and want to enable this cloud provider" }),
+    ]),
+  ]);
+  var cloudSaveBtn = el("button", {
+    type: "button",
+    class: "sh-chat-wiz-primary",
+    text: "Save & enable",
+    disabled: "disabled",
+  });
+  var cloudPane = el("div", { class: "sh-chat-wiz-pane" }, [
+    el("label", { class: "sh-chat-wiz-field" }, [el("span", { text: "Provider" }), cloudProviderSel]),
+    cloudUrlField,
+    el("label", { class: "sh-chat-wiz-field" }, [el("span", { text: "API key" }), cloudKeyInput]),
+    el("div", { class: "sh-chat-wiz-actions" }, [cloudTestBtn]),
+    el("label", { class: "sh-chat-wiz-field" }, [el("span", { text: "Model" }), cloudModelSel]),
+    cloudDisclosureBox,
+    el("div", { class: "sh-chat-wiz-actions" }, [cloudSaveBtn]),
+  ]);
+
+  // Local Ollama tab controls
+  var ollamaHwBox = el("div", { class: "sh-chat-hw" });
+  var ollamaStateBox = el("div", { class: "sh-chat-ollama-state" });
+  var ollamaPullText = el("div", { class: "sh-chat-pull-text" });
+  var ollamaPullBar = el("progress", { class: "sh-chat-pull-bar", max: "100", value: "0" });
+  var ollamaPullBox = el("div", { class: "sh-chat-pull-progress", hidden: "hidden" }, [
+    ollamaPullText,
+    ollamaPullBar,
+  ]);
+  var ollamaModelsBox = el("div", { class: "sh-chat-model-list" });
+  var ollamaPane = el("div", { class: "sh-chat-wiz-pane", hidden: "hidden" }, [
+    ollamaHwBox,
+    ollamaStateBox,
+    ollamaPullBox,
+    ollamaModelsBox,
+  ]);
+
+  var wizardEl = el("div", {
+    class: "sh-chat-wizard",
+    hidden: "hidden",
+    role: "region",
+    "aria-label": "Set up personal chatbot",
+  }, [wizardHead, wizardTabs, wizardStatus, cloudPane, ollamaPane]);
+
   var input = el("textarea", {
     rows: "1",
     maxlength: "16000",
@@ -238,7 +367,7 @@
     hidden: "hidden",
     role: "dialog",
     "aria-label": "Ask",
-  }, [handle, header, logEl, notice, form]);
+  }, [handle, header, logEl, wizardEl, setupBanner, notice, form]);
   var resizeMask = el("div", { class: "sh-chat-resize-mask" });
 
   function isNarrow() {
@@ -355,7 +484,7 @@
     tutorBtn.setAttribute("aria-pressed", on ? "true" : "false");
     tutorBtn.classList.toggle("on", on);
     empty.textContent = on ? TUTOR_EMPTY : ASK_EMPTY;
-    if (!chatOff) {
+    if (!chatOff && askConfigured) {
       input.placeholder = on ? "Say \u201cquiz me\u201d, a topic, or your answer\u2026" : "Ask a question\u2026";
     }
   }
@@ -437,9 +566,366 @@
   var loaded = false;
   var painting = null;
   var chatOff = false;
+  var askConfigured = true;
+  var canSetupAsk = false;
+  var wizardOpen = false;
+  var cloudIsCloud = true;
+  var cloudModelsLoaded = false;
+  var wizardBusy = false;
+
+  function setWizardStatus(msg, isError) {
+    if (!msg) {
+      wizardStatus.hidden = true;
+      wizardStatus.textContent = "";
+      wizardStatus.classList.remove("error");
+      return;
+    }
+    wizardStatus.hidden = false;
+    wizardStatus.textContent = msg;
+    wizardStatus.classList.toggle("error", Boolean(isError));
+  }
+
+  function syncCloudSaveEnabled() {
+    var okModel = cloudModelsLoaded && Boolean(cloudModelSel.value);
+    var okDisclosure = !cloudIsCloud || cloudDisclosureCheck.checked;
+    cloudSaveBtn.disabled = wizardBusy || !okModel || !okDisclosure;
+  }
+
+  function setWizardTab(tab) {
+    var isCloud = tab === "cloud";
+    tabCloudBtn.classList.toggle("active", isCloud);
+    tabCloudBtn.setAttribute("aria-selected", isCloud ? "true" : "false");
+    tabOllamaBtn.classList.toggle("active", !isCloud);
+    tabOllamaBtn.setAttribute("aria-selected", !isCloud ? "true" : "false");
+    cloudPane.hidden = !isCloud;
+    ollamaPane.hidden = isCloud;
+    setWizardStatus("", false);
+  }
+
+  function closeWizard() {
+    wizardOpen = false;
+    wizardEl.hidden = true;
+    logEl.hidden = false;
+    form.hidden = false;
+    cloudKeyInput.value = "";
+    ollamaPullBox.hidden = true;
+    setWizardStatus("", false);
+    if (!askConfigured && !chatOff) {
+      setupBanner.hidden = false;
+    }
+  }
+
+  function setAskConfigured(configured, canSetup, bannerMsg) {
+    askConfigured = Boolean(configured);
+    if (typeof canSetup === "boolean") canSetupAsk = canSetup;
+    if (askConfigured) {
+      setupBanner.hidden = true;
+      if (wizardOpen) closeWizard();
+      if (!chatOff) {
+        input.disabled = false;
+        sendBtn.disabled = false;
+        updateMode();
+      }
+      if (bannerMsg) {
+        notice.hidden = false;
+        notice.textContent = bannerMsg;
+      }
+    } else {
+      setupBannerText.textContent = canSetupAsk
+        ? "No personal chatbot is set up yet."
+        : "Ask is not set up on this hub yet. Ask the hub owner to configure a model.";
+      setupBannerBtn.hidden = !canSetupAsk;
+      setupBanner.hidden = wizardOpen || chatOff;
+      if (!chatOff) {
+        input.disabled = true;
+        sendBtn.disabled = true;
+        input.placeholder = "Set up a personal chatbot to use Ask.";
+      }
+    }
+  }
+
+  function renderOllamaStatus(statusData) {
+    var hw = statusData.hardware || {};
+    var ollama = statusData.ollama || {};
+    var recs = Array.isArray(statusData.recommended_models) ? statusData.recommended_models : [];
+
+    var hwSummary = hw.vendor === "cpu"
+      ? "Detected: CPU only" + (hw.ram_gb ? " (" + hw.ram_gb + " GB RAM)" : "")
+      : "Detected: " + (hw.gpu_name || "GPU") + (hw.vram_gb ? " (" + hw.vram_gb + " GB usable VRAM)" : "");
+    var hwChildren = [el("div", { class: "sh-chat-hw-title", text: hwSummary })];
+    if (hw.note) hwChildren.push(el("div", { class: "sh-chat-hw-note", text: hw.note }));
+    ollamaHwBox.replaceChildren.apply(ollamaHwBox, hwChildren);
+
+    var recheckBtn = el("button", {
+      type: "button",
+      class: "sh-chat-wiz-secondary",
+      text: ollama.running ? "Refresh" : "Re-check",
+    });
+    recheckBtn.addEventListener("click", function () {
+      refreshWizardStatus();
+    });
+
+    if (ollama.running) {
+      ollamaStateBox.replaceChildren(
+        el("div", { class: "sh-chat-ollama-row" }, [
+          el("span", { text: "Ollama is running on this machine." }),
+          recheckBtn,
+        ])
+      );
+    } else {
+      var list = el("ol", { class: "sh-chat-install-steps" });
+      (ollama.install_steps || []).forEach(function (step) {
+        list.appendChild(el("li", { text: step }));
+      });
+      ollamaStateBox.replaceChildren(
+        el("div", { class: "sh-chat-ollama-row" }, [
+          el("span", { text: ollama.installed ? "Ollama is installed, but not running." : "Ollama was not found on this machine." }),
+          recheckBtn,
+        ]),
+        list
+      );
+    }
+
+    ollamaModelsBox.replaceChildren();
+    if (!recs.length) {
+      ollamaModelsBox.appendChild(el("p", { class: "sh-chat-hw-note", text: "No local models fit the detected memory." }));
+      return;
+    }
+    recs.forEach(function (m) {
+      var btn = el("button", {
+        type: "button",
+        class: m.installed ? "sh-chat-wiz-primary" : "sh-chat-wiz-secondary",
+        text: m.installed ? "Use model" : "Pull & enable",
+      });
+      if (!ollama.running || wizardBusy) btn.disabled = true;
+      btn.addEventListener("click", function () {
+        if (m.installed) selectOllamaModel(m.id);
+        else pullOllamaModel(m.id);
+      });
+      var card = el("div", { class: "sh-chat-model-card" }, [
+        el("div", { class: "sh-chat-model-head" }, [
+          el("strong", { text: m.label + " (" + m.size_gb + " GB)" }),
+          el("code", { text: m.id }),
+        ]),
+        el("div", { class: "sh-chat-model-meta", text: "Context: " + m.recommended_context }),
+        el("div", { class: "sh-chat-model-notes", text: m.notes }),
+        el("div", { class: "sh-chat-model-act" }, [btn]),
+      ]);
+      ollamaModelsBox.appendChild(card);
+    });
+  }
+
+  async function refreshWizardStatus() {
+    setWizardStatus("Checking local hardware and Ollama…", false);
+    try {
+      var resp = await fetch("/api/chat/setup/status", { credentials: "same-origin" });
+      if (!resp.ok) {
+        setWizardStatus(await resp.text() || "Could not load chatbot setup status.", true);
+        return;
+      }
+      var data = await resp.json();
+      if (data.disclosure) cloudDisclosureText.textContent = data.disclosure;
+      if (Array.isArray(data.providers) && data.providers.length) {
+        var cur = cloudProviderSel.value || data.providers[0].id;
+        cloudProviderSel.replaceChildren();
+        data.providers.forEach(function (p) {
+          cloudProviderSel.appendChild(el("option", { value: p.id, text: p.label }));
+        });
+        cloudProviderSel.value = cur;
+      }
+      cloudUrlField.hidden = cloudProviderSel.value !== "custom";
+      renderOllamaStatus(data);
+      setWizardStatus("", false);
+    } catch (_) {
+      setWizardStatus("Could not check setup status.", true);
+    }
+  }
+
+  function openWizard() {
+    wizardOpen = true;
+    logEl.hidden = true;
+    setupBanner.hidden = true;
+    form.hidden = true;
+    wizardEl.hidden = false;
+    cloudModelsLoaded = false;
+    cloudModelSel.disabled = true;
+    cloudModelSel.replaceChildren(el("option", { value: "", text: "Test your key to load models" }));
+    cloudDisclosureCheck.checked = false;
+    cloudIsCloud = true;
+    cloudDisclosureBox.hidden = false;
+    syncCloudSaveEnabled();
+    setWizardTab("cloud");
+    refreshWizardStatus();
+  }
+
+  async function testCloudKey() {
+    wizardBusy = true;
+    cloudTestBtn.disabled = true;
+    syncCloudSaveEnabled();
+    setWizardStatus("Testing connection and loading models…", false);
+    try {
+      var payload = {
+        provider: cloudProviderSel.value,
+        api_key: cloudKeyInput.value.trim(),
+      };
+      if (payload.provider === "custom") payload.base_url = cloudUrlInput.value.trim();
+      var resp = await fetch("/api/chat/setup/cloud/test", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        cloudModelsLoaded = false;
+        cloudModelSel.disabled = true;
+        setWizardStatus((await resp.text()) || "Could not verify API key.", true);
+        return;
+      }
+      var data = await resp.json();
+      cloudModelSel.replaceChildren();
+      (data.models || []).forEach(function (id) {
+        cloudModelSel.appendChild(el("option", { value: id, text: id }));
+      });
+      if (data.default_model) cloudModelSel.value = data.default_model;
+      cloudModelSel.disabled = !(data.models && data.models.length);
+      cloudModelsLoaded = Boolean(data.models && data.models.length);
+      cloudIsCloud = data.is_cloud !== false;
+      cloudDisclosureBox.hidden = !cloudIsCloud;
+      if (data.disclosure) cloudDisclosureText.textContent = data.disclosure;
+      setWizardStatus("Loaded " + (data.models || []).length + " model(s). Pick one and enable below.", false);
+    } catch (_) {
+      setWizardStatus("Could not reach the hub to test your key.", true);
+    } finally {
+      wizardBusy = false;
+      cloudTestBtn.disabled = false;
+      syncCloudSaveEnabled();
+    }
+  }
+
+  async function saveCloudSetup() {
+    wizardBusy = true;
+    syncCloudSaveEnabled();
+    setWizardStatus("Saving chatbot settings…", false);
+    try {
+      var payload = {
+        provider: cloudProviderSel.value,
+        api_key: cloudKeyInput.value.trim(),
+        model: cloudModelSel.value,
+        disclosure_accepted: cloudIsCloud ? Boolean(cloudDisclosureCheck.checked) : false,
+      };
+      if (payload.provider === "custom") payload.base_url = cloudUrlInput.value.trim();
+      var resp = await fetch("/api/chat/setup/cloud", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        setWizardStatus((await resp.text()) || "Could not save settings.", true);
+        return;
+      }
+      var data = await resp.json();
+      setAskConfigured(true, true, "Personal chatbot ready (" + (data.model || payload.model) + ").");
+      input.focus();
+    } catch (_) {
+      setWizardStatus("Could not save chatbot settings.", true);
+    } finally {
+      wizardBusy = false;
+      syncCloudSaveEnabled();
+    }
+  }
+
+  async function selectOllamaModel(modelId) {
+    wizardBusy = true;
+    setWizardStatus("Enabling " + modelId + "…", false);
+    try {
+      var resp = await fetch("/api/chat/setup/ollama/select", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: modelId }),
+      });
+      if (!resp.ok) {
+        setWizardStatus((await resp.text()) || "Could not enable model.", true);
+        return;
+      }
+      setAskConfigured(true, true, "Local chatbot ready (" + modelId + ").");
+      input.focus();
+    } catch (_) {
+      setWizardStatus("Could not enable local model.", true);
+    } finally {
+      wizardBusy = false;
+    }
+  }
+
+  async function pullOllamaModel(modelId) {
+    wizardBusy = true;
+    setWizardStatus("", false);
+    ollamaPullBox.hidden = false;
+    ollamaPullText.textContent = "Starting pull for " + modelId + "…";
+    ollamaPullBar.removeAttribute("value");
+    Array.prototype.slice.call(ollamaModelsBox.querySelectorAll("button")).forEach(function (b) {
+      b.disabled = true;
+    });
+    try {
+      var resp = await fetch("/api/chat/setup/ollama/pull", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: modelId }),
+      });
+      if (!resp.ok || !resp.body) {
+        setWizardStatus((await resp.text()) || "Could not start Ollama pull.", true);
+        return;
+      }
+      var reader = resp.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = "";
+      var finished = false;
+      var handleLine = function (line) {
+        if (!line.trim()) return;
+        var ev;
+        try { ev = JSON.parse(line); } catch (_) { return; }
+        if (ev.t === "progress") {
+          if (typeof ev.percent === "number") {
+            ollamaPullBar.value = ev.percent;
+            ollamaPullText.textContent = (ev.status || "Pulling") + " (" + ev.percent + "%)";
+          } else {
+            ollamaPullBar.removeAttribute("value");
+            ollamaPullText.textContent = ev.status || "Pulling…";
+          }
+        } else if (ev.t === "done") {
+          finished = true;
+          setAskConfigured(true, true, "Local chatbot ready (" + (ev.model || modelId) + ").");
+          input.focus();
+        } else if (ev.t === "error") {
+          setWizardStatus(ev.error || "Pull failed.", true);
+        }
+      };
+      while (true) {
+        var step = await reader.read();
+        if (step.done) break;
+        buf += decoder.decode(step.value, { stream: true });
+        var lines = buf.split("\n");
+        buf = lines.pop();
+        lines.forEach(handleLine);
+      }
+      buf += decoder.decode();
+      if (buf.trim()) handleLine(buf);
+      if (!finished && wizardOpen) {
+        refreshWizardStatus();
+      }
+    } catch (_) {
+      setWizardStatus("Lost connection while pulling model.", true);
+    } finally {
+      wizardBusy = false;
+      ollamaPullBox.hidden = true;
+    }
+  }
 
   function setChatOff(message) {
     chatOff = true;
+    setupBanner.hidden = true;
     notice.hidden = false;
     notice.textContent = message || "Chat is turned off right now while the owner uses the computer.";
     input.disabled = true;
@@ -498,7 +984,7 @@
   }
 
   function setBusy(busy) {
-    if (chatOff) {
+    if (chatOff || !askConfigured) {
       input.disabled = true;
       sendBtn.disabled = true;
       return;
@@ -538,6 +1024,10 @@
     setEmptyVisible();
     if (data.disabled) {
       setChatOff(data.disabled_message || data.error);
+    } else if (data.configured === false) {
+      setAskConfigured(false, Boolean(data.can_setup));
+    } else {
+      setAskConfigured(true, Boolean(data.can_setup));
     }
   }
 
@@ -599,6 +1089,8 @@
         var data = await resp.json();
         if (data && data.disabled) {
           setChatOff(data.error || data.disabled_message);
+        } else if (data && data.unconfigured) {
+          setAskConfigured(false, Boolean(data.can_setup));
         }
         return data.error || "Something went wrong.";
       } catch (_) {
@@ -637,6 +1129,7 @@
   }
 
   async function sendMessage(text) {
+    if (!chatOff) notice.hidden = true;
     addMessage("user", text, false);
     var bubble = addMessage("assistant", "", true);
     var assembled = "";
@@ -763,6 +1256,23 @@
   });
   button.addEventListener("click", openPanel);
   closeBtn.addEventListener("click", closePanel);
+  setupBannerBtn.addEventListener("click", openWizard);
+  wizardBackBtn.addEventListener("click", closeWizard);
+  tabCloudBtn.addEventListener("click", function () { setWizardTab("cloud"); });
+  tabOllamaBtn.addEventListener("click", function () { setWizardTab("ollama"); });
+  cloudProviderSel.addEventListener("change", function () {
+    cloudUrlField.hidden = cloudProviderSel.value !== "custom";
+    cloudModelsLoaded = false;
+    cloudModelSel.disabled = true;
+    cloudModelSel.replaceChildren(el("option", { value: "", text: "Test your key to load models" }));
+    cloudIsCloud = true;
+    cloudDisclosureBox.hidden = false;
+    syncCloudSaveEnabled();
+  });
+  cloudTestBtn.addEventListener("click", testCloudKey);
+  cloudModelSel.addEventListener("change", syncCloudSaveEnabled);
+  cloudDisclosureCheck.addEventListener("change", syncCloudSaveEnabled);
+  cloudSaveBtn.addEventListener("click", saveCloudSetup);
   newBtn.addEventListener("click", function () {
     clearHistory().catch(function () {
       addMessage("error", "Could not start a new conversation.", false);
