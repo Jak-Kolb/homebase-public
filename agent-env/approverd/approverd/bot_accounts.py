@@ -23,7 +23,8 @@ RUNNER = "/usr/local/libexec/homebase-bot.py"
 ADAPTERS = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "antigravity": "GEMINI.md", "grok": "AGENT.md"}
 ALLOW_MARK = "0x48420001"  # Only root/nft can set packet marks (SO_MARK requires CAP_NET_ADMIN).
 PRIVATE4 = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }"
-PRIVATE6 = "{ ::1, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8 }"
+PRIVATE6 = "{ ::, ::1, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8 }"
+LOCAL_FIB = "{ local, broadcast, anycast, multicast }"
 
 
 def validate(req):
@@ -180,6 +181,9 @@ class LinuxHost:
                 family = "ip6" if ":" in dns else "ip"
                 tail.append(f"meta skuid {uid} {family} daddr {dns} udp dport 53 meta mark set {ALLOW_MARK} accept")
                 tail.append(f"meta skuid {uid} {family} daddr {dns} tcp dport 53 meta mark set {ALLOW_MARK} accept")
+            # Drop all host-local routes (including any globally routable IPv4/IPv6 assigned to this host).
+            tail.append(f'meta skuid {uid} oifname "lo" counter drop')
+            tail.append(f"meta skuid {uid} fib daddr type {LOCAL_FIB} counter drop")
             tail.append(f"meta skuid {uid} ip daddr != {PRIVATE4} meta mark set {ALLOW_MARK} accept")
             tail.append(f"meta skuid {uid} ip6 daddr != {PRIVATE6} meta mark set {ALLOW_MARK} accept")
             tail.append(f"meta skuid {uid} counter drop")

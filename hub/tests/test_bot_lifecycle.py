@@ -364,23 +364,40 @@ def test_network_internet_default_open_opt_in_totp_lockout_and_audit(env, tmp_pa
     # Restore still works without a code even while TOTP is locked out.
     call({"op": "bot_network", "generation": worker["generation"], "revision": 2, "choice": "restore"})
     assert host.networks["worker"] == "protected"
+    # Exercise start/stop, timed expiry reconciliation, and remove so every lifecycle op is audited.
+    host.runner = lambda row, start: None
+    call({"op": "bot_start", "generation": worker["generation"]})
+    call({"op": "bot_stop", "generation": worker["generation"]})
+    now[0] += 1000  # clear lockout window
+    code3 = fresh_code()
+    call({"op": "bot_network", "generation": worker["generation"], "revision": 3, "choice": "timed",
+          "minutes": 1, "code": code3})
+    now[0] += 120
+    assert bot_accounts.reconcile(svc, host) == []
+    call({"op": "bot_remove", "generation": worker["generation"]})
 
-    # Verify audit records exist and never leak TOTP codes.
+    # Verify audit records cover every lifecycle/expiry op and never leak TOTP codes.
     entries = bot_accounts.audit_entries(svc.db, limit=50)
-    ops = [e["op"] for e in entries]
-    assert "bot_create" in ops and "bot_network" in ops
+    ops = {e["op"] for e in entries}
+    assert {"bot_create", "bot_start", "bot_stop", "bot_network", "bot_expire", "bot_remove"} <= ops
     dump = "\n".join(e["detail"] + e["outcome"] for e in entries)
-    assert code1 not in dump and code2 not in dump and "000001" not in dump
+    assert code1 not in dump and code2 not in dump and code3 not in dump and "000001" not in dump
 
-    # Verify internet-mode nft rules keep loopback/LAN/tailnet blocked while allowing DNS + public internet.
+    # Verify internet-mode nft rules keep loopback/host-local/LAN/tailnet blocked while allowing narrow DNS + public internet.
     lhost = object.__new__(bot_accounts.LinuxHost)
-    lhost.policy = {"proxy_uid": 902, "dns": ["10.255.255.254"]}
+    lhost.policy = {"proxy_uid": 902, "dns": ["10.255.255.254", "fd00::53"]}
     monkeypatch.setattr(bot_accounts, "BASE", tmp_path / "base")
     (tmp_path / "base" / "instances" / "hb9").mkdir(parents=True)
     lhost.write_policy({"uid": 41009, "port": 11009, "instance": "hb9"}, "internet", "effective.nft")
     rules = (tmp_path / "base" / "instances" / "hb9" / "effective.nft").read_text()
     assert "127.0.0.0/8" in rules and "100.64.0.0/10" in rules and "::ffff:0:0/96" in rules
-    assert "meta skuid 41009 ip daddr 10.255.255.254 udp dport 53 meta mark set 0x48420001 accept" in rules
+    dns4_pos = rules.index("meta skuid 41009 ip daddr 10.255.255.254 udp dport 53 meta mark set 0x48420001 accept")
+    dns6_pos = rules.index("meta skuid 41009 ip6 daddr fd00::53 tcp dport 53 meta mark set 0x48420001 accept")
+    lo_pos = rules.index('meta skuid 41009 oifname "lo" counter drop')
+    fib_pos = rules.index("meta skuid 41009 fib daddr type { local, broadcast, anycast, multicast } counter drop")
+    pub4_pos = rules.index("meta skuid 41009 ip daddr !=")
+    pub6_pos = rules.index("meta skuid 41009 ip6 daddr !=")
+    assert dns4_pos < lo_pos < fib_pos < pub4_pos < pub6_pos and dns6_pos < lo_pos
     assert "meta skuid 41009 counter drop" in rules
     lhost.write_policy({"uid": 41009, "port": 11009, "instance": "hb9"}, "open", "effective.nft")
     open_rules = (tmp_path / "base" / "instances" / "hb9" / "effective.nft").read_text()

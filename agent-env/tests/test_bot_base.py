@@ -178,6 +178,8 @@ def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeyp
     assert "ip daddr 10.255.255.254 tcp dport 53 accept" in nft
     assert "::ffff:0:0/96" in nft
     out_block = nft.split("chain out {", 1)[1]
+    assert 'oifname "lo" counter drop' in out_block
+    assert "fib daddr type { local, broadcast, anycast, multicast } counter drop" in out_block
     assert "meta skuid 41000-48999 meta mark != 0x48420001 counter drop" in out_block
     assert "41000-48999" not in nft.split("chain out {", 1)[0]
 

@@ -173,8 +173,15 @@ def plan(owner, dns=None):
         *tcp_dns,
     ]
     rules = [
-        line.replace("ip6 daddr { ::1, fc00::/7,", "ip6 daddr { ::1, ::ffff:0:0/96, fc00::/7,")
+        line.replace("ip6 daddr { ::1, fc00::/7,", "ip6 daddr { ::, ::1, ::ffff:0:0/96, fc00::/7,")
         for line in rules
+    ]
+    # Also block host-local routes (including globally routable host IPv4/IPv6) for proxy_uid after its
+    # established loopback reply and narrow DNS port-53 rules.
+    drop4_idx = next(i for i, line in enumerate(rules) if f"meta skuid {cfg.proxy_uid} ip daddr {{" in line)
+    rules[drop4_idx:drop4_idx] = [
+        f'    meta skuid {cfg.proxy_uid} oifname "lo" counter drop',
+        f"    meta skuid {cfg.proxy_uid} fib daddr type {{ local, broadcast, anycast, multicast }} counter drop",
     ]
     # Fail-closed catch-all for managed bot UIDs (41000-48999): if a per-bot table disappears,
     # packets lack the kernel-only allow mark (0x48420001) and are dropped here at priority 0.
