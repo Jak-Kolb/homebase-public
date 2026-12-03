@@ -9,10 +9,12 @@ import ipaddress
 import json
 import os
 import pwd
+import socket
 import sqlite3
 import subprocess
 import tempfile
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -287,6 +289,64 @@ def _is_active(unit):
     return run("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0
 
 
+def _approverd_diagnostics():
+    parts = []
+    for label, cmd in (
+        ("systemctl status approverd.service", ["systemctl", "status", "approverd.service", "--no-pager"]),
+        ("journalctl -u approverd.service", ["journalctl", "-u", "approverd.service", "-n", "40", "--no-pager"]),
+    ):
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            output = ((proc.stdout or "") + (proc.stderr or "")).strip() or f"(exit {proc.returncode}, no output)"
+        except OSError as exc:
+            output = f"(failed to collect: {exc})"
+        parts.append(f"--- {label} ---\n{output}")
+    return "\n".join(parts)
+
+
+def _probe_approverd(socket_path, timeout=2.0):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(str(socket_path))
+        sock.sendall(b'{"op": "switches"}\n')
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    if not data:
+        raise ValueError("empty reply from approverd")
+    return json.loads(data)
+
+
+def wait_approverd_ready(socket_path=None, *, timeout=15.0, interval=0.2,
+                         probe=None, collect_diagnostics=None,
+                         clock=time.monotonic, sleep=time.sleep):
+    """Wait for approverd to accept a read-only RPC probe; include unit status and logs on failure."""
+    sock_path = Path(socket_path) if socket_path is not None else (RUN_APPROVERD / "approverd.sock")
+    probe_fn = probe or _probe_approverd
+    diag_fn = collect_diagnostics or _approverd_diagnostics
+    deadline = clock() + timeout
+    last_error = "not attempted"
+    while True:
+        remaining = deadline - clock()
+        try:
+            reply = probe_fn(sock_path, max(0.2, min(2.0, remaining if remaining > 0 else 0.2)))
+            if isinstance(reply, dict) and reply.get("ok") is True:
+                return reply
+            last_error = f"unexpected reply: {reply!r}"
+            if isinstance(reply, dict) and reply.get("ok") is False:
+                break
+        except (OSError, ValueError) as exc:
+            last_error = str(exc)
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
+        sleep(min(interval, remaining))
+    raise RuntimeError(f"approverd not ready at {sock_path} within {timeout:.1f}s ({last_error})\n{diag_fn()}")
+
+
 def uninstall(state, *, rollback=False):
     # Verify files first before touching any service so edited-file refusal is non-destructive.
     for name, sha in state["files"].items():
@@ -389,6 +449,7 @@ def install(base, owner):
                 Path(directory).chmod(0o755)
         for cmd in base.commands:
             run(*cmd)
+        wait_approverd_ready()
         state["ready"] = True
         save(state)
     except Exception:

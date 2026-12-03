@@ -46,6 +46,7 @@ def sandbox_base(tmp_path, monkeypatch):
     monkeypatch.setattr(bot_base, "GUARD_STATE", guard_state)
     monkeypatch.setattr(bot_base, "GUARD_LOG", guard_log)
     monkeypatch.setattr(agentenv, "STATE", root / "var" / "lib" / "homebase-agents" / "state.json")
+    monkeypatch.setattr(bot_base, "wait_approverd_ready", lambda *a, **kw: {"ok": True, "switches": [], "enrolled": False})
 
     owner = pwd.getpwuid(os.getuid()).pw_name
     monkeypatch.setattr(bot_base.grp, "getgrnam", lambda name: (_ for _ in ()).throw(KeyError(name)))
@@ -261,6 +262,8 @@ def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeyp
     bot_unit = plan.files["/etc/systemd/system/homebase-bot@.service"][1]
     assert "ExecStartPre=+/usr/sbin/nft list table inet %i" in bot_unit
     assert "PrivateIPC=yes" in bot_unit
+    approverd_unit = plan.files["/etc/systemd/system/approverd.service"][1]
+    assert "Type=notify" in approverd_unit
 
     nft = plan.files["/etc/homebase-agents.nft"][1]
     assert "ip daddr 10.255.255.254 udp dport 53 accept" in nft
@@ -379,3 +382,87 @@ def test_bot_session_helper_enforces_owner_journal_firewall_and_sandbox(tmp_path
     assert required_props <= set(cmd_attach)
     assert any(p.startswith("BindsTo=") and "homebase-bot@hb1.service" in p for p in cmd_attach)
     assert "tmux" in cmd_attach and str(sock_path) in cmd_attach and "=bot" in cmd_attach
+
+
+def test_wait_approverd_ready_retries_and_reports_diagnostics(tmp_path):
+    now = [0.0]
+    sleeps = []
+    attempts = [
+        FileNotFoundError(2, "No such file or directory"),
+        ConnectionRefusedError(111, "Connection refused"),
+        {"ok": True, "switches": [], "enrolled": False},
+    ]
+
+    def fake_probe(path, timeout):
+        item = attempts.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def fake_sleep(dt):
+        sleeps.append(dt)
+        now[0] += dt
+
+    reply = bot_base.wait_approverd_ready(
+        tmp_path / "approverd.sock", timeout=5.0, interval=0.25,
+        probe=fake_probe, collect_diagnostics=lambda: "DIAG",
+        clock=lambda: now[0], sleep=fake_sleep,
+    )
+    assert reply["ok"] is True and len(sleeps) == 2
+
+    # Timeout reports last error plus unit status and journal output.
+    now[0] = 0.0
+    with pytest.raises(RuntimeError) as exc:
+        bot_base.wait_approverd_ready(
+            tmp_path / "approverd.sock", timeout=0.5, interval=0.2,
+            probe=lambda p, t: (_ for _ in ()).throw(FileNotFoundError("ENOENT")),
+            collect_diagnostics=lambda: "--- systemctl status approverd.service ---\ninactive\n--- journalctl ---\nboom",
+            clock=lambda: now[0], sleep=fake_sleep,
+        )
+    msg = str(exc.value)
+    assert "ENOENT" in msg and "systemctl status approverd.service" in msg and "boom" in msg
+
+    # Definitive daemon refusal fails fast without waiting the full timeout.
+    now[0] = 0.0
+    calls = []
+    with pytest.raises(RuntimeError, match=r"(?s)Only the owner.*UNIT-LOG"):
+        bot_base.wait_approverd_ready(
+            tmp_path / "approverd.sock", timeout=10.0, interval=0.2,
+            probe=lambda p, t: (calls.append(1), {"ok": False, "error": "Only the owner"})[1],
+            collect_diagnostics=lambda: "UNIT-LOG",
+            clock=lambda: now[0], sleep=fake_sleep,
+        )
+    assert len(calls) == 1
+
+
+def test_install_waits_for_approverd_readiness_before_marking_ready(sandbox_base, monkeypatch):
+    env = sandbox_base
+    order = []
+
+    def fake_run(*argv, check=True):
+        order.append(("run", argv[0]))
+        if argv[0] in ("mkdir_instances", "mkdir_homes", "mkdir_approverd"):
+            Path(argv[1]).mkdir(parents=True, exist_ok=True)
+        if argv[:3] == ("systemctl", "is-active", "--quiet"):
+            return SimpleNamespace(returncode=3)
+        return SimpleNamespace(returncode=0)
+
+    def ready_probe():
+        # Must run AFTER commands and BEFORE state["ready"] flips to True.
+        assert json.loads(env.state_file.read_text())["ready"] is False
+        order.append(("ready_probe", None))
+        return {"ok": True}
+
+    monkeypatch.setattr(bot_base, "run", fake_run)
+    monkeypatch.setattr(bot_base, "wait_approverd_ready", ready_probe)
+    bot_base.install(env.make_plan(), env.owner)
+    assert order[-1] == ("ready_probe", None)
+    assert json.loads(env.state_file.read_text())["ready"] is True
+
+    # Reset and verify readiness timeout triggers rollback and propagates diagnostics.
+    bot_base.uninstall(json.loads(env.state_file.read_text()))
+    monkeypatch.setattr(bot_base, "wait_approverd_ready",
+                        lambda: (_ for _ in ()).throw(RuntimeError("approverd not ready\njournal: failed")))
+    with pytest.raises(RuntimeError, match="journal: failed"):
+        bot_base.install(env.make_plan(), env.owner)
+    assert not env.state_file.exists() and not (env.base_dir / "base.toml").exists()

@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -82,6 +83,21 @@ def handle(svc: Service, uid: int, req: dict) -> dict:
     raise Refused(f"Unknown op {op!r}.")
 
 
+def sd_notify(message: str) -> bool:
+    """Send a systemd readiness notification via NOTIFY_SOCKET (stdlib only)."""
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return False
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(message.encode(), addr)
+        return True
+    except OSError:
+        return False
+
+
 def peer_uid(sock) -> int:
     _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
     return uid
@@ -114,6 +130,8 @@ async def serve(svc: Service, path: str) -> asyncio.base_events.Server:
         finally:
             writer.close()
 
+    if os.path.lexists(path) and stat.S_ISSOCK(os.lstat(path).st_mode):
+        os.unlink(path)
     server = await asyncio.start_unix_server(on_client, path=path, limit=LINE_LIMIT)
     os.chmod(path, 0o666)  # anyone may connect; the kernel says who they are, Service decides what they may do
     return server
@@ -316,6 +334,7 @@ def daemon_main(argv: list[str] | None = None) -> None:
     async def run():
         cfg.socket.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         await serve(svc, str(cfg.socket))
+        sd_notify("READY=1")
         print(f"approverd listening on {cfg.socket}", flush=True)
         await asyncio.Event().wait()
 

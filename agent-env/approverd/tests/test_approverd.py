@@ -395,3 +395,26 @@ def test_another_agents_push_is_never_superseded(repos):
     git("commit", "-q", "-am", "fourth", cwd=shared)
     svc.submit(CLAUDE, "push", {"repo": "openrepo", "ref": "agent/claude/x", "branch": "main"})
     assert svc.get(theirs.id).status == "pending"
+
+
+def test_sd_notify_sends_ready_when_notify_socket_set(monkeypatch):
+    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
+    assert server.sd_notify("READY=1") is False
+
+    sent = []
+
+    class FakeSock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def sendto(self, data, addr):
+            sent.append((data, addr))
+            return len(data)
+
+    monkeypatch.setenv("NOTIFY_SOCKET", "@/run/systemd/notify")
+    monkeypatch.setattr(server.socket, "socket", lambda *a, **kw: FakeSock())
+    assert server.sd_notify("READY=1") is True
+    assert sent == [(b"READY=1", "\0/run/systemd/notify")]

@@ -5,6 +5,8 @@ Description=approverd: agents' proposals, run only with the owner's code
 After=local-fs.target
 
 [Service]
+Type=notify
+TimeoutStartSec=30
 ExecStart=/usr/local/bin/approverd serve /etc/approverd.toml
 RuntimeDirectory=approverd
 RuntimeDirectoryMode=0755
