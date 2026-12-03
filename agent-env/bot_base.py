@@ -150,6 +150,13 @@ def plan(owner):
 
 
 STATE = Path("/var/lib/homebase-bots/base-install.json")
+SYSTEMD_DIR = Path("/etc/systemd/system")
+APPROVERD_DIR = Path("/var/lib/approverd")
+MIRRORS_DIR = Path("/var/lib/approverd-mirrors")
+RUN_HOMEBASE = Path("/run/homebase")
+RUN_APPROVERD = Path("/run/approverd")
+GUARD_STATE = Path("/var/lib/agent-guard/state.json")
+GUARD_LOG = Path("/var/log/agent-guard.log")
 UNITS = ("agent-guard-expire.timer", "approverd.service", "homebase-agents-firewall.service")
 
 
@@ -161,8 +168,8 @@ def save(state):
     os.replace(file.name, STATE)
 
 
-def run(*argv):
-    subprocess.run(argv, check=True)
+def run(*argv, check=True):
+    return subprocess.run(argv, check=check)
 
 
 def digest(data):
@@ -198,8 +205,9 @@ def prepare(base, owner):
         pass
     else:
         raise ValueError("Proxy UID is occupied.")
-    special = ["/var/lib/approverd", "/var/lib/agent-guard", "/var/lib/approverd-mirrors", "/etc/homebase-bots",
-               "/var/log/agent-guard.log", "/run/homebase", "/run/approverd", HOMES]
+    special = [str(APPROVERD_DIR), str(APPROVERD_DIR / "payloads"), str(APPROVERD_DIR / "backups"),
+               str(GUARD_STATE.parent), str(MIRRORS_DIR), BASE, BASE + "/instances",
+               str(GUARD_LOG), str(RUN_HOMEBASE), str(RUN_APPROVERD), HOMES]
     occupied = [p for p in [*base.files, *special] if os.path.lexists(p)]
     if occupied or agentenv.STATE.exists():
         raise ValueError("Existing sandbox resources need an adoption plan. No installation performed.")
@@ -214,21 +222,36 @@ def prepare(base, owner):
             "join": gid not in os.getgrouplist(owner, pwd.getpwnam(owner).pw_gid)}
 
 
-def uninstall(state):
-    # Checking before any mutation makes refusal (changed files, attached bots) recoverable.
-    db = Path("/var/lib/approverd/approverd.db")
+def uninstall(state, *, rollback=False):
+    # Verify files first before touching any service so edited-file refusal is non-destructive.
+    for name, sha in state["files"].items():
+        file = Path(name)
+        if os.path.lexists(file):
+            if file.is_symlink() or not file.is_file() or digest(file.read_bytes()) != sha:
+                raise ValueError(f"Preserve the edited installation file before uninstall: {name}")
+    # Stop approverd BEFORE checking managed_bots to close the TOCTOU window with concurrent bot_create.
+    approverd_unit = SYSTEMD_DIR / "approverd.service"
+    approverd_was_active = False
+    if approverd_unit.exists():
+        if not rollback:
+            approverd_was_active = run("systemctl", "is-active", "--quiet", "approverd.service", check=False).returncode == 0
+        run("systemctl", "stop", "approverd.service", check=False)
+    db = APPROVERD_DIR / "approverd.db"
+    has_bots = False
     if db.exists():
         with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
             if conn.execute("SELECT 1 FROM sqlite_master WHERE name='managed_bots'").fetchone():
-                if conn.execute("SELECT 1 FROM managed_bots LIMIT 1").fetchone():
-                    raise ValueError("Disconnect managed bots before removing the base.")
-    for name, sha in state["files"].items():
-        file = Path(name)
-        if file.is_symlink() or (file.exists() and digest(file.read_bytes()) != sha):
-            raise ValueError(f"Preserve the edited installation file before uninstall: {name}")
+                has_bots = conn.execute("SELECT 1 FROM managed_bots LIMIT 1").fetchone() is not None
+    instances = Path(BASE) / "instances"
+    if not has_bots and instances.is_dir() and any(instances.iterdir()):
+        has_bots = True
+    if has_bots:
+        if approverd_was_active:
+            run("systemctl", "start", "approverd.service", check=False)
+        raise ValueError("Disconnect managed bots before removing the base.")
     for unit in UNITS:
-        if Path("/etc/systemd/system", unit).exists():
-            run("systemctl", "disable", "--now", unit)
+        if (SYSTEMD_DIR / unit).exists():
+            run("systemctl", "disable", "--now", unit, check=not rollback)
     for name in state["users"]:
         try:
             entry = pwd.getpwnam(name)
@@ -250,17 +273,17 @@ def uninstall(state):
             run("groupdel", "agents")
     for name in state["files"]:
         Path(name).unlink(missing_ok=True)
-    run("systemctl", "daemon-reload")
+    run("systemctl", "daemon-reload", check=not rollback)
     # Only known daemon-owned state generated after this fresh installation is removed.
     for name in ("approverd.db", "approverd.db-wal", "approverd.db-shm", "codes.json"):
-        (Path("/var/lib/approverd") / name).unlink(missing_ok=True)
-    for name in ("/var/lib/agent-guard/state.json", "/var/log/agent-guard.log"):
-        Path(name).unlink(missing_ok=True)
+        (APPROVERD_DIR / name).unlink(missing_ok=True)
+    for path in (GUARD_STATE, GUARD_LOG):
+        path.unlink(missing_ok=True)
     for name in state["directories"]:
         directory = Path(name)
-        if directory.is_dir() and not any(directory.iterdir()):
+        if directory.is_dir() and not directory.is_symlink() and not any(directory.iterdir()):
             directory.rmdir()
-    STATE.unlink()
+    STATE.unlink(missing_ok=True)
 
 
 def install(base, owner):
@@ -269,10 +292,10 @@ def install(base, owner):
         if state["owner"] != owner:
             raise ValueError("The installed base belongs to another owner.")
         if state["ready"]:
-            if any(not Path(p).is_file() or Path(p).read_text() != s for p, (_, s) in base.files.items()):
+            if any(Path(p).is_symlink() or not Path(p).is_file() or Path(p).read_text() != s for p, (_, s) in base.files.items()):
                 raise ValueError("Sandbox base differs from this release; review the upgrade.")
             return
-        uninstall(state)
+        uninstall(state, rollback=True)
         base = plan(owner)
     state = prepare(base, owner)
     save(state)
@@ -280,10 +303,17 @@ def install(base, owner):
         for name, (mode, content) in base.files.items():
             file = Path(name)
             file.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=file.parent, mode="w", delete=False) as tmp:
-                tmp.write(content)
-                os.fchmod(tmp.fileno(), mode)
-            os.replace(tmp.name, file)
+            tmp_name = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=file.parent, mode="w", delete=False) as tmp:
+                    tmp_name = tmp.name
+                    tmp.write(content)
+                    os.fchmod(tmp.fileno(), mode)
+                os.replace(tmp_name, file)
+            except Exception:
+                if tmp_name:
+                    Path(tmp_name).unlink(missing_ok=True)
+                raise
         for directory in ("/usr/local/lib/approverd", "/usr/local/lib/approverd/approverd"):
             if directory in state["directories"]:
                 Path(directory).chmod(0o755)
@@ -292,7 +322,7 @@ def install(base, owner):
         state["ready"] = True
         save(state)
     except Exception:
-        uninstall(state)
+        uninstall(state, rollback=True)
         raise
 
 
