@@ -176,7 +176,10 @@ table inet {unit} {{
         self.run("systemctl", "disable", "--now", f"homebase-bot@{unit}.service")
         if account:
             # userdel refuses a busy UID. Check the journal again before removing its home.
-            info = (HOMES / name).lstat()
+            try:
+                info = (HOMES / name).lstat()
+            except FileNotFoundError:
+                raise Refused("Account home is missing. Owner review required.") from None
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != row["uid"]:
                 raise Refused("Home directory ownership changed.")
             self.run("userdel", "--remove", name)
@@ -185,7 +188,11 @@ table inet {unit} {{
         for service in ("proxy", "policy"):
             self.run("systemctl", "disable", "--now", f"homebase-bot-{service}@{unit}.service")
         folder = BASE / "instances" / unit
+        if folder.is_symlink():
+            raise Refused("Instance configuration path is a symlink.")
         if folder.exists():
+            if folder.lstat().st_uid != 0:
+                raise Refused("Instance configuration ownership changed.")
             shutil.rmtree(folder)  # root-owned configuration only, below the base's private administration tree
 
 
@@ -214,7 +221,15 @@ def operation(svc, caller, req, host=None):
         if set(req) != {"op", "generation"}:
             raise Refused("Unexpected removal fields.")
         if row:
-            conn.execute("UPDATE managed_bots SET state='removing' WHERE generation=?", (generation,))
+            conn.execute(
+                "UPDATE managed_bots SET state='removing',network='protected',expires=NULL,revision=revision+1 WHERE generation=?",
+                (generation,),
+            )
+            row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
+            try:
+                host.network(row, "protected")
+            except FileNotFoundError:
+                pass
             host.remove(row)
             conn.execute("DELETE FROM managed_bots WHERE generation=?", (generation,))
         return {"removed": True}
@@ -289,10 +304,26 @@ def change_network(svc, row, req, host):
 
 def reconcile(svc, host=None):
     schema(svc.db)
-    for row in svc.db.execute("SELECT * FROM managed_bots WHERE state='ready'"):
-        desired = row["network"]
-        if row["expires"] is not None and row["expires"] <= svc.clock():
-            svc.db.execute("UPDATE managed_bots SET network='protected',expires=NULL,revision=revision+1 WHERE generation=?",
-                           (row["generation"],))
+    rows = svc.db.execute("SELECT * FROM managed_bots WHERE state IN ('ready', 'removing')").fetchall()
+    if not rows:
+        return []
+    host = host or LinuxHost(svc)
+    errors = []
+    for row in rows:
+        desired = "protected" if row["state"] != "ready" else row["network"]
+        if row["state"] != "ready" and (row["network"] != "protected" or row["expires"] is not None):
+            svc.db.execute(
+                "UPDATE managed_bots SET network='protected',expires=NULL,revision=revision+1 WHERE generation=?",
+                (row["generation"],),
+            )
+        elif desired != "protected" and row["expires"] is not None and row["expires"] <= svc.clock():
+            svc.db.execute(
+                "UPDATE managed_bots SET network='protected',expires=NULL,revision=revision+1 WHERE generation=?",
+                (row["generation"],),
+            )
             desired = "protected"
-        (host or LinuxHost(svc)).network(row, desired)
+        try:
+            host.network(row, desired)
+        except Exception as exc:
+            errors.append((row["profile"], str(exc)))
+    return errors

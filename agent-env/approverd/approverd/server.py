@@ -44,7 +44,9 @@ def handle(svc: Service, uid: int, req: dict) -> dict:
             raise Refused("Only the guard timer may reconcile bot policies.")
         from approverd.bot_accounts import reconcile
 
-        reconcile(svc)
+        errors = reconcile(svc)
+        if errors:
+            raise Refused("Policy reconciliation failed for: " + ", ".join(name for name, _ in errors))
         return {}
     if op == "submit":
         p = svc.submit(uid, str(req.get("kind") or ""), req.get("spec") or {}, str(req.get("reason") or ""))

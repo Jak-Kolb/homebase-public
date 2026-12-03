@@ -233,3 +233,53 @@ async def test_web_connect_and_disconnect_check_origin_owner_and_generation(env,
     req.body = {"handle": record["handle"], "generation": record["generation"]}
     assert (await bots_web.change(req)).status == 200
     assert not lifecycle.list_managed(db)
+
+
+def test_failed_remove_relocks_firewall_and_reconcile_isolates_errors(env, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    db, svc, host, call = env
+    lifecycle.connect(db, [{"handle": h, "adapter": "codex"} for h in ("first", "second")],
+                      "", load_tools().values(), call)
+    first, second = lifecycle.list_managed(db)
+    svc.check_guard_code = lambda code: True
+    call({"op": "bot_network", "generation": first["generation"], "revision": 0, "choice": "timed", "minutes": 1, "code": "111111"})
+    call({"op": "bot_network", "generation": second["generation"], "revision": 0, "choice": "timed", "minutes": 1, "code": "222222"})
+
+    def fail_remove(row):
+        raise Refused("busy uid")
+
+    host.remove = fail_remove
+    with pytest.raises(Refused, match="busy uid"):
+        call({"op": "bot_remove", "generation": first["generation"]})
+    assert host.networks["first"] == "protected"
+    row = svc.db.execute("SELECT state, network, expires FROM managed_bots WHERE generation=?", (first["generation"],)).fetchone()
+    assert tuple(row) == ("removing", "protected", None)
+
+    # Even if a 'removing' row was left open before a crash, reconcile forces it protected and isolates per-row failures.
+    svc.db.execute("UPDATE managed_bots SET network='open', expires=? WHERE generation=?", (svc.clock() + 3600, first["generation"]))
+    host.networks["first"] = "open"
+    svc.clock = lambda: 10**10
+    real_network = host.network
+
+    def fail_first_network(r, mode):
+        if r["profile"] == "first":
+            raise Refused("nft transient error")
+        real_network(r, mode)
+
+    host.network = fail_first_network
+    errors = bot_accounts.reconcile(svc, host)
+    assert errors == [("first", "nft transient error")]
+    assert host.networks["second"] == "protected"
+    # On retry after transient error clears, the 'removing' row is locked down even before its old expiry.
+    host.network = real_network
+    assert bot_accounts.reconcile(svc, host) == []
+    assert host.networks["first"] == "protected"
+
+    # Missing home directory during LinuxHost.remove raises Refused, never an uncaught FileNotFoundError.
+    lhost = object.__new__(bot_accounts.LinuxHost)
+    monkeypatch.setattr(bot_accounts, "HOMES", tmp_path / "homes")
+    monkeypatch.setattr(lhost, "identity", lambda r: SimpleNamespace(pw_uid=41000))
+    monkeypatch.setattr(lhost, "run", lambda *a, **kw: None)
+    with pytest.raises(Refused, match="missing"):
+        lhost.remove({"name": "agent-hb1", "instance": "hb1", "uid": 41000})
