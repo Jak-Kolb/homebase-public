@@ -44,6 +44,8 @@ BindsTo=homebase-bot-policy@%i.service homebase-agents-firewall.service
 After=homebase-bot-policy@%i.service homebase-agents-firewall.service network-online.target
 
 [Service]
+Type=notify
+TimeoutStartSec=15
 User={user}
 Group={user}
 SupplementaryGroups={group}
@@ -171,7 +173,7 @@ def plan(owner, dns=None):
     idx = next(i for i, line in enumerate(rules) if f"meta skuid {cfg.proxy_uid} " in line)
     tcp_dns = [f"    meta skuid {cfg.proxy_uid} {'ip6' if ':' in d else 'ip'} daddr {d} tcp dport 53 accept" for d in cfg.dns]
     rules[idx:idx] = [
-        f"    meta skuid {cfg.proxy_uid} ip daddr 127.0.0.1 tcp sport 11000-18999 ct state established accept",
+        f"    meta skuid {cfg.proxy_uid} ip daddr 127.0.0.1 tcp sport 11000-18999 tcp flags & (syn | ack) != syn counter accept",
         *tcp_dns,
     ]
     rules = [
@@ -188,7 +190,10 @@ def plan(owner, dns=None):
     # Fail-closed catch-all for managed bot UIDs (41000-48999): if a per-bot table disappears,
     # packets lack the kernel-only allow mark (0x48420001) and are dropped here at priority 0.
     close_idx = len(rules) - 1 - rules[::-1].index("  }")
-    rules.insert(close_idx, "    meta skuid 41000-48999 meta mark != 0x48420001 counter drop")
+    rules[close_idx:close_idx] = [
+        "    meta skuid 41000-48999 meta mark 0x48420001 counter accept",
+        "    meta skuid 41000-48999 counter drop",
+    ]
     base.files["/etc/homebase-agents.nft"] = 0o644, "\n".join(rules) + "\n"
     base.commands = [cmd for cmd in base.commands if cmd[0] != "visudo" and
                      "homebase-egress-proxy.service" not in cmd]
@@ -460,7 +465,7 @@ def install(base, owner):
                 if tmp_name:
                     Path(tmp_name).unlink(missing_ok=True)
                 raise
-        for directory in ("/usr/local/lib/approverd", "/usr/local/lib/approverd/approverd"):
+        for directory in ("/usr/local/lib/approverd", "/usr/local/lib/approverd/approverd", "/usr/local/libexec"):
             if directory in state["directories"]:
                 Path(directory).chmod(0o755)
         for cmd in base.commands:

@@ -199,7 +199,7 @@ table inet {unit} {{
  chain outbound {{
   type filter hook output priority -5; policy accept;
   ip saddr 127.0.0.1 tcp sport {port} meta skuid != {self.policy["proxy_uid"]} reject
-  meta skuid {uid} ip daddr 127.0.0.1 tcp dport {port} meta mark set {ALLOW_MARK} accept
+  meta skuid {uid} ip daddr 127.0.0.1 tcp dport {port} meta mark set {ALLOW_MARK} counter accept
   ip daddr 127.0.0.1 tcp dport {port} reject
 {tail_block} }}
 }}

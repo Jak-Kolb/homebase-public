@@ -30,6 +30,7 @@ import http.client
 import ipaddress
 import json
 import logging
+import os
 import socket
 import sys
 import time
@@ -313,9 +314,25 @@ class Proxy:
         return servers
 
 
+def sd_notify(message: str) -> bool:
+    """Send a systemd readiness notification via NOTIFY_SOCKET (stdlib only; no-op if unset)."""
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return False
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(message.encode(), addr)
+        return True
+    except OSError:
+        return False
+
+
 async def main(path: str) -> None:
     proxy = Proxy(Config.load(path))
     await proxy.serve()
+    sd_notify("READY=1")
     await asyncio.Event().wait()
 
 

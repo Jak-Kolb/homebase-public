@@ -253,6 +253,7 @@ def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeyp
     owner = pwd.getpwuid(os.getuid()).pw_name
     plan = bot_base.plan(owner, dns=["10.255.255.254"])
     proxy_unit = plan.files["/etc/systemd/system/homebase-bot-proxy@.service"][1]
+    assert "Type=notify" in proxy_unit and "TimeoutStartSec=15" in proxy_unit
     assert "BindsTo=homebase-bot-policy@%i.service homebase-agents-firewall.service" in proxy_unit
     assert "SupplementaryGroups=agents" in proxy_unit
     assert "InaccessiblePaths=-/srv/code" in proxy_unit
@@ -275,7 +276,9 @@ def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeyp
     out_block = nft.split("chain out {", 1)[1]
     assert 'oifname "lo" counter drop' in out_block
     assert "fib daddr type { local, broadcast, anycast, multicast } counter drop" in out_block
-    assert "meta skuid 41000-48999 meta mark != 0x48420001 counter drop" in out_block
+    assert "meta skuid 41000-48999 meta mark 0x48420001 counter accept" in out_block
+    assert "meta skuid 41000-48999 counter drop" in out_block
+    assert out_block.index("meta skuid 41000-48999 meta mark 0x48420001 counter accept") < out_block.index("meta skuid 41000-48999 counter drop")
     assert "41000-48999" not in nft.split("chain out {", 1)[0]
 
     base_cfg = tomllib.loads(plan.files["/etc/homebase-bots/base.toml"][1])
@@ -511,3 +514,75 @@ def test_uninstall_cleans_up_approverd_group_and_refuses_if_other_members_remain
     bot_base.uninstall(json.loads(env.state_file.read_text()))
     assert ("gpasswd", "-d", env.owner, "approverd") in commands
     assert ("groupdel", "approverd") in commands
+
+
+def test_nft_loopback_proxy_handshake_and_egress_readiness(tmp_path, monkeypatch):
+    import importlib.machinery
+    import importlib.util
+    import tomllib
+
+    sys.path.insert(0, str(AGENT_ENV / "approverd"))
+    from approverd import bot_accounts
+
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    plan = bot_base.plan(owner, dns=["10.255.255.254"])
+    base_cfg = tomllib.loads(plan.files["/etc/homebase-bots/base.toml"][1])
+    proxy_uid = base_cfg["proxy_uid"]
+
+    # 1. Base table chain out (priority 0): proxy loopback replies use stateless TCP non-SYN flag match
+    #    (never fragile loopback ct state established) BEFORE lo/fib/127.0.0.0/8 drops, and bot catch-all
+    #    accepts ALLOW_MARK before dropping unmarked 41000-48999 packets.
+    base_nft = plan.files["/etc/homebase-agents.nft"][1]
+    out_block = base_nft.split("chain out {", 1)[1]
+    assert "type filter hook output priority 0; policy accept;" in out_block
+    reply_rule = f"meta skuid {proxy_uid} ip daddr 127.0.0.1 tcp sport 11000-18999 tcp flags & (syn | ack) != syn counter accept"
+    assert reply_rule in out_block
+    assert "ct state established" not in out_block
+    lo_drop = f'meta skuid {proxy_uid} oifname "lo" counter drop'
+    fib_drop = f"meta skuid {proxy_uid} fib daddr type {{ local, broadcast, anycast, multicast }} counter drop"
+    priv4_drop = f"meta skuid {proxy_uid} ip daddr {{"
+    assert out_block.index(reply_rule) < out_block.index(lo_drop) < out_block.index(fib_drop) < out_block.index(priv4_drop)
+    mark_accept = f"meta skuid 41000-48999 meta mark {bot_accounts.ALLOW_MARK} counter accept"
+    bot_drop = "meta skuid 41000-48999 counter drop"
+    assert out_block.index(mark_accept) < out_block.index(bot_drop)
+
+    # 2. Per-bot policy tables (priority -5 < 0): across all 3 modes, the bot's own proxy port rule
+    #    sets the exact same ALLOW_MARK BEFORE the port reject, lo/fib drops, and per-UID catch-all drop.
+    monkeypatch.setattr(bot_accounts, "BASE", tmp_path / "base")
+    (tmp_path / "base" / "instances" / "hb1").mkdir(parents=True)
+    lhost = object.__new__(bot_accounts.LinuxHost)
+    lhost.policy = base_cfg
+    row = {"uid": 41000, "port": 11000, "instance": "hb1"}
+    for mode in ("protected", "internet", "open"):
+        lhost.write_policy(row, mode, f"{mode}.nft")
+        rules = (tmp_path / "base" / "instances" / "hb1" / f"{mode}.nft").read_text()
+        assert "type filter hook output priority -5; policy accept;" in rules
+        spoof_rule = f"ip saddr 127.0.0.1 tcp sport 11000 meta skuid != {proxy_uid} reject"
+        own_proxy_rule = f"meta skuid 41000 ip daddr 127.0.0.1 tcp dport 11000 meta mark set {bot_accounts.ALLOW_MARK} counter accept"
+        other_reject = "ip daddr 127.0.0.1 tcp dport 11000 reject"
+        assert rules.index(spoof_rule) < rules.index(own_proxy_rule) < rules.index(other_reject)
+        if mode == "internet":
+            assert rules.index(own_proxy_rule) < rules.index('meta skuid 41000 oifname "lo" counter drop')
+            assert rules.index(own_proxy_rule) < rules.index("meta skuid 41000 fib daddr type")
+        if mode == "protected":
+            assert rules.index(own_proxy_rule) < rules.index("meta skuid 41000 counter drop")
+
+    # 3. egress-proxy sends READY=1 via NOTIFY_SOCKET so Type=notify proxy unit blocks until bound.
+    loader = importlib.machinery.SourceFileLoader("homebase_egress_proxy_test", str(AGENT_ENV / "egress-proxy"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = mod
+    loader.exec_module(mod)
+    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
+    assert mod.sd_notify("READY=1") is False
+    sent = []
+    class FakeSock:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def sendto(self, data, addr):
+            sent.append((data, addr))
+            return len(data)
+    monkeypatch.setenv("NOTIFY_SOCKET", "@/run/systemd/notify")
+    monkeypatch.setattr(mod.socket, "socket", lambda *a, **kw: FakeSock())
+    assert mod.sd_notify("READY=1") is True
+    assert sent == [(b"READY=1", "\0/run/systemd/notify")]
