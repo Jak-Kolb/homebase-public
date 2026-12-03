@@ -176,6 +176,10 @@ def plan(owner, dns=None):
         line.replace("ip6 daddr { ::1, fc00::/7,", "ip6 daddr { ::1, ::ffff:0:0/96, fc00::/7,")
         for line in rules
     ]
+    # Fail-closed catch-all for managed bot UIDs (41000-48999): if a per-bot table disappears,
+    # packets lack the kernel-only allow mark (0x48420001) and are dropped here at priority 0.
+    close_idx = len(rules) - 1 - rules[::-1].index("  }")
+    rules.insert(close_idx, "    meta skuid 41000-48999 meta mark != 0x48420001 counter drop")
     base.files["/etc/homebase-agents.nft"] = 0o644, "\n".join(rules) + "\n"
     base.commands = [cmd for cmd in base.commands if cmd[0] != "visudo" and
                      "homebase-egress-proxy.service" not in cmd]

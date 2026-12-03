@@ -19,6 +19,7 @@ class Host:
     def __init__(self):
         self.accounts = {}
         self.networks = {}
+        self.halted = []
         self.fail = False
 
     def available(self, uid, name):
@@ -37,6 +38,9 @@ class Host:
 
     def network(self, row, mode):
         self.networks[row["profile"]] = mode
+
+    def halt(self, row):
+        self.halted.append(row["profile"])
 
 
 @pytest.fixture
@@ -277,11 +281,31 @@ def test_failed_remove_relocks_firewall_and_reconcile_isolates_errors(env, tmp_p
     host.network = fail_first_network
     errors = bot_accounts.reconcile(svc, host)
     assert errors == [("first", "nft transient error")]
+    assert "first" in host.halted
     assert host.networks["second"] == "protected"
-    # On retry after transient error clears, the 'removing' row is locked down even before its old expiry.
+    st_first = call({"op": "bot_policy_status", "generation": first["generation"]})
+    assert st_first["desired"] == "protected" and st_first["verified_network"] == "error"
+    assert st_first["verified"] is False and "nft transient error" in st_first["enforcement_error"]
+    st_second = call({"op": "bot_policy_status", "generation": second["generation"]})
+    assert st_second["desired"] == "protected" and st_second["verified_network"] == "protected" and st_second["verified"] is True
+
+    # On retry after transient error clears, the 'removing' row is locked down and status becomes verified.
     host.network = real_network
     assert bot_accounts.reconcile(svc, host) == []
     assert host.networks["first"] == "protected"
+    st_first = call({"op": "bot_policy_status", "generation": first["generation"]})
+    assert st_first["verified"] is True and st_first["verified_network"] == "protected" and st_first["enforcement_error"] is None
+
+    # Failed re-lock inside change_network halts the bot and marks verified_network='error'.
+    host.halted.clear()
+    host.network = lambda r, mode: (_ for _ in ()).throw(Refused("nft down"))
+    with pytest.raises(Refused, match="nft down"):
+        call({"op": "bot_network", "generation": second["generation"], "revision": st_second["revision"],
+              "choice": "timed", "minutes": 5, "code": "333333"})
+    assert "second" in host.halted
+    st_bad = call({"op": "bot_policy_status", "generation": second["generation"]})
+    assert st_bad["desired"] == "protected" and st_bad["verified_network"] == "error" and st_bad["verified"] is False
+    host.network = real_network
 
     # Missing home directory during LinuxHost.remove raises Refused, never an uncaught FileNotFoundError.
     lhost = object.__new__(bot_accounts.LinuxHost)
@@ -356,8 +380,11 @@ def test_network_internet_default_open_opt_in_totp_lockout_and_audit(env, tmp_pa
     lhost.write_policy({"uid": 41009, "port": 11009, "instance": "hb9"}, "internet", "effective.nft")
     rules = (tmp_path / "base" / "instances" / "hb9" / "effective.nft").read_text()
     assert "127.0.0.0/8" in rules and "100.64.0.0/10" in rules and "::ffff:0:0/96" in rules
-    assert "meta skuid 41009 ip daddr 10.255.255.254 udp dport 53 accept" in rules
+    assert "meta skuid 41009 ip daddr 10.255.255.254 udp dport 53 meta mark set 0x48420001 accept" in rules
     assert "meta skuid 41009 counter drop" in rules
+    lhost.write_policy({"uid": 41009, "port": 11009, "instance": "hb9"}, "open", "effective.nft")
+    open_rules = (tmp_path / "base" / "instances" / "hb9" / "effective.nft").read_text()
+    assert "meta skuid 41009 meta mark set 0x48420001 accept" in open_rules
 
 
 def test_monotonic_uid_allocation_and_mcp_uid_collision_protection(env):

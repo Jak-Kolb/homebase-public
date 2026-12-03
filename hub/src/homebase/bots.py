@@ -191,7 +191,9 @@ def main(argv=None):
                     raise ValueError("This control requires a kit-managed local bot.")
                 state = approverd_client.call(cfg.approverd_socket, {"op": "bot_policy_status", "generation": generation})
                 if args.choice == "status":
-                    print(state["network"], state["expires"] or "no expiry", "revision", state["revision"])
+                    verified = state.get("verified_network", "unknown")
+                    err = f" error={state['enforcement_error']}" if state.get("enforcement_error") else ""
+                    print(f"desired={state['network']} verified={verified} expires={state['expires'] or 'none'} revision={state['revision']}{err}")
                     return 0
                 req = dict(op="bot_network", generation=generation, revision=state["revision"], choice=args.choice)
                 if args.minutes is not None:
