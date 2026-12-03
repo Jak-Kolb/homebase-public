@@ -87,11 +87,16 @@ def connect(db, items, shared, tools, call):
         conn.execute("SAVEPOINT activate")
         try:
             entries = []
+            mapped_uids = [r[0] for r in conn.execute("SELECT uid FROM mcp_uids")]
             for row in rows:
                 spec = json.loads(row["spec"])
                 name = row["profile"]
                 uid = call({"op": "bot_create", "generation": row["generation"], "profile": name,
-                            "adapter": spec["adapter"], "context": spec.pop("context"), "mode": spec["mode"]})["uid"]
+                            "adapter": spec["adapter"], "context": spec.pop("context"), "mode": spec["mode"],
+                            "exclude_uids": mapped_uids})["uid"]
+                if uid in mapped_uids:
+                    raise ValueError("Host allocated a UID already mapped to another MCP profile.")
+                mapped_uids.append(uid)
                 entries.append(dict(spec, uid=uid))
                 conn.execute("UPDATE bot_enrollments SET state='ready',uid=? WHERE profile=?", (uid, name))
             bots.import_batch(conn, {"schema": 1, "bots": entries})
@@ -125,12 +130,15 @@ def disconnect(db, profile, generation, call):
             return
         if row["state"] == "ready":
             bound = conn.execute("SELECT uid FROM mcp_uids WHERE name=?", (profile,)).fetchone()
+            by_uid = conn.execute("SELECT name FROM mcp_uids WHERE uid=?", (row["uid"],)).fetchone()
             owner = conn.execute("SELECT uid,adopted FROM bot_profiles WHERE profile=?", (profile,)).fetchone()
             agent = conn.execute("SELECT 1 FROM mcp_agents WHERE name=?", (profile,)).fetchone()
             if agent and (not owner or owner["adopted"] or owner["uid"] != row["uid"]):
                 raise ValueError("Profile ownership changed; review before removal.")
             if bound and bound[0] != row["uid"]:
                 raise ValueError("Socket binding changed; review before removal.")
+            if by_uid and by_uid[0] != profile:
+                raise ValueError("Socket UID belongs to another profile; review before removal.")
             conn.execute("DELETE FROM mcp_api_tokens WHERE name=?", (profile,))
             conn.execute("DELETE FROM mcp_agents WHERE name=?", (profile,))
             conn.execute("UPDATE bot_enrollments SET state='removing' WHERE generation=?", (generation,))

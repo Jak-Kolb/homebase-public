@@ -81,6 +81,7 @@ TasksMax=2048
 SocketBindDeny=any
 NoNewPrivileges=yes
 PrivateTmp=yes
+PrivateIPC=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes

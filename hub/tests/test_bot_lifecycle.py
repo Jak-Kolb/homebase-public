@@ -347,3 +347,27 @@ def test_network_internet_default_open_opt_in_totp_lockout_and_audit(env, tmp_pa
     assert "127.0.0.0/8" in rules and "100.64.0.0/10" in rules and "::ffff:0:0/96" in rules
     assert "meta skuid 41009 ip daddr 10.255.255.254 udp dport 53 accept" in rules
     assert "meta skuid 41009 counter drop" in rules
+
+
+def test_monotonic_uid_allocation_and_mcp_uid_collision_protection(env):
+    db, svc, host, call = env
+    # An orphaned/pre-existing mcp_uids mapping at 41000 must never be handed to a newly created bot.
+    api_tokens.set_uid(db, "privileged", 41000)
+    lifecycle.connect(db, [{"handle": "first", "adapter": "codex"}], "", load_tools().values(), call)
+    first, = lifecycle.list_managed(db)
+    uid1 = api_tokens.agent_uids(db)["first"]
+    assert uid1 == 41001
+    assert api_tokens.uid_agent(db, 41000) == "privileged"
+
+    # Disconnecting 'first' and creating 'second' must not immediately recycle UID 41001.
+    lifecycle.disconnect(db, "first", first["generation"], call)
+    lifecycle.connect(db, [{"handle": "second", "adapter": "codex"}], "", load_tools().values(), call)
+    second, = lifecycle.list_managed(db)
+    uid2 = api_tokens.agent_uids(db)["second"]
+    assert uid2 == 41002
+
+    # If uid2 is reassigned in mcp_uids to another profile, disconnect refuses to delete the OS UID.
+    api_tokens.set_uid(db, "reassigned", uid2)
+    with pytest.raises(ValueError, match="belongs to another profile"):
+        lifecycle.disconnect(db, "second", second["generation"], call)
+    assert uid2 in host.accounts.values()

@@ -171,6 +171,7 @@ def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeyp
 
     bot_unit = plan.files["/etc/systemd/system/homebase-bot@.service"][1]
     assert "ExecStartPre=+/usr/sbin/nft list table inet %i" in bot_unit
+    assert "PrivateIPC=yes" in bot_unit
 
     nft = plan.files["/etc/homebase-agents.nft"][1]
     assert "ip daddr 10.255.255.254 udp dport 53 accept" in nft

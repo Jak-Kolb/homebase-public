@@ -26,7 +26,9 @@ PRIVATE6 = "{ ::1, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8 }"
 
 
 def validate(req):
-    if set(req) != {"op", "generation", "profile", "adapter", "context", "mode"}:
+    required = {"op", "generation", "profile", "adapter", "context", "mode"}
+    allowed = required | {"exclude_uids"}
+    if not required <= set(req) or set(req) - allowed:
         raise Refused("Unexpected provisioning fields.")
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", req["profile"]):
         raise Refused("Invalid profile.")
@@ -34,6 +36,10 @@ def validate(req):
         raise Refused("Invalid local adapter or mode.")
     if not isinstance(req["context"], str) or not 1 <= len(req["context"]) <= 16000:
         raise Refused("Invalid context.")
+    if "exclude_uids" in req:
+        excluded = req["exclude_uids"]
+        if not isinstance(excluded, list) or len(excluded) > 8000 or not all(type(u) is int and u > 0 for u in excluded):
+            raise Refused("Invalid excluded UIDs.")
 
 
 class LinuxHost:
@@ -216,6 +222,8 @@ def schema(conn):
         generation TEXT PRIMARY KEY, profile TEXT UNIQUE, digest TEXT NOT NULL, instance TEXT UNIQUE NOT NULL,
         name TEXT UNIQUE NOT NULL, uid INTEGER UNIQUE NOT NULL, port INTEGER UNIQUE NOT NULL, state TEXT NOT NULL, mode TEXT NOT NULL,
         network TEXT NOT NULL DEFAULT 'protected', expires REAL, revision INTEGER NOT NULL DEFAULT 0)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS managed_bot_meta (
+        key TEXT PRIMARY KEY, value INTEGER NOT NULL)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS bot_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, caller INTEGER NOT NULL, op TEXT NOT NULL,
         generation TEXT, profile TEXT, detail TEXT NOT NULL, outcome TEXT NOT NULL)""")
@@ -285,7 +293,8 @@ def operation(svc, caller, req, host=None):
             raise Refused("Unknown managed bot.")
         return change_network(svc, caller, row, req, host)
     validate(req)
-    digest = hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()
+    digest_req = {k: v for k, v in req.items() if k != "exclude_uids"}
+    digest = hashlib.sha256(json.dumps(digest_req, sort_keys=True).encode()).hexdigest()
     if row and (row["digest"] != digest or row["state"] == "removing"):
         raise Refused("Changed or withdrawing enrollment.")
     if row and row["state"] == "ready":
@@ -293,9 +302,12 @@ def operation(svc, caller, req, host=None):
     if row is None:
         unit = "hb" + secrets.token_hex(9)
         name = "agent-" + unit
-        occupied = {r[0] for r in conn.execute("SELECT uid FROM managed_bots")}
-        # Reserve a UID and a loopback listener together, before any host operation.
-        for idx in range(8000):
+        occupied = {r[0] for r in conn.execute("SELECT uid FROM managed_bots")} | set(req.get("exclude_uids") or ())
+        cursor_row = conn.execute("SELECT value FROM managed_bot_meta WHERE key='next_idx'").fetchone()
+        start_idx = int(cursor_row[0]) % 8000 if cursor_row else 0
+        # Reserve a UID and a loopback listener together from a monotonic cursor so deleted IDs aren't immediately recycled.
+        for offset in range(8000):
+            idx = (start_idx + offset) % 8000
             uid, port = 41000 + idx, 11000 + idx
             if uid not in occupied and uid not in svc.cfg.agents and host.available(uid, name) and host.port_free(port):
                 break
@@ -307,6 +319,10 @@ def operation(svc, caller, req, host=None):
                          (generation, req["profile"], digest, unit, name, uid, port, req["mode"]))
         except sqlite3.IntegrityError:
             raise Refused("An enrollment already owns this profile.") from None
+        conn.execute(
+            "INSERT INTO managed_bot_meta(key, value) VALUES('next_idx', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ((idx + 1) % 8000,),
+        )
         row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
     try:
         host.create(row, req)
