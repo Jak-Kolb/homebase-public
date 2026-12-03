@@ -280,9 +280,14 @@ def prepare(base, owner):
         while not p.exists():
             paths.add(str(p))
             p = p.parent
+    owner_groups = os.getgrouplist(owner, pwd.getpwnam(owner).pw_gid)
+    try:
+        approverd_join = grp.getgrnam(agentenv.APPROVERD_GROUP).gr_gid not in owner_groups
+    except KeyError:
+        approverd_join = True
     return {"schema": 1, "owner": owner, "gid": gid, "proxy_uid": uid, "ready": False, "files": {p: digest(s.encode()) for p, (_, s) in base.files.items()},
             "directories": sorted(paths, key=len, reverse=True), "users": base.users, "groups": base.groups,
-            "join": gid not in os.getgrouplist(owner, pwd.getpwnam(owner).pw_gid)}
+            "join": gid not in owner_groups, "approverd_join": approverd_join}
 
 
 def _is_active(unit):
@@ -401,6 +406,17 @@ def uninstall(state, *, rollback=False):
             if grp.getgrnam("agents").gr_mem:
                 raise ValueError("Other accounts now use the shared group.")
             run("groupdel", "agents")
+    try:
+        approverd_grp = grp.getgrnam(agentenv.APPROVERD_GROUP)
+    except KeyError:
+        approverd_grp = None
+    if approverd_grp:
+        if state.get("approverd_join") and state["owner"] in approverd_grp.gr_mem:
+            run("gpasswd", "-d", state["owner"], agentenv.APPROVERD_GROUP)
+        if agentenv.APPROVERD_GROUP in state["groups"]:
+            if grp.getgrnam(agentenv.APPROVERD_GROUP).gr_mem:
+                raise ValueError("Other accounts now use the approverd group.")
+            run("groupdel", agentenv.APPROVERD_GROUP)
     for name in state["files"]:
         Path(name).unlink(missing_ok=True)
     run("systemctl", "daemon-reload", check=not rollback)

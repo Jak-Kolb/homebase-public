@@ -1,7 +1,8 @@
 """approverd's Unix socket and its two commands: `propose` (agents) and `approve` (the owner).
 
-The socket is open to every local user (0666): who is calling comes from the kernel
-(SO_PEERCRED), and core.Service decides what that uid may do. One JSON line in, one out.
+The socket is restricted (0660) to root and the dedicated approverd group (the owner and
+authorized proposal clients). Who is calling still comes from the kernel (SO_PEERCRED), and
+core.Service decides what that uid may do. One JSON line in, one out.
 
   approverd serve /etc/approverd.toml        the service (root)
   approverd enroll /etc/approverd.toml       show the authenticator secret and backup codes once (root)
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import grp
 import json
 import os
 import shutil
@@ -98,6 +100,19 @@ def sd_notify(message: str) -> bool:
         return False
 
 
+def apply_socket_permissions(path: str, socket_group: str = "", mode: int = 0o660,
+                             *, getgrnam=grp.getgrnam, chown=os.chown, chmod=os.chmod) -> None:
+    """Restrict the Unix socket to root:<socket_group> 0660 (and parent dir 0750 when grouped)."""
+    if socket_group:
+        gid = getgrnam(socket_group).gr_gid
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            chown(parent, -1, gid)
+            chmod(parent, 0o750)
+        chown(path, -1, gid)
+    chmod(path, mode)
+
+
 def peer_uid(sock) -> int:
     _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
     return uid
@@ -133,7 +148,7 @@ async def serve(svc: Service, path: str) -> asyncio.base_events.Server:
     if os.path.lexists(path) and stat.S_ISSOCK(os.lstat(path).st_mode):
         os.unlink(path)
     server = await asyncio.start_unix_server(on_client, path=path, limit=LINE_LIMIT)
-    os.chmod(path, 0o666)  # anyone may connect; the kernel says who they are, Service decides what they may do
+    apply_socket_permissions(path, svc.cfg.socket_group, 0o660)
     return server
 
 
@@ -332,7 +347,8 @@ def daemon_main(argv: list[str] | None = None) -> None:
         return
 
     async def run():
-        cfg.socket.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        parent_mode = 0o750 if cfg.socket_group else 0o755
+        cfg.socket.parent.mkdir(mode=parent_mode, parents=True, exist_ok=True)
         await serve(svc, str(cfg.socket))
         sd_notify("READY=1")
         print(f"approverd listening on {cfg.socket}", flush=True)

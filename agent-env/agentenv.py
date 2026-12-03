@@ -41,6 +41,7 @@ STATE_DIR = Path("/var/lib/homebase-agents")
 STATE = STATE_DIR / "state.json"
 ROLLBACK_UNIT = "homebase-agents-rollback"
 ROLLBACK_AFTER_SEC = 120
+APPROVERD_GROUP = "approverd"
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,20}$")
 SIZE_RE = re.compile(r"^\d+[KMGT]?$")
 
@@ -296,6 +297,7 @@ def approverd_config(cfg: Config, owner_uid: int) -> str:
     return f"""# Written by homebase agent-env. Read by approverd only (root, 0600).
 state_dir = "/var/lib/approverd"
 socket = "/run/approverd/approverd.sock"
+socket_group = "{APPROVERD_GROUP}"
 mirrors_dir = "/var/lib/approverd-mirrors"
 jak_uid = {owner_uid}
 jak_user = "{cfg.owner}"
@@ -364,6 +366,12 @@ def build_plan(cfg: Config, existing_users: set[str] | None = None, existing_gro
     plan.files["/usr/local/libexec/homebase-egress-proxy"] = (0o755, (HERE / "egress-proxy").read_text(encoding="utf-8"))
     plan.files["/etc/systemd/system/homebase-egress-proxy.service"] = (0o644, PROXY_UNIT.format(user=cfg.proxy_user))
     if cfg.approverd:
+        if APPROVERD_GROUP not in existing_groups:
+            plan.commands.append(["groupadd", "--system", APPROVERD_GROUP])
+            plan.groups.append(APPROVERD_GROUP)
+        plan.commands.append(["usermod", "--append", "--groups", APPROVERD_GROUP, cfg.owner])
+        for a in cfg.agents:
+            plan.commands.append(["usermod", "--append", "--groups", APPROVERD_GROUP, a.user])
         ad = HERE / "approverd"
         for f in sorted((ad / "approverd").glob("*.py")):
             plan.files[f"/usr/local/lib/approverd/approverd/{f.name}"] = (0o644, f.read_text(encoding="utf-8"))

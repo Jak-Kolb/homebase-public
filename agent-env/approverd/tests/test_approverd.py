@@ -327,7 +327,7 @@ def test_socket_round_trip(tmp_path):
                                 "code": code_now(svc)}))["proposal"]
             with pytest.raises(SystemExit, match="refused: .*not pending"):
                 await call({"op": "approve", "id": p["id"], "fingerprint": p["fingerprint"], "code": "1"})
-            assert cfg.socket.stat().st_mode & 0o777 == 0o666
+            assert cfg.socket.stat().st_mode & 0o777 == 0o660
             return done
         finally:
             srv.close()
@@ -418,3 +418,59 @@ def test_sd_notify_sends_ready_when_notify_socket_set(monkeypatch):
     monkeypatch.setattr(server.socket, "socket", lambda *a, **kw: FakeSock())
     assert server.sd_notify("READY=1") is True
     assert sent == [(b"READY=1", "\0/run/systemd/notify")]
+
+
+def test_socket_permissions_0660_group_and_peercred_allowed_vs_refused(env, tmp_path):
+    svc, _, _ = env
+    # 1. Config.load reads socket_group and apply_socket_permissions enforces 0750 parent / 0660 socket.
+    toml_path = tmp_path / "approverd.toml"
+    toml_path.write_text(
+        f'state_dir = "{tmp_path / "s"}"\nsocket = "{tmp_path / "run" / "approverd.sock"}"\n'
+        'socket_group = "approverd"\njak_uid = 5000\njak_user = "owner"\n'
+    )
+    loaded = Config.load(str(toml_path))
+    assert loaded.socket_group == "approverd"
+
+    ops = []
+    class FakeGroup:
+        gr_gid = 987
+    server.apply_socket_permissions(
+        "/run/approverd/approverd.sock",
+        "approverd",
+        getgrnam=lambda name: FakeGroup() if name == "approverd" else (_ for _ in ()).throw(KeyError(name)),
+        chown=lambda p, u, g: ops.append(("chown", p, u, g)),
+        chmod=lambda p, m: ops.append(("chmod", p, oct(m))),
+    )
+    assert ops == [
+        ("chown", "/run/approverd", -1, 987),
+        ("chmod", "/run/approverd", "0o750"),
+        ("chown", "/run/approverd/approverd.sock", -1, 987),
+        ("chmod", "/run/approverd/approverd.sock", "0o660"),
+    ]
+    with pytest.raises(KeyError):
+        server.apply_socket_permissions(
+            "/run/approverd/approverd.sock", "missing-group",
+            getgrnam=lambda name: (_ for _ in ()).throw(KeyError(name)),
+            chown=lambda *a: None, chmod=lambda *a: None,
+        )
+
+    # 2. Even for a client that passes 0660 group DAC, SO_PEERCRED UID checks authorize every op.
+    assert server.handle(svc, OWNER, {"op": "switches"})["enrolled"] is True
+    assert server.handle(svc, 0, {"op": "switches"})["enrolled"] is True
+    submitted = server.handle(svc, CLAUDE, {"op": "submit", "kind": "root", "spec": {"argv": ["id"]}})
+    assert submitted["proposal"]["agent"] == "claude-box"
+    assert server.handle(svc, CLAUDE, {"op": "mine"})["proposals"][0]["id"] == submitted["proposal"]["id"]
+
+    # Unauthorized UIDs (stranger or static agent attempting owner/bot/root-only ops) are refused.
+    for uid, req in (
+        (STRANGER, {"op": "switches"}),
+        (STRANGER, {"op": "submit", "kind": "root", "spec": {"argv": ["id"]}}),
+        (STRANGER, {"op": "bot_policy_status", "generation": "a" * 32}),
+        (CLAUDE, {"op": "switches"}),
+        (CLAUDE, {"op": "list"}),
+        (CLAUDE, {"op": "bot_policy_status", "generation": "a" * 32}),
+        (CLAUDE, {"op": "bot_expire"}),
+        (OWNER, {"op": "bot_expire"}),
+    ):
+        with pytest.raises(Refused):
+            server.handle(svc, uid, req)

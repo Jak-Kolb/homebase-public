@@ -134,6 +134,7 @@ class Config:
     hub_deploy: str = ""
     hub_repo: str = "homebase"
     max_payload_bytes: int = 4 * 1024**3
+    socket_group: str = ""
 
     @classmethod
     def load(cls, path: str) -> Config:

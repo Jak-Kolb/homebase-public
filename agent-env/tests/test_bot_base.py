@@ -263,7 +263,10 @@ def test_proxy_unit_socket_access_firewall_binding_and_wsl_dns(tmp_path, monkeyp
     assert "ExecStartPre=+/usr/sbin/nft list table inet %i" in bot_unit
     assert "PrivateIPC=yes" in bot_unit
     approverd_unit = plan.files["/etc/systemd/system/approverd.service"][1]
-    assert "Type=notify" in approverd_unit
+    assert "Type=notify" in approverd_unit and "RuntimeDirectoryMode=0750" in approverd_unit
+    approverd_cfg = plan.files["/etc/approverd.toml"][1]
+    assert 'socket_group = "approverd"' in approverd_cfg
+    assert ["usermod", "--append", "--groups", "approverd", owner] in plan.commands
 
     nft = plan.files["/etc/homebase-agents.nft"][1]
     assert "ip daddr 10.255.255.254 udp dport 53 accept" in nft
@@ -466,3 +469,45 @@ def test_install_waits_for_approverd_readiness_before_marking_ready(sandbox_base
     with pytest.raises(RuntimeError, match="journal: failed"):
         bot_base.install(env.make_plan(), env.owner)
     assert not env.state_file.exists() and not (env.base_dir / "base.toml").exists()
+
+
+def test_uninstall_cleans_up_approverd_group_and_refuses_if_other_members_remain(sandbox_base, monkeypatch):
+    env = sandbox_base
+    members = [env.owner]
+    commands = []
+
+    def fake_getgrnam(name):
+        if name == "approverd":
+            return SimpleNamespace(gr_gid=950, gr_mem=list(members))
+        raise KeyError(name)
+
+    def fake_run(*argv, check=True):
+        commands.append(argv)
+        if argv[0] in ("mkdir_instances", "mkdir_homes", "mkdir_approverd"):
+            Path(argv[1]).mkdir(parents=True, exist_ok=True)
+        elif argv[:2] == ("gpasswd", "-d") and argv[3] == "approverd":
+            if argv[2] in members:
+                members.remove(argv[2])
+        elif argv[:3] == ("systemctl", "is-active", "--quiet"):
+            return SimpleNamespace(returncode=3)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(bot_base, "run", fake_run)
+    p = env.make_plan()
+    p.groups.append("approverd")
+    bot_base.install(p, env.owner)
+    monkeypatch.setattr(bot_base.grp, "getgrnam", fake_getgrnam)
+
+    # If another account joined approverd, uninstall refuses to delete the group.
+    members.append("other-client")
+    with pytest.raises(ValueError, match="approverd group"):
+        bot_base.uninstall(json.loads(env.state_file.read_text()))
+    assert ("gpasswd", "-d", env.owner, "approverd") in commands
+    assert ("groupdel", "approverd") not in commands
+
+    # Once no other members remain, uninstall removes approverd group cleanly.
+    members[:] = [env.owner]
+    commands.clear()
+    bot_base.uninstall(json.loads(env.state_file.read_text()))
+    assert ("gpasswd", "-d", env.owner, "approverd") in commands
+    assert ("groupdel", "approverd") in commands

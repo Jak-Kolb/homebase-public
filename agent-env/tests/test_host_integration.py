@@ -125,8 +125,37 @@ def test_host_two_bot_nft_proxy_ipc_and_session_isolation():
     script = str(AGENT_ENV / "bot_base.py")
     subprocess.run([sys.executable, script, "install", "--owner", owner], check=True)
     try:
-        # 1. Bounded read-only readiness probe (includes systemctl status + journalctl on timeout).
+        # 1. Bounded read-only readiness probe (includes systemctl status + journalctl on timeout)
+        #    and verify approverd socket is 0660 root:approverd inside 0750 /run/approverd.
         assert bot_base.wait_approverd_ready(timeout=20.0).get("ok") is True
+        approverd_gid = grp.getgrnam("approverd").gr_gid
+        run_dir_st = Path("/run/approverd").stat()
+        sock_st = Path("/run/approverd/approverd.sock").stat()
+        assert run_dir_st.st_uid == 0 and run_dir_st.st_gid == approverd_gid and (run_dir_st.st_mode & 0o777) == 0o750
+        assert sock_st.st_uid == 0 and sock_st.st_gid == approverd_gid and (sock_st.st_mode & 0o777) == 0o660
+
+        # Allowed caller (owner, in approverd group) succeeds; non-group caller fails DAC;
+        # group member who is not owner/agent fails SO_PEERCRED authorization.
+        rpc_probe = (
+            "import json, socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); "
+            "s.settimeout(3); s.connect('/run/approverd/approverd.sock'); "
+            "s.sendall(b'{\"op\": \"switches\"}\\n'); print(s.recv(4096).decode().strip())"
+        )
+        owner_call = subprocess.run(
+            ["runuser", "-u", owner, "--", sys.executable, "-c", rpc_probe],
+            capture_output=True, text=True, check=False,
+        )
+        assert owner_call.returncode == 0 and json.loads(owner_call.stdout)["ok"] is True
+        dac_refused = subprocess.run(
+            ["runuser", "-u", "nobody", "--", sys.executable, "-c", rpc_probe],
+            capture_output=True, text=True, check=False,
+        )
+        assert dac_refused.returncode != 0
+        peercred_refused = subprocess.run(
+            ["runuser", "-u", "nobody", "-G", "approverd", "--", sys.executable, "-c", rpc_probe],
+            capture_output=True, text=True, check=False,
+        )
+        assert peercred_refused.returncode == 0 and json.loads(peercred_refused.stdout)["ok"] is False
 
         sys.path.insert(0, str(AGENT_ENV / "approverd"))
         from approverd.core import Codes, totp_at

@@ -84,6 +84,13 @@ def test_approverd_is_optional_and_configured_from_the_agents(tmp_path, monkeypa
     c = agentenv.Config(**{**c.__dict__, "approverd": True})
     plan = agentenv.build_plan(c, existing_users=set(), existing_groups=set())
     mode, text = plan.files["/etc/approverd.toml"]
-    assert mode == 0o600 and 'jak_user = "alice"' in text and '1101 = { name = "claude", user = "agent-claude" }' in text
+    assert mode == 0o600 and 'jak_user = "alice"' in text and 'socket_group = "approverd"' in text
+    assert '1101 = { name = "claude", user = "agent-claude" }' in text
     assert "/usr/local/lib/approverd/approverd/core.py" in plan.files and "/usr/local/sbin/agent-guard" in plan.files
+    assert "RuntimeDirectoryMode=0750" in plan.files["/etc/systemd/system/approverd.service"][1]
+    assert "approverd" in plan.groups
+    assert ["groupadd", "--system", "approverd"] in plan.commands
+    assert ["usermod", "--append", "--groups", "approverd", "alice"] in plan.commands
+    assert ["usermod", "--append", "--groups", "approverd", "agent-claude"] in plan.commands
+    assert ["usermod", "--append", "--groups", "approverd", "agent-codex"] in plan.commands
     assert ["systemctl", "enable", "--now", "approverd.service", "agent-guard-expire.timer"] in plan.commands
