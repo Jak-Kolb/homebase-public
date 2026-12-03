@@ -586,3 +586,33 @@ def test_nft_loopback_proxy_handshake_and_egress_readiness(tmp_path, monkeypatch
     monkeypatch.setattr(mod.socket, "socket", lambda *a, **kw: FakeSock())
     assert mod.sd_notify("READY=1") is True
     assert sent == [(b"READY=1", "\0/run/systemd/notify")]
+
+
+def test_host_integration_cleanup_removes_all_bots_before_uninstall_even_on_error():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("host_integration_helper", AGENT_ENV / "tests" / "test_host_integration.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    events = []
+
+    def fake_call(req):
+        events.append(("bot_remove", req["generation"]))
+        if req["generation"] == "2" * 32:
+            raise SystemExit("refused: simulated busy bot")
+        return {"ok": True, "removed": True}
+
+    errors = mod._cleanup_bots_and_uninstall(
+        ["1" * 32, "2" * 32, "1" * 32],
+        fake_call,
+        lambda: events.append(("uninstall", None)),
+        ready_fn=lambda: events.append(("ready", None)),
+    )
+    assert events == [
+        ("ready", None),
+        ("bot_remove", "2" * 32),
+        ("bot_remove", "1" * 32),
+        ("uninstall", None),
+    ]
+    assert len(errors) == 1 and "simulated busy bot" in errors[0]
