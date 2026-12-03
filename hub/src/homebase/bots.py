@@ -153,7 +153,10 @@ def main(argv=None):
     if args.action == "uninstall-bundle":
         remove_bundle(args.directory)
         return 0
+    from homebase import board
+
     cfg = Config.from_env()
+    board.set_owner(cfg.owner_handle)
     registry = plugins.load()
     db = Database(args.database or cfg.db_path)
     try:

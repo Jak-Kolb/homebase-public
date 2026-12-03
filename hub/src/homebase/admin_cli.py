@@ -40,7 +40,10 @@ from homebase.db import Database
 
 
 def _auth() -> tuple[Auth, Config, Database]:
+    from homebase import board
+
     cfg = Config.from_env()
+    board.set_owner(cfg.owner_handle)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     cfg.data_dir.chmod(0o700)  # the database and everyone's files live here
     db = Database(cfg.db_path)

@@ -398,6 +398,9 @@ PUBLIC_CSP = (
 def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore | None = None) -> web.Application:
     if not cfg.mcp_enabled:
         raise ValueError("The MCP server is off; set HOMEBASE_MCP=1 to turn it on")
+    from homebase import board as board_mod
+
+    board_mod.set_owner(cfg.owner_handle)
     registry = plugins.load(cfg.plugins, activate=True)
     configure_proxies(cfg.trusted_proxies)
     public_host = urlparse(cfg.mcp_public_url).netloc.lower() if cfg.mcp_public_url else ""

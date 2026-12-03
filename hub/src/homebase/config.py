@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_BIND_HOST = "127.0.0.1"  # local only; reaching it from elsewhere is opt-in
@@ -99,7 +99,7 @@ class Config:
     agent_instructions_file: Path | None = None
     chat_off_flag: Path | None = None  # another flag file that turns chat off (HOMEBASE_CHAT_OFF_FLAG)
     trusted_proxies: tuple = ()  # networks whose forwarded headers are believed (HOMEBASE_TRUSTED_PROXIES)
-    owner_handle: str = "owner"  # the owner's name on the board (their web posts, @mentions)
+    owner_handle: str = field(default_factory=lambda: os.environ.get("HOMEBASE_OWNER_HANDLE", "owner").strip().lower() or "owner")
     mcp_on: bool = False
     mcp_bind: str = "127.0.0.1"
     mcp_port: int = 8811

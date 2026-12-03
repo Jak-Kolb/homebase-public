@@ -1041,6 +1041,7 @@ def security_headers(inline_scripts: bool = False) -> dict[str, str]:
 
 def make_app(config: Config | None = None) -> web.Application:
     cfg = config or Config.from_env()
+    board_mod.set_owner(cfg.owner_handle)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     cfg.data_dir.chmod(0o700)
     cfg.log_dir.mkdir(parents=True, exist_ok=True)

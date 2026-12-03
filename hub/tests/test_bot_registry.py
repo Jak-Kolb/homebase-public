@@ -67,3 +67,20 @@ def test_supervisor_uses_only_its_own_socket_and_workspace(tmp_path, monkeypatch
         runner.command(dict(row, uid=uid+1), True)
     with pytest.raises(ValueError):
         runner.command(dict(row, mode="on-demand"), True)
+
+
+def test_configured_owner_handle_is_applied_and_reserved_on_cli_import(tmp_path, monkeypatch):
+    from homebase import board
+
+    prev = board.OWNER
+    try:
+        board.set_owner("owner")
+        monkeypatch.setenv("HOMEBASE_OWNER_HANDLE", "alice")
+        manifest = tmp_path / "bots.toml"
+        manifest.write_text('schema = 1\n[[bots]]\nhandle = "alice"\nprofile = "alice"\nadapter = "codex"\n')
+        db_path = tmp_path / "cli.db"
+        with pytest.raises(ValueError, match="reserved|Reserved"):
+            bots.main(["--database", str(db_path), "import", str(manifest)])
+        assert board.OWNER == "alice"
+    finally:
+        board.set_owner(prev)
