@@ -1183,6 +1183,11 @@ def main(argv: list[str] | None = None) -> None:
 
         admin_cli.main(argv)
         return
+    if argv[:1] == ["bots"]:
+        from homebase import bots
+
+        _load_env_file()
+        raise SystemExit(bots.main(argv[1:]))
     if argv[:1] == ["doctor"]:
         from homebase import doctor
 

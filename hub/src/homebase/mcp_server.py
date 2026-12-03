@@ -149,13 +149,21 @@ async def dispatch(
     app: web.Application, method: str, params: dict, who: str, agent: Agent, door: str, ip: str
 ) -> dict:
     if method == "initialize":
+        from homebase import bots
+
+        row = await asyncio.to_thread(bots.profile, app[MCP_DB], agent.name)
+        if row is None:
+            guidance = instructions(agent, app.get(MCP_CFG))
+        else:
+            shared = owner_instructions(app.get(MCP_CFG)) if row["adapter"] != "remote" else ""
+            guidance = bots.context(row, agent, app[MCP_TOOLS].values(), shared)
         requested = params.get("protocolVersion")
         version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
         return {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": SERVER_INFO,
-            "instructions": instructions(agent, app.get(MCP_CFG)),
+            "instructions": guidance,
         }
     if method == "ping":
         return {}

@@ -119,6 +119,22 @@ CREATE TABLE IF NOT EXISTS mcp_agents (
     last_ip TEXT
 );
 
+-- Enrollment metadata. Authentication and effective grants remain in mcp_agents.
+CREATE TABLE IF NOT EXISTS bot_profiles (
+    profile TEXT PRIMARY KEY REFERENCES mcp_agents(name) ON DELETE CASCADE,
+    handle TEXT NOT NULL UNIQUE,
+    adapter TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    uid INTEGER UNIQUE,
+    adopted INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bot_senders (
+    target TEXT NOT NULL REFERENCES bot_profiles(profile) ON DELETE CASCADE,
+    sender TEXT NOT NULL REFERENCES bot_profiles(profile) ON DELETE CASCADE,
+    PRIMARY KEY (target, sender)
+);
+
 -- Which Unix user is which agent on the local socket door (api_tokens.py, mcp_server.py):
 -- the kernel names the caller, so there is no token to copy.
 CREATE TABLE IF NOT EXISTS mcp_uids (
