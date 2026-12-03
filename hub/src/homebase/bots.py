@@ -143,6 +143,8 @@ def main(argv=None):
     policy.add_argument("profile")
     policy.add_argument("choice", choices=("status", "restore", "timed", "permanent"))
     policy.add_argument("--minutes", type=int)
+    policy.add_argument("--scope", choices=("internet", "open"), default="internet",
+                        help="internet (default; keeps localhost/LAN/tailnet blocked) or open (unrestricted)")
     unit = sub.add_parser("unit", help="print the proposed system unit for an existing sandbox")
     unit.add_argument("profile")
     unit.add_argument("sandbox_config", type=Path)
@@ -184,9 +186,12 @@ def main(argv=None):
                 if args.minutes is not None:
                     req["minutes"] = args.minutes
                 if args.choice != "restore":
+                    req["scope"] = args.scope
                     duration = "permanently, until restored" if args.choice == "permanent" else f"for {args.minutes or 15} minutes"
-                    print(f"Allow unrestricted network access for @{args.profile} {duration}.")
-                    req["code"] = getpass("Authenticator code: ")
+                    access = ("unrestricted network access (including localhost, LAN and tailnet)"
+                              if args.scope == "open" else "direct internet access (localhost, LAN and tailnet stay blocked)")
+                    print(f"Allow {access} for @{args.profile} {duration}.")
+                    req["code"] = getpass("Authenticator code: ").strip()
                 approverd_client.call(cfg.approverd_socket, req)
                 return 0
             if args.action == "unit":

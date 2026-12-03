@@ -21,6 +21,8 @@ BASE = Path("/etc/homebase-bots")
 HOMES = Path("/var/lib/homebase-bots/homes")
 RUNNER = "/usr/local/libexec/homebase-bot.py"
 ADAPTERS = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "antigravity": "GEMINI.md", "grok": "AGENT.md"}
+PRIVATE4 = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }"
+PRIVATE6 = "{ ::1, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8 }"
 
 
 def validate(req):
@@ -145,8 +147,21 @@ class LinuxHost:
 
     def write_policy(self, row, mode, filename="policy.nft"):
         uid, port, unit = row["uid"], row["port"], row["instance"]
+        if mode not in {"protected", "internet", "open"}:
+            raise Refused("Invalid network policy mode.")
         # The accept exception is only for this UID. Other local UIDs cannot borrow its proxy.
-        drop = "" if mode == "open" else f"meta skuid {uid} counter drop"
+        tail = []
+        if mode == "protected":
+            tail.append(f"meta skuid {uid} counter drop")
+        elif mode == "internet":
+            for dns in self.policy.get("dns", []):
+                family = "ip6" if ":" in dns else "ip"
+                tail.append(f"meta skuid {uid} {family} daddr {dns} udp dport 53 accept")
+                tail.append(f"meta skuid {uid} {family} daddr {dns} tcp dport 53 accept")
+            tail.append(f"meta skuid {uid} ip daddr != {PRIVATE4} accept")
+            tail.append(f"meta skuid {uid} ip6 daddr != {PRIVATE6} accept")
+            tail.append(f"meta skuid {uid} counter drop")
+        tail_block = "".join(f"  {line}\n" for line in tail)
         rules = f"""table inet {unit}
 delete table inet {unit}
 table inet {unit} {{
@@ -155,8 +170,7 @@ table inet {unit} {{
   ip saddr 127.0.0.1 tcp sport {port} meta skuid != {self.policy["proxy_uid"]} reject
   meta skuid {uid} ip daddr 127.0.0.1 tcp dport {port} accept
   ip daddr 127.0.0.1 tcp dport {port} reject
-  {drop}
- }}
+{tail_block} }}
 }}
 """
         file = BASE / "instances" / unit / filename
@@ -201,6 +215,23 @@ def schema(conn):
         generation TEXT PRIMARY KEY, profile TEXT UNIQUE, digest TEXT NOT NULL, instance TEXT UNIQUE NOT NULL,
         name TEXT UNIQUE NOT NULL, uid INTEGER UNIQUE NOT NULL, port INTEGER UNIQUE NOT NULL, state TEXT NOT NULL, mode TEXT NOT NULL,
         network TEXT NOT NULL DEFAULT 'protected', expires REAL, revision INTEGER NOT NULL DEFAULT 0)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS bot_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, caller INTEGER NOT NULL, op TEXT NOT NULL,
+        generation TEXT, profile TEXT, detail TEXT NOT NULL, outcome TEXT NOT NULL)""")
+
+
+def record_audit(svc, caller, op, generation, profile, detail, outcome):
+    """Append a root-owned audit entry for bot lifecycle and firewall changes (never codes or context)."""
+    safe = {k: v for k, v in detail.items() if k not in {"code", "context"}}
+    svc.db.execute(
+        "INSERT INTO bot_audit(at, caller, op, generation, profile, detail, outcome) VALUES(?,?,?,?,?,?,?)",
+        (svc.clock(), caller, op, generation, profile, json.dumps(safe, sort_keys=True), outcome),
+    )
+
+
+def audit_entries(conn, limit=50):
+    schema(conn)
+    return [dict(r) for r in conn.execute("SELECT * FROM bot_audit ORDER BY id DESC LIMIT ?", (int(limit),))]
 
 
 def operation(svc, caller, req, host=None):
@@ -227,21 +258,31 @@ def operation(svc, caller, req, host=None):
             )
             row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
             try:
-                host.network(row, "protected")
-            except FileNotFoundError:
-                pass
-            host.remove(row)
+                try:
+                    host.network(row, "protected")
+                except FileNotFoundError:
+                    pass
+                host.remove(row)
+            except Exception as exc:
+                record_audit(svc, caller, "bot_remove", generation, row["profile"], {"uid": row["uid"]}, f"error: {type(exc).__name__}")
+                raise
             conn.execute("DELETE FROM managed_bots WHERE generation=?", (generation,))
+            record_audit(svc, caller, "bot_remove", generation, row["profile"], {"uid": row["uid"]}, "ok")
         return {"removed": True}
     if req["op"] in {"bot_start", "bot_stop"}:
         if not row or row["state"] != "ready" or set(req) != {"op", "generation"}:
             raise Refused("Unknown or inactive enrollment.")
-        host.runner(row, req["op"] == "bot_start")
+        try:
+            host.runner(row, req["op"] == "bot_start")
+        except Exception as exc:
+            record_audit(svc, caller, req["op"], generation, row["profile"], {"mode": row["mode"]}, f"error: {type(exc).__name__}")
+            raise
+        record_audit(svc, caller, req["op"], generation, row["profile"], {"mode": row["mode"]}, "ok")
         return {"ok": True}
     if req["op"] == "bot_network":
         if not row or row["state"] != "ready":
             raise Refused("Unknown managed bot.")
-        return change_network(svc, row, req, host)
+        return change_network(svc, caller, row, req, host)
     validate(req)
     digest = hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()
     if row and (row["digest"] != digest or row["state"] == "removing"):
@@ -266,12 +307,21 @@ def operation(svc, caller, req, host=None):
         except sqlite3.IntegrityError:
             raise Refused("An enrollment already owns this profile.") from None
         row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
-    host.create(row, req)
+    try:
+        host.create(row, req)
+    except Exception as exc:
+        record_audit(svc, caller, "bot_create", generation, row["profile"],
+                     {"adapter": req["adapter"], "mode": req["mode"], "uid": row["uid"]}, f"error: {type(exc).__name__}")
+        raise
     conn.execute("UPDATE managed_bots SET state='ready' WHERE generation=?", (generation,))
+    record_audit(svc, caller, "bot_create", generation, row["profile"],
+                 {"adapter": req["adapter"], "mode": req["mode"], "uid": row["uid"]}, "ok")
     return {"uid": row["uid"]}
 
 
-def change_network(svc, row, req, host):
+def change_network(svc, caller, row, req, host):
+    if set(req) - {"op", "generation", "revision", "choice", "minutes", "scope", "code"}:
+        raise Refused("Unexpected network policy fields.")
     choice = req.get("choice")
     if choice not in {"restore", "timed", "permanent"} or type(req.get("revision")) is not int or req["revision"] != row["revision"]:
         raise Refused("Invalid choice or stale policy revision.")
@@ -283,23 +333,39 @@ def change_network(svc, row, req, host):
         expires = svc.clock() + minutes * 60
     elif "minutes" in req:
         raise Refused("Only timed exceptions take a duration.")
-    mode = "protected" if choice == "restore" else "open"
-    if mode == "open":
+    if choice == "restore":
+        if "scope" in req or "code" in req:
+            raise Refused("Restore does not take a network scope or code.")
+        mode = "protected"
+    else:
+        scope = req.get("scope", "internet")
+        if scope not in {"internet", "open"}:
+            raise Refused("Network scope must be internet or open.")
+        mode = scope
+    detail = {"before": row["network"], "after": mode, "choice": choice, "revision": row["revision"] + 1, "expires": expires}
+    if mode != "protected":
         from approverd.core import DIGITS
         code = req.get("code", "")
         if not isinstance(code, str) or not re.fullmatch(rf"[0-9]{{{DIGITS}}}", code):
+            record_audit(svc, caller, "bot_network", row["generation"], row["profile"], detail, "refused: invalid code format")
             raise Refused("Enter a fresh authenticator code.")
-        svc.check_guard_code(code)
+        try:
+            svc.check_guard_code(code)
+        except Refused as exc:
+            record_audit(svc, caller, "bot_network", row["generation"], row["profile"], detail, f"refused: {exc}")
+            raise
     # Persist the intended expiry before changing the firewall. The timer retries on interruption.
     svc.db.execute("UPDATE managed_bots SET network=?,expires=?,revision=revision+1 WHERE generation=?",
                    (mode, expires, row["generation"]))
     try:
         host.network(row, mode)
-    except Exception:
+    except Exception as exc:
         svc.db.execute("UPDATE managed_bots SET network='protected',expires=NULL WHERE generation=?", (row["generation"],))
+        record_audit(svc, caller, "bot_network", row["generation"], row["profile"], detail, f"error: {type(exc).__name__}")
         host.network(row, "protected")
         raise
-    return {"revision": row["revision"] + 1, "choice": choice, "expires": expires}
+    record_audit(svc, caller, "bot_network", row["generation"], row["profile"], detail, "ok")
+    return {"revision": row["revision"] + 1, "choice": choice, "mode": mode, "expires": expires}
 
 
 def reconcile(svc, host=None):
@@ -311,19 +377,28 @@ def reconcile(svc, host=None):
     errors = []
     for row in rows:
         desired = "protected" if row["state"] != "ready" else row["network"]
+        changed_reason = None
         if row["state"] != "ready" and (row["network"] != "protected" or row["expires"] is not None):
             svc.db.execute(
                 "UPDATE managed_bots SET network='protected',expires=NULL,revision=revision+1 WHERE generation=?",
                 (row["generation"],),
             )
+            changed_reason = "removing"
         elif desired != "protected" and row["expires"] is not None and row["expires"] <= svc.clock():
             svc.db.execute(
                 "UPDATE managed_bots SET network='protected',expires=NULL,revision=revision+1 WHERE generation=?",
                 (row["generation"],),
             )
             desired = "protected"
+            changed_reason = "expired"
         try:
             host.network(row, desired)
         except Exception as exc:
+            record_audit(svc, 0, "bot_expire", row["generation"], row["profile"],
+                         {"before": row["network"], "after": desired}, f"error: {type(exc).__name__}")
             errors.append((row["profile"], str(exc)))
+        else:
+            if changed_reason:
+                record_audit(svc, 0, "bot_expire", row["generation"], row["profile"],
+                             {"before": row["network"], "after": desired, "reason": changed_reason}, "ok")
     return errors

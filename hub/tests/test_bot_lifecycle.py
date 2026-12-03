@@ -100,7 +100,7 @@ def test_timed_permanent_and_restore_are_per_account(env):
     policy(second, "permanent", 0, code="233456")
     svc.clock = lambda: 10**10
     bot_accounts.reconcile(svc, host)
-    assert host.networks == {"first": "protected", "second": "open"}
+    assert host.networks == {"first": "protected", "second": "internet"}
     policy(second, "restore", 1)
     assert host.networks["second"] == "protected"
 
@@ -283,3 +283,63 @@ def test_failed_remove_relocks_firewall_and_reconcile_isolates_errors(env, tmp_p
     monkeypatch.setattr(lhost, "run", lambda *a, **kw: None)
     with pytest.raises(Refused, match="missing"):
         lhost.remove({"name": "agent-hb1", "instance": "hb1", "uid": 41000})
+
+
+def test_network_internet_default_open_opt_in_totp_lockout_and_audit(env, tmp_path, monkeypatch):
+    import base64
+    from approverd.core import totp_at
+
+    db, svc, host, call = env
+    now = [10_000.0]
+    svc.clock = lambda: now[0]
+    svc.codes.clock = lambda: now[0]
+    secret_b32, _ = svc.codes.enroll()
+    secret = base64.b32decode(secret_b32)
+    def fresh_code():
+        now[0] += 30
+        return totp_at(secret, int(now[0]) // 30)
+
+    lifecycle.connect(db, [{"handle": "worker", "adapter": "codex"}], "", load_tools().values(), call)
+    worker, = lifecycle.list_managed(db)
+    code1 = fresh_code()
+    reply = call({"op": "bot_network", "generation": worker["generation"], "revision": 0, "choice": "timed",
+                  "minutes": 5, "code": code1})
+    assert reply["mode"] == "internet" and host.networks["worker"] == "internet"
+    # Replay of the same real TOTP code is refused.
+    with pytest.raises(Refused, match="not valid"):
+        call({"op": "bot_network", "generation": worker["generation"], "revision": 1, "choice": "permanent",
+              "scope": "open", "code": code1})
+    # Explicit scope="open" succeeds with a fresh code.
+    code2 = fresh_code()
+    reply2 = call({"op": "bot_network", "generation": worker["generation"], "revision": 1, "choice": "permanent",
+                   "scope": "open", "code": code2})
+    assert reply2["mode"] == "open" and host.networks["worker"] == "open"
+    # Verify real 5-miss lockout on check_guard_code.
+    for _ in range(5):
+        with pytest.raises(Refused, match="not valid"):
+            call({"op": "bot_network", "generation": worker["generation"], "revision": 2, "choice": "timed",
+                  "minutes": 5, "code": "000001"})
+    with pytest.raises(Refused, match="Too many wrong codes"):
+        call({"op": "bot_network", "generation": worker["generation"], "revision": 2, "choice": "timed",
+              "minutes": 5, "code": fresh_code()})
+    # Restore still works without a code even while TOTP is locked out.
+    call({"op": "bot_network", "generation": worker["generation"], "revision": 2, "choice": "restore"})
+    assert host.networks["worker"] == "protected"
+
+    # Verify audit records exist and never leak TOTP codes.
+    entries = bot_accounts.audit_entries(svc.db, limit=50)
+    ops = [e["op"] for e in entries]
+    assert "bot_create" in ops and "bot_network" in ops
+    dump = "\n".join(e["detail"] + e["outcome"] for e in entries)
+    assert code1 not in dump and code2 not in dump and "000001" not in dump
+
+    # Verify internet-mode nft rules keep loopback/LAN/tailnet blocked while allowing DNS + public internet.
+    lhost = object.__new__(bot_accounts.LinuxHost)
+    lhost.policy = {"proxy_uid": 902, "dns": ["10.255.255.254"]}
+    monkeypatch.setattr(bot_accounts, "BASE", tmp_path / "base")
+    (tmp_path / "base" / "instances" / "hb9").mkdir(parents=True)
+    lhost.write_policy({"uid": 41009, "port": 11009, "instance": "hb9"}, "internet", "effective.nft")
+    rules = (tmp_path / "base" / "instances" / "hb9" / "effective.nft").read_text()
+    assert "127.0.0.0/8" in rules and "100.64.0.0/10" in rules and "::ffff:0:0/96" in rules
+    assert "meta skuid 41009 ip daddr 10.255.255.254 udp dport 53 accept" in rules
+    assert "meta skuid 41009 counter drop" in rules
