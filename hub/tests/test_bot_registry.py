@@ -99,10 +99,20 @@ def test_registry_rejects_normalized_group_alias_key_and_mention_target_collisio
     monkeypatch.setenv("HOMEBASE_MENTIONS_CONFIG", str(cfg_path))
     db = Database(tmp_path / "mentions.db")
     try:
-        # Underscore/hyphen look-alikes of groups, alias keys, alias values, and configured targets must all fail.
+        # Underscore/hyphen look-alikes of groups, alias keys, alias values, and configured targets
+        # must all fail symmetrically whether supplied in handle OR in profile.
         for bad in ("local_bots", "every_one", "legacy_coach", "legacy-coach", "coach_alias", "webhook_bot", "poll_bot"):
             with pytest.raises(ValueError, match="Reserved group|mention alias|mention target"):
                 bots.apply(db, {"schema": 1, "bots": [{"handle": bad, "profile": "fresh", "adapter": "codex"}]})
+            with pytest.raises(ValueError, match="Reserved group|mention alias|mention target"):
+                bots.apply(db, {"schema": 1, "bots": [{"handle": "fresh", "profile": bad, "adapter": "codex"}]})
+        # Adopting an unrelated profile with another profile's alias value must fail too.
+        from homebase.api_tokens import revoke_token
+        set_uid(db, "coach_alias", 25009)
+        with pytest.raises(ValueError, match="mention alias"):
+            bots.apply(db, {"schema": 1, "bots": [{"handle": "fresh", "profile": "coach_alias",
+                                                   "adapter": "codex", "adopt": True, "uid": 25009}]})
+        revoke_token(db, "coach_alias")
         # Adopting an existing profile with its own alias still succeeds.
         set_uid(db, "legacy_coach", 25010)
         bots.apply(db, {"schema": 1, "bots": [{"handle": "coach-alias", "profile": "legacy_coach",

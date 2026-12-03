@@ -60,22 +60,23 @@ def import_batch(conn, manifest):
             raise ValueError("Handle belongs to another profile.")
         if not re.fullmatch(r"[a-z][a-z0-9_-]*[a-z0-9]", handle):
             raise ValueError("Handle must be taggable on the board.")
-        name_k, handle_k = api_tokens.name_key(name), api_tokens.name_key(handle)
-        group_keys = {api_tokens.name_key(g) for g in ("everyone", "all", *mentions.DEFAULT_GROUPS, *(notifier.groups if notifier else ()))}
-        if handle_k in group_keys or name_k in group_keys:
-            raise ValueError("Reserved group handle.")
-        for owner, values in aliases.items():
-            if api_tokens.name_key(owner) != name_k and (
-                handle_k == api_tokens.name_key(owner) or any(handle_k == api_tokens.name_key(v) for v in values)
-            ):
-                raise ValueError("Handle belongs to a configured mention alias.")
         adapter, mode = row["adapter"], row.get("mode", "on-demand")
         purpose, adopt, uid = row.get("purpose", ""), row.get("adopt", False), row.get("uid")
         if adapter not in ADAPTERS or mode not in {"on-demand", "always-on"} or type(adopt) is not bool:
             raise ValueError("Unknown adapter, mode or adoption policy.")
+        name_k, handle_k = api_tokens.name_key(name), api_tokens.name_key(handle)
+        identities = {name_k, handle_k}
+        group_keys = {api_tokens.name_key(g) for g in ("everyone", "all", *mentions.DEFAULT_GROUPS, *(notifier.groups if notifier else ()))}
+        if identities & group_keys:
+            raise ValueError("Reserved group handle.")
+        for owner, values in aliases.items():
+            owner_k = api_tokens.name_key(owner)
+            alias_keys = {owner_k, *(api_tokens.name_key(v) for v in values)}
+            if identities & alias_keys and not (adopt and name_k == owner_k):
+                raise ValueError("Handle belongs to a configured mention alias.")
         if not adopt and notifier:
             configured = {api_tokens.name_key(h) for h in (*notifier.allow, *notifier.poll_only)}
-            if handle_k in configured or name_k in configured:
+            if identities & configured:
                 raise ValueError("Handle belongs to a configured mention target.")
         if not isinstance(purpose, str) or len(purpose) > 2000 or find_secret(purpose):
             raise ValueError("Invalid purpose or possible credential.")
