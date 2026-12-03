@@ -361,7 +361,10 @@ class Auth:
         user = self.get_user_by_name(username)
         if user is None:
             raise AuthError("No such user.", status=404)
-        with self.db.connect() as conn:
+        with self.db.transaction() as conn:
+            bound = conn.execute("SELECT user_id FROM setup_owner").fetchone()
+            if bound and bound["user_id"] == user.id:
+                raise AuthError("The bound setup owner cannot be deleted.", status=409)
             conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
         return user
 

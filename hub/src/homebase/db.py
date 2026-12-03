@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- Local setup owner for host operations. Existing installations bind this once from the CLI.
 CREATE TABLE IF NOT EXISTS setup_owner (
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1), user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE RESTRICT
 );
 
 -- Invite links: the only way to create an account after the owner (auth.Auth.create_invite).
@@ -283,6 +283,19 @@ class Database:
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(board_posts)")}
         if "via" not in cols:
             self._conn.execute("ALTER TABLE board_posts ADD COLUMN via TEXT NOT NULL DEFAULT 'unknown'")
+        # Ensure older databases that created setup_owner with ON DELETE CASCADE migrate to RESTRICT.
+        so_sql = self._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'setup_owner'"
+        ).fetchone()
+        if so_sql and "ON DELETE CASCADE" in (so_sql["sql"] or "").upper():
+            self._conn.execute("ALTER TABLE setup_owner RENAME TO setup_owner_old")
+            self._conn.execute(
+                "CREATE TABLE setup_owner ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                "user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE RESTRICT)"
+            )
+            self._conn.execute("INSERT INTO setup_owner SELECT singleton, user_id FROM setup_owner_old")
+            self._conn.execute("DROP TABLE setup_owner_old")
         # Agent profiles came after the tokens. A token without one keeps what it could do before:
         # every tool, from any door (board:write only if it had it). The token itself is unchanged.
         legacy = self._conn.execute(

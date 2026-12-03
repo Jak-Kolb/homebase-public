@@ -371,3 +371,45 @@ def test_monotonic_uid_allocation_and_mcp_uid_collision_protection(env):
     with pytest.raises(ValueError, match="belongs to another profile"):
         lifecycle.disconnect(db, "second", second["generation"], call)
     assert uid2 in host.accounts.values()
+
+
+def test_setup_owner_is_immutable_on_delete_and_legacy_cascade_migrates(tmp_path, config):
+    import sqlite3
+    from homebase.auth import Auth, AuthError
+
+    db = Database(tmp_path / "owner.db")
+    try:
+        auth = Auth(db, config)
+        primary = auth.create_owner("first", "a-long-fixture-password")
+        second = auth.create_user("second", "a-long-fixture-password", admin=True)
+        with pytest.raises(AuthError, match="setup owner"):
+            auth.delete_user("first")
+        with pytest.raises(sqlite3.IntegrityError):
+            with db.transaction() as conn:
+                conn.execute("DELETE FROM users WHERE id=?", (primary.id,))
+        # Non-owner admin can still be deleted, and setup_owner stays bound to primary.
+        auth.delete_user("second")
+        with db.connect() as conn:
+            assert conn.execute("SELECT user_id FROM setup_owner").fetchone()[0] == primary.id
+        with pytest.raises(AuthError, match="already bound"):
+            with db.transaction() as conn:
+                auth.db_owner(conn, second.id)
+    finally:
+        db.close()
+
+    # Existing DB with ON DELETE CASCADE migrates cleanly to ON DELETE RESTRICT.
+    legacy_path = tmp_path / "legacy.db"
+    raw = sqlite3.connect(legacy_path)
+    raw.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE, pin_salt BLOB, pin_hash BLOB, is_admin INTEGER, created_at TEXT)")
+    raw.execute("CREATE TABLE setup_owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1), user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE)")
+    raw.execute("INSERT INTO users VALUES (1, 'orig', X'00', X'00', 1, '2026-01-01T00:00:00+00:00')")
+    raw.execute("INSERT INTO setup_owner VALUES (1, 1)")
+    raw.commit()
+    raw.close()
+    migrated = Database(legacy_path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            with migrated.transaction() as conn:
+                conn.execute("DELETE FROM users WHERE id=1")
+    finally:
+        migrated.close()
