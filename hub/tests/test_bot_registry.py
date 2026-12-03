@@ -84,3 +84,29 @@ def test_configured_owner_handle_is_applied_and_reserved_on_cli_import(tmp_path,
         assert board.OWNER == "alice"
     finally:
         board.set_owner(prev)
+
+
+def test_registry_rejects_normalized_group_alias_key_and_mention_target_collisions(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "mentions.toml"
+    cfg_path.write_text(
+        'allow = ["jak", "webhook-bot"]\n'
+        'poll_only = ["poll-bot"]\n'
+        '[groups]\n'
+        'local-bots = ["poll-bot"]\n'
+        '[aliases]\n'
+        'legacy-coach = ["coach-alias"]\n'
+    )
+    monkeypatch.setenv("HOMEBASE_MENTIONS_CONFIG", str(cfg_path))
+    db = Database(tmp_path / "mentions.db")
+    try:
+        # Underscore/hyphen look-alikes of groups, alias keys, alias values, and configured targets must all fail.
+        for bad in ("local_bots", "every_one", "legacy_coach", "legacy-coach", "coach_alias", "webhook_bot", "poll_bot"):
+            with pytest.raises(ValueError, match="Reserved group|mention alias|mention target"):
+                bots.apply(db, {"schema": 1, "bots": [{"handle": bad, "profile": "fresh", "adapter": "codex"}]})
+        # Adopting an existing profile with its own alias still succeeds.
+        set_uid(db, "legacy_coach", 25010)
+        bots.apply(db, {"schema": 1, "bots": [{"handle": "coach-alias", "profile": "legacy_coach",
+                                               "adapter": "codex", "adopt": True, "uid": 25010}]})
+        assert bots.profile(db, "legacy_coach")["handle"] == "coach-alias"
+    finally:
+        db.close()
