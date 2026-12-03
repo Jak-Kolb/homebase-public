@@ -403,9 +403,12 @@ def _operation_locked(svc, caller, req, generation, host=None):
             ((idx + 1) % 8000,),
         )
         row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
-    elif not row["adapter"]:
-        conn.execute("UPDATE managed_bots SET adapter=? WHERE generation=?", (req["adapter"], generation))
-        row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
+    else:
+        if row["uid"] in set(req.get("exclude_uids") or ()):
+            raise Refused("Reserved UID conflicts with an existing MCP profile.")
+        if not row["adapter"]:
+            conn.execute("UPDATE managed_bots SET adapter=? WHERE generation=?", (req["adapter"], generation))
+            row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
     try:
         host.create(row, req)
     except Exception as exc:

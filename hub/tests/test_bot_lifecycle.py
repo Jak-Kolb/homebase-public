@@ -421,8 +421,43 @@ def test_monotonic_uid_allocation_and_mcp_uid_collision_protection(env):
     uid2 = api_tokens.agent_uids(db)["second"]
     assert uid2 == 41002
 
-    # If uid2 is reassigned in mcp_uids to another profile, disconnect refuses to delete the OS UID.
-    api_tokens.set_uid(db, "reassigned", uid2)
+    # CLI set_uid must refuse to steal an active managed bot's UID or rebind the managed profile.
+    with pytest.raises(api_tokens.TokenError, match="managed bot"):
+        api_tokens.set_uid(db, "reassigned", uid2)
+    with pytest.raises(api_tokens.TokenError, match="managed bot"):
+        api_tokens.set_uid(db, "second", 41999)
+
+    # CLI set_uid must also refuse to steal a UID reserved by a pending (in-flight) enrollment.
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO bot_enrollments VALUES ('inflight', ?, 'batch-inflight', '{}', 'pending', 41055)",
+            ("f" * 32,),
+        )
+    with pytest.raises(api_tokens.TokenError, match="managed bot"):
+        api_tokens.set_uid(db, "stealer", 41055)
+    with pytest.raises(api_tokens.TokenError, match="managed bot"):
+        api_tokens.set_uid(db, "inflight", 41056)
+
+    # Retrying an existing root 'creating' row must still enforce exclude_uids.
+    retry_gen = "e" * 32
+    def fail_once(row, req):
+        raise RuntimeError("transient create error")
+    real_create = host.create
+    host.create = fail_once
+    with pytest.raises(RuntimeError, match="transient"):
+        call({"op": "bot_create", "generation": retry_gen, "profile": "retrybot",
+              "adapter": "codex", "context": "ctx", "mode": "on-demand"})
+    host.create = real_create
+    creating_uid = svc.db.execute("SELECT uid FROM managed_bots WHERE generation=?", (retry_gen,)).fetchone()[0]
+    with pytest.raises(Refused, match="conflicts with an existing MCP profile"):
+        call({"op": "bot_create", "generation": retry_gen, "profile": "retrybot",
+              "adapter": "codex", "context": "ctx", "mode": "on-demand", "exclude_uids": [creating_uid]})
+
+    # Defense in depth: even if mcp_uids is altered out-of-band, disconnect refuses to delete the OS UID.
+    api_tokens.set_uid(db, "reassigned", 41099)
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM mcp_uids WHERE name='reassigned'")
+        conn.execute("UPDATE mcp_uids SET name='reassigned' WHERE uid=?", (uid2,))
     with pytest.raises(ValueError, match="belongs to another profile"):
         lifecycle.disconnect(db, "second", second["generation"], call)
     assert uid2 in host.accounts.values()

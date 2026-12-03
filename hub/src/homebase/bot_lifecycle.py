@@ -90,7 +90,10 @@ def connect(db, items, shared, tools, call):
                 return
             if any(r["state"] != "pending" for r in rows):
                 raise ValueError("Enrollment is being removed.")
-            mapped_uids = [r[0] for r in conn.execute("SELECT uid FROM mcp_uids")]
+            mapped_uids = sorted(
+                {r[0] for r in conn.execute("SELECT uid FROM mcp_uids")}
+                | {r[0] for r in conn.execute("SELECT uid FROM bot_enrollments WHERE uid IS NOT NULL")}
+            )
 
         # Provision on approverd outside any DB transaction so web/MCP/CLI DB access stays unblocked.
         entries = []
@@ -105,6 +108,11 @@ def connect(db, items, shared, tools, call):
                             "exclude_uids": mapped_uids})["uid"]
                 if uid in mapped_uids:
                     raise ValueError("Host allocated a UID already mapped to another MCP profile.")
+                with db.transaction() as conn:
+                    if (conn.execute("SELECT 1 FROM mcp_uids WHERE uid=?", (uid,)).fetchone()
+                            or conn.execute("SELECT 1 FROM bot_enrollments WHERE uid=? AND profile!=?", (uid, name)).fetchone()):
+                        raise ValueError("Host allocated a UID already mapped to another MCP profile.")
+                    conn.execute("UPDATE bot_enrollments SET uid=? WHERE profile=? AND state='pending'", (uid, name))
                 mapped_uids.append(uid)
                 allocated.append((uid, name))
                 entries.append(dict(spec, uid=uid))

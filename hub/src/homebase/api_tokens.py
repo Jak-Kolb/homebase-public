@@ -317,6 +317,31 @@ def set_uid(db: Database, name: str, uid: int | None) -> Agent:
     if uid is not None and (uid <= 0 or uid == os.getuid()):
         raise TokenError(f"uid {uid} is root or the hub's own user (the owner); give an agent's own user.")
     with db.transaction() as conn:
+        has_enrollments = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_enrollments'"
+        ).fetchone() is not None
+        if has_enrollments:
+            if conn.execute(
+                "SELECT 1 FROM bot_enrollments WHERE profile = ? AND state IN ('pending', 'ready', 'removing')",
+                (name,),
+            ).fetchone():
+                raise TokenError(f'"{name}" is a managed bot; its socket UID cannot be changed here.')
+            if uid is not None and conn.execute(
+                "SELECT 1 FROM bot_enrollments WHERE uid = ? AND state IN ('pending', 'ready', 'removing')",
+                (uid,),
+            ).fetchone():
+                raise TokenError(f"uid {uid} belongs to a managed bot enrollment and cannot be rebound.")
+        has_bot_profiles = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_profiles'"
+        ).fetchone() is not None
+        if has_bot_profiles:
+            if conn.execute("SELECT 1 FROM bot_profiles WHERE profile = ? AND adopted = 0", (name,)).fetchone():
+                raise TokenError(f'"{name}" is a managed bot; its socket UID cannot be changed here.')
+            if uid is not None and conn.execute(
+                "SELECT 1 FROM bot_profiles WHERE uid = ? AND adopted = 0",
+                (uid,),
+            ).fetchone():
+                raise TokenError(f"uid {uid} belongs to a managed bot and cannot be rebound.")
         if conn.execute("SELECT 1 FROM mcp_agents WHERE name = ?", (name,)).fetchone() is None:
             if uid is None:
                 raise TokenError(f"No agent named {name!r} (see: homebase-admin mcp-token list).")
