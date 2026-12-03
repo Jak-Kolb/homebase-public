@@ -283,19 +283,41 @@ class Database:
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(board_posts)")}
         if "via" not in cols:
             self._conn.execute("ALTER TABLE board_posts ADD COLUMN via TEXT NOT NULL DEFAULT 'unknown'")
-        # Ensure older databases that created setup_owner with ON DELETE CASCADE migrate to RESTRICT.
+        # Ensure older databases that created setup_owner with ON DELETE CASCADE migrate to RESTRICT
+        # atomically in a single transaction, and recover if an earlier migration was interrupted.
+        so_old = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setup_owner_old'"
+        ).fetchone()
         so_sql = self._conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'setup_owner'"
         ).fetchone()
-        if so_sql and "ON DELETE CASCADE" in (so_sql["sql"] or "").upper():
-            self._conn.execute("ALTER TABLE setup_owner RENAME TO setup_owner_old")
-            self._conn.execute(
-                "CREATE TABLE setup_owner ("
-                "singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
-                "user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE RESTRICT)"
-            )
-            self._conn.execute("INSERT INTO setup_owner SELECT singleton, user_id FROM setup_owner_old")
-            self._conn.execute("DROP TABLE setup_owner_old")
+        if so_old or (so_sql and "ON DELETE CASCADE" in (so_sql["sql"] or "").upper()):
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if not so_old:
+                    self._conn.execute("ALTER TABLE setup_owner RENAME TO setup_owner_old")
+                    self._conn.execute(
+                        "CREATE TABLE setup_owner ("
+                        "singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                        "user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE RESTRICT)"
+                    )
+                elif so_sql and "ON DELETE CASCADE" in (so_sql["sql"] or "").upper():
+                    self._conn.execute("DROP TABLE setup_owner")
+                    self._conn.execute(
+                        "CREATE TABLE setup_owner ("
+                        "singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                        "user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE RESTRICT)"
+                    )
+                if self._conn.execute("SELECT 1 FROM setup_owner LIMIT 1").fetchone() is None:
+                    self._conn.execute(
+                        "INSERT INTO setup_owner(singleton, user_id) SELECT singleton, user_id FROM setup_owner_old"
+                    )
+                self._conn.execute("DROP TABLE setup_owner_old")
+                self._conn.execute("COMMIT")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
         # Agent profiles came after the tokens. A token without one keeps what it could do before:
         # every tool, from any door (board:write only if it had it). The token itself is unchanged.
         legacy = self._conn.execute(

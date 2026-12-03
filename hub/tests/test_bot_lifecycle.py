@@ -498,11 +498,53 @@ def test_setup_owner_is_immutable_on_delete_and_legacy_cascade_migrates(tmp_path
     raw.close()
     migrated = Database(legacy_path)
     try:
+        with migrated.connect() as conn:
+            assert conn.execute("SELECT user_id FROM setup_owner").fetchone()[0] == 1
+            assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='setup_owner_old'").fetchone() is None
         with pytest.raises(sqlite3.IntegrityError):
             with migrated.transaction() as conn:
                 conn.execute("DELETE FROM users WHERE id=1")
     finally:
         migrated.close()
+
+    # Recovery from an interrupted rebuild (empty setup_owner alongside setup_owner_old) restores the owner.
+    interrupted_path = tmp_path / "interrupted.db"
+    raw = sqlite3.connect(interrupted_path)
+    raw.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE, pin_salt BLOB, pin_hash BLOB, is_admin INTEGER, created_at TEXT)")
+    raw.execute("CREATE TABLE setup_owner_old (singleton INTEGER PRIMARY KEY CHECK(singleton=1), user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE)")
+    raw.execute("CREATE TABLE setup_owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1), user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE RESTRICT)")
+    raw.execute("INSERT INTO users VALUES (1, 'orig', X'00', X'00', 1, '2026-01-01T00:00:00+00:00')")
+    raw.execute("INSERT INTO setup_owner_old VALUES (1, 1)")
+    raw.commit()
+    raw.close()
+    recovered = Database(interrupted_path)
+    try:
+        with recovered.connect() as conn:
+            assert conn.execute("SELECT user_id FROM setup_owner").fetchone()[0] == 1
+            assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='setup_owner_old'").fetchone() is None
+        with pytest.raises(sqlite3.IntegrityError):
+            with recovered.transaction() as conn:
+                conn.execute("DELETE FROM users WHERE id=1")
+    finally:
+        recovered.close()
+
+    # Atomicity: a failure mid-rebuild rolls back the whole migration without dropping setup_owner or leaving setup_owner_old.
+    broken_path = tmp_path / "broken.db"
+    raw = sqlite3.connect(broken_path)
+    raw.execute("PRAGMA foreign_keys = OFF")
+    raw.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE, pin_salt BLOB, pin_hash BLOB, is_admin INTEGER, created_at TEXT)")
+    raw.execute("CREATE TABLE setup_owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1), user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE)")
+    raw.execute("INSERT INTO setup_owner VALUES (1, 999)")  # dangling FK triggers failure on INSERT into new table
+    raw.commit()
+    raw.close()
+    with pytest.raises(sqlite3.IntegrityError):
+        Database(broken_path)
+    check = sqlite3.connect(broken_path)
+    try:
+        assert check.execute("SELECT user_id FROM setup_owner").fetchone()[0] == 999
+        assert check.execute("SELECT 1 FROM sqlite_master WHERE name='setup_owner_old'").fetchone() is None
+    finally:
+        check.close()
 
 
 def test_connect_and_disconnect_do_not_hold_db_lock_during_approverd_calls(env):
