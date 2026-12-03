@@ -23,12 +23,14 @@ from homebase.auth import AREAS, Auth, AuthError, User
 from homebase import board as board_mod
 from homebase.board import MAX_BODY_BYTES, BoardError, BoardStore
 from homebase.mentions import mentionables
+from homebase import chatbot_setup
 from homebase.chat import (
     close_chat,
     delete_history,
     fetch_api_models,
     forget_api_settings,
     get_history,
+    is_ask_configured,
     load_api_settings,
     post_chat,
     public_api_settings,
@@ -638,8 +640,40 @@ async def api_chat_api_models(request: web.Request) -> web.Response:
     saved = load_api_settings(cfg)
     if not saved:
         raise web.HTTPConflict(text="Add an API key first.")
-    models = await fetch_api_models(request.app, cfg, saved["provider"], saved["api_key"])
+    models = await fetch_api_models(
+        request.app, cfg, saved["provider"], saved.get("api_key", ""), base_url=saved.get("base_url")
+    )
     return web.json_response({"models": models})
+
+
+async def api_chat_setup_status(request: web.Request) -> web.Response:
+    require_admin(request)
+    return await chatbot_setup.handle_setup_status(request, request.app[CFG])
+
+
+async def api_chat_setup_cloud_test(request: web.Request) -> web.Response:
+    require_admin(request)
+    return await chatbot_setup.handle_setup_cloud_test(request, request.app[CFG])
+
+
+async def api_chat_setup_cloud_save(request: web.Request) -> web.Response:
+    require_admin(request)
+    return await chatbot_setup.handle_setup_cloud_save(request, request.app[CFG])
+
+
+async def api_chat_setup_ollama_select(request: web.Request) -> web.Response:
+    require_admin(request)
+    return await chatbot_setup.handle_setup_ollama_select(request, request.app[CFG])
+
+
+async def api_chat_setup_ollama_pull(request: web.Request) -> web.StreamResponse:
+    require_admin(request)
+    return await chatbot_setup.handle_setup_ollama_pull(request, request.app[CFG])
+
+
+async def api_chat_setup_clear(request: web.Request) -> web.Response:
+    require_admin(request)
+    return await chatbot_setup.handle_setup_clear(request, request.app[CFG])
 
 
 async def api_health(request: web.Request) -> web.Response:
@@ -1318,6 +1352,12 @@ def make_app(config: Config | None = None) -> web.Application:
             web.put("/api/chat/api-settings", api_chat_api_settings_save),
             web.delete("/api/chat/api-settings", api_chat_api_settings_forget),
             web.get("/api/chat/api-settings/models", api_chat_api_models),
+            web.get("/api/chat/setup/status", api_chat_setup_status),
+            web.post("/api/chat/setup/cloud/test", api_chat_setup_cloud_test),
+            web.post("/api/chat/setup/cloud", api_chat_setup_cloud_save),
+            web.post("/api/chat/setup/ollama/select", api_chat_setup_ollama_select),
+            web.post("/api/chat/setup/ollama/pull", api_chat_setup_ollama_pull),
+            web.delete("/api/chat/setup", api_chat_setup_clear),
             web.post("/api/chat/{tool_id}", api_chat),
             web.get("/api/chat/{tool_id}/history", api_chat_history),
             web.delete("/api/chat/{tool_id}/history", api_chat_clear),

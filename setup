@@ -3,18 +3,27 @@
 # password), then it writes .env (mode 0600), runs `homebase doctor` and starts the hub on
 # 127.0.0.1. Safe to run again: it keeps an existing .env unless you choose to replace it.
 set -euo pipefail
-if [[ ${1:-} == -h || ${1:-} == --help ]]; then
-  cat <<'EOF'
-Usage: ./setup
+SKIP_MODEL=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      cat <<'EOF'
+Usage: ./setup [--skip-model]
 Install and start homebase on this machine. Needs uv.
 
-Asks where to keep data, then a model, your username and a password. Writes
+Asks where to keep data, an optional model (skippable — you can also set up a
+personal chatbot later from any Ask panel), your username and a password. Writes
 .env (mode 0600), runs homebase doctor, and starts the hub on 127.0.0.1
 (port HOMEBASE_PORT, default 8080). Safe to run again: it keeps an existing
 .env unless you choose to replace it.
 EOF
-  exit 0
-fi
+      exit 0
+      ;;
+    --skip-model)
+      SKIP_MODEL=1
+      ;;
+  esac
+done
 cd "$(dirname "$(readlink -f "$0")")"
 ROOT=$PWD
 say() { printf '\n== %s\n' "$*"; }
@@ -43,18 +52,23 @@ fi
 
 DATA_DIR=$(ask "Where should homebase keep its data?" "$HOME/.local/share/homebase")
 
-# 2. Model ---------------------------------------------------------------------------------------
-say "Model (for Ask)"
+# 2. Model (optional) ----------------------------------------------------------------------------
+say "Model (for Ask — optional)"
 LLM_URL="" LLM_MODEL=""
-models=$(curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags 2>/dev/null \
-  | python3 -c 'import json,sys; print("\n".join(m["name"] for m in json.load(sys.stdin).get("models", [])))' 2>/dev/null || true)
-if [[ -n $models ]]; then
-  echo "Ollama is running here with these models:"
-  nl -w2 -s') ' <<<"$models"
-  pick=$(ask "Pick a number, u for another OpenAI-compatible URL, or s to skip" 1)
+if (( SKIP_MODEL )); then
+  echo "Skipping model setup (--skip-model). You can set up a personal chatbot later from any Ask panel."
+  pick=s
 else
-  echo "No Ollama found on this machine (http://127.0.0.1:11434)."
-  pick=$(ask "u for an OpenAI-compatible URL, or s to skip (Ask stays off until set)" s)
+  models=$(curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags 2>/dev/null \
+    | python3 -c 'import json,sys; print("\n".join(m["name"] for m in json.load(sys.stdin).get("models", [])))' 2>/dev/null || true)
+  if [[ -n $models ]]; then
+    echo "Ollama is running here with these models:"
+    nl -w2 -s') ' <<<"$models"
+    pick=$(ask "Pick a number, u for another OpenAI-compatible URL, or s to skip (set up later in Ask)" s)
+  else
+    echo "No Ollama found on this machine (http://127.0.0.1:11434)."
+    pick=$(ask "u for an OpenAI-compatible URL, or s to skip (set up later in Ask)" s)
+  fi
 fi
 if [[ $pick =~ ^[0-9]+$ ]]; then
   LLM_MODEL=$(sed -n "${pick}p" <<<"$models")

@@ -452,7 +452,8 @@ class ApiProvider:
     label: str
     default_model: str
     cheap: str
-    base_url: str  # OpenAI-compatible prefix, with a trailing slash
+    base_url: str  # API prefix, with a trailing slash
+    protocol: str = "openai"  # "openai" | "anthropic"
 
     def pick(self, models: list[str]) -> str:
         if self.default_model in models:
@@ -461,15 +462,25 @@ class ApiProvider:
 
 
 API_PROVIDERS = {
+    "openai": ApiProvider("OpenAI", "gpt-6-luna", "luna|nano|mini", "https://api.openai.com/v1/"),
+    "anthropic": ApiProvider(
+        "Anthropic (Claude)",
+        "claude-sonnet-4-6",
+        "haiku|sonnet",
+        "https://api.anthropic.com/v1/",
+        protocol="anthropic",
+    ),
     "gemini": ApiProvider(
         "Google (Gemini)",
         "gemini-3.5-flash-lite",
         "flash",
         "https://generativelanguage.googleapis.com/v1beta/openai/",
     ),
-    "openai": ApiProvider("OpenAI", "gpt-6-luna", "luna|nano|mini", "https://api.openai.com/v1/"),
     "xai": ApiProvider("xAI (Grok)", "grok-4.3", "mini|fast", "https://api.x.ai/v1/"),
 }
+ANTHROPIC_VERSION = "2023-06-01"
+CLOUD_PROVIDER_IDS = ("openai", "anthropic", "gemini", "xai", "custom")
+SAVED_PROVIDER_IDS = (*CLOUD_PROVIDER_IDS, "ollama")
 API_KEY_SHAPE = re.compile(r"[\x21-\x7e]{16,512}")
 API_NOT_CHAT = re.compile(
     r"embed|tts|whisper|dall-e|image|imagine|video|veo|audio|realtime|live|transcri|moderation"
@@ -478,8 +489,23 @@ API_NOT_CHAT = re.compile(
 )
 
 
+def setup_provider_choices() -> list[dict[str, object]]:
+    items = [
+        {"id": pid, "label": API_PROVIDERS[pid].label, "needs_url": False, "is_cloud": True}
+        for pid in ("openai", "anthropic", "gemini", "xai")
+    ]
+    items.append({"id": "custom", "label": "Custom OpenAI-compatible URL", "needs_url": True, "is_cloud": True})
+    return items
+
+
+def pick_provider_model(provider_id: str, models: list[str]) -> str:
+    if provider_id in API_PROVIDERS:
+        return API_PROVIDERS[provider_id].pick(models)
+    return models[0]
+
+
 def load_api_settings(cfg: Config) -> dict:
-    """Saved API provider, or {} when there isn't one. Never includes a key the page can echo."""
+    """Saved API/chatbot provider, or {} when there isn't one. Never includes a key the page can echo."""
     path = cfg.api_settings_path
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -487,16 +513,104 @@ def load_api_settings(cfg: Config) -> dict:
         return {}
     if path.is_file() and path.stat().st_mode & 0o077:
         path.chmod(0o600)
-    if (
-        isinstance(raw, dict)
-        and raw.get("provider") in API_PROVIDERS
-        and isinstance(raw.get("api_key"), str)
-        and raw["api_key"]
-        and isinstance(raw.get("model"), str)
-        and raw["model"]
-    ):
+    if not isinstance(raw, dict):
+        return {}
+    provider = raw.get("provider")
+    model = raw.get("model")
+    if provider not in SAVED_PROVIDER_IDS or not isinstance(model, str) or not model.strip():
+        return {}
+    if provider == "ollama":
+        base_url = raw.get("base_url")
+        if isinstance(base_url, str) and base_url.startswith(("http://", "https://")):
+            return raw
+        return {}
+    if provider == "custom":
+        base_url = raw.get("base_url")
+        key = raw.get("api_key", "")
+        if isinstance(base_url, str) and base_url.startswith(("http://", "https://")) and isinstance(key, str):
+            return raw
+        return {}
+    if isinstance(raw.get("api_key"), str) and raw["api_key"]:
         return raw
     return {}
+
+
+def _is_loopback_url(url: str) -> bool:
+    import ipaddress
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def resolve_ask_backend(cfg: Config) -> dict | None:
+    """Active backend for normal Ask requests: env config first, else wizard-saved Ask backend."""
+    if cfg.llm_url and cfg.llm_model:
+        return {
+            "source": "env",
+            "provider": "env",
+            "url": cfg.llm_url,
+            "model": cfg.llm_model,
+            "api_key": _read_api_key(cfg.llm_key_file),
+            "protocol": "openai",
+            "is_cloud": False,
+            "send_docs_false": True,
+        }
+    saved = load_api_settings(cfg)
+    if not saved or saved.get("use_for_ask") is not True:
+        return None
+    provider_id = saved["provider"]
+    if provider_id == "ollama":
+        base = saved["base_url"].rstrip("/") + "/"
+        return {
+            "source": "setup",
+            "provider": "ollama",
+            "url": base + "chat/completions",
+            "model": saved["model"],
+            "api_key": None,
+            "protocol": "openai",
+            "is_cloud": False,
+            "send_docs_false": False,
+        }
+    if provider_id == "custom":
+        base = saved["base_url"].rstrip("/") + "/"
+        is_cloud = not _is_loopback_url(base)
+        if is_cloud and saved.get("cloud_disclosure_accepted") is not True:
+            return None
+        return {
+            "source": "setup",
+            "provider": "custom",
+            "url": base + "chat/completions",
+            "model": saved["model"],
+            "api_key": saved.get("api_key") or None,
+            "protocol": "openai",
+            "is_cloud": is_cloud,
+            "send_docs_false": False,
+        }
+    if saved.get("cloud_disclosure_accepted") is not True:
+        return None
+    provider = API_PROVIDERS[provider_id]
+    endpoint = "messages" if provider.protocol == "anthropic" else "chat/completions"
+    return {
+        "source": "setup",
+        "provider": provider_id,
+        "url": provider.base_url + endpoint,
+        "model": saved["model"],
+        "api_key": saved["api_key"],
+        "protocol": provider.protocol,
+        "is_cloud": True,
+        "send_docs_false": False,
+    }
+
+
+def is_ask_configured(cfg: Config) -> bool:
+    """True when Ask has either env LLM config or an enabled personal chatbot setup."""
+    return resolve_ask_backend(cfg) is not None
 
 
 def public_api_settings(cfg: Config) -> dict:
@@ -506,13 +620,17 @@ def public_api_settings(cfg: Config) -> dict:
     stored = str(cfg.api_settings_path)
     if stored.startswith(home):
         stored = "~" + stored[len(home) :]
-    return {
+    out: dict = {
         "provider": saved.get("provider"),
         "model": saved.get("model"),
         "key_hint": f"…{key[-4:]}" if key else None,
         "providers": {name: provider.label for name, provider in API_PROVIDERS.items()},
         "stored_at": stored,
+        "use_for_ask": bool(saved.get("use_for_ask")),
     }
+    if saved.get("base_url"):
+        out["base_url"] = saved["base_url"]
+    return out
 
 
 def _write_api_settings(cfg: Config, settings: dict) -> None:
@@ -563,27 +681,45 @@ def _chat_model_ids(payload: object) -> list[str]:
     return ids
 
 
-async def fetch_api_models(app: web.Application, cfg: Config, provider_id: str, key: str) -> list[str]:
-    provider = API_PROVIDERS[provider_id]
+def _provider_headers(protocol: str, key: str | None) -> dict[str, str]:
+    if protocol == "anthropic":
+        headers = {"anthropic-version": ANTHROPIC_VERSION}
+        if key:
+            headers["x-api-key"] = key
+        return headers
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+async def fetch_api_models(
+    app: web.Application, cfg: Config, provider_id: str, key: str, *, base_url: str | None = None
+) -> list[str]:
+    if provider_id == "custom":
+        if not base_url:
+            raise web.HTTPBadRequest(text="Provide a base URL for the custom provider.")
+        label = "Custom provider"
+        protocol = "openai"
+        url = base_url.rstrip("/") + "/models"
+    else:
+        provider = API_PROVIDERS[provider_id]
+        label = provider.label
+        protocol = provider.protocol
+        url = provider.base_url + "models"
     session = await _http(app, cfg)
     try:
-        resp = await session.get(
-            provider.base_url + "models",
-            headers={"Authorization": f"Bearer {key}"},
-        )
+        resp = await session.get(url, headers=_provider_headers(protocol, key))
     except (TimeoutError, aiohttp.ClientError) as exc:
-        raise web.HTTPBadRequest(text=f"Couldn't reach {provider.label}.") from exc
+        raise web.HTTPBadRequest(text=f"Couldn't reach {label}.") from exc
     async with resp:
         if resp.status != 200:
             detail = await _error_detail(resp, key)
-            raise web.HTTPBadRequest(text=detail or f"{provider.label} rejected the API key.")
+            raise web.HTTPBadRequest(text=detail or f"{label} rejected the API key.")
         try:
             payload = await resp.json(content_type=None)
         except (ValueError, aiohttp.ClientError) as exc:
-            raise web.HTTPBadRequest(text=f"{provider.label} returned no model list.") from exc
+            raise web.HTTPBadRequest(text=f"{label} returned no model list.") from exc
     models = _chat_model_ids(payload)
     if not models:
-        raise web.HTTPBadRequest(text=f"{provider.label} lists no chat models for this key.")
+        raise web.HTTPBadRequest(text=f"{label} lists no chat models for this key.")
     return models
 
 
@@ -668,6 +804,39 @@ async def iter_answer_deltas(resp: aiohttp.ClientResponse) -> AsyncIterator[str]
                     yield content
 
 
+async def iter_anthropic_deltas(resp: aiohttp.ClientResponse) -> AsyncIterator[str]:
+    """Yield only visible text deltas from an Anthropic Messages SSE stream."""
+    buf = bytearray()
+    async for chunk in resp.content.iter_any():
+        buf.extend(chunk)
+        for line in _sse_data_lines(buf):
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if not data or data == b"[DONE]":
+                continue
+            try:
+                obj = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict) or obj.get("type") != "content_block_delta":
+                continue
+            delta = obj.get("delta") or {}
+            if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                text = delta.get("text")
+                if isinstance(text, str) and text:
+                    yield text
+
+
+def _build_anthropic_payload(model: str, messages: list[dict[str, str]]) -> dict:
+    system_parts = [m["content"] for m in messages if m["role"] == "system" and m["content"]]
+    turns = [{"role": m["role"], "content": m["content"]} for m in messages if m["role"] in {"user", "assistant"}]
+    payload: dict = {"model": model, "max_tokens": 4096, "stream": True, "messages": turns}
+    if system_parts:
+        payload["system"] = "\n\n".join(system_parts)
+    return payload
+
+
 def _encode_event(kind: str, data: str | None = None) -> bytes:
     payload: dict[str, str] = {"t": kind}
     if data is not None:
@@ -738,33 +907,62 @@ async def post_chat(
         def _save(text: str) -> None:
             save_exchange(db, user.id, tool.id, message, text, notes_event)
 
+        protocol = "openai"
         if backend == "api":
             assert api_settings is not None
-            provider = API_PROVIDERS[api_settings["provider"]]
-            url = provider.base_url + "chat/completions"
-            key = api_settings["api_key"]
-            payload = {
-                "model": api_settings["model"],
-                "stream": True,
-                "messages": messages,
-            }
-            # Gemini maps this onto its thinking level. The other providers reject it.
-            if api_settings["provider"] == "gemini":
-                payload["reasoning_effort"] = tool.chat.reasoning_effort
+            provider_id = api_settings["provider"]
+            if provider_id == "custom":
+                url = api_settings["base_url"].rstrip("/") + "/chat/completions"
+                key = api_settings.get("api_key") or None
+                payload = {"model": api_settings["model"], "stream": True, "messages": messages}
+            elif provider_id == "ollama":
+                url = api_settings["base_url"].rstrip("/") + "/chat/completions"
+                key = None
+                payload = {"model": api_settings["model"], "stream": True, "messages": messages}
+            else:
+                provider = API_PROVIDERS[provider_id]
+                protocol = provider.protocol
+                key = api_settings["api_key"]
+                if protocol == "anthropic":
+                    url = provider.base_url + "messages"
+                    payload = _build_anthropic_payload(api_settings["model"], messages)
+                else:
+                    url = provider.base_url + "chat/completions"
+                    payload = {
+                        "model": api_settings["model"],
+                        "stream": True,
+                        "messages": messages,
+                    }
+                    # Gemini maps this onto its thinking level. The other providers reject it.
+                    if provider_id == "gemini":
+                        payload["reasoning_effort"] = tool.chat.reasoning_effort
         else:
-            url = cfg.llm_url
-            key = _read_api_key(cfg.llm_key_file)
-            if not url or not cfg.llm_model:
-                return _json_error(NOT_CONFIGURED_MESSAGE, 503)
-            payload = {
-                "model": cfg.llm_model,
-                "stream": True,
-                "reasoning_effort": tool.chat.reasoning_effort,
-                "messages": messages,
-                # Disable the gateway's built-in docs-library tools so answers come
-                # from hub context only. Other gateway clients are unchanged.
-                "docs": False,
-            }
+            active = resolve_ask_backend(cfg)
+            if active is None:
+                return _json_error(
+                    NOT_CONFIGURED_MESSAGE,
+                    503,
+                    unconfigured=True,
+                    can_setup=bool(user.is_admin),
+                )
+            url = active["url"]
+            key = active["api_key"]
+            protocol = active["protocol"]
+            if protocol == "anthropic":
+                payload = _build_anthropic_payload(active["model"], messages)
+            else:
+                payload = {
+                    "model": active["model"],
+                    "stream": True,
+                    "messages": messages,
+                }
+                if active.get("send_docs_false"):
+                    payload["reasoning_effort"] = tool.chat.reasoning_effort
+                    # Disable the gateway's built-in docs-library tools so answers come
+                    # from hub context only. Other gateway clients are unchanged.
+                    payload["docs"] = False
+                elif active["provider"] == "gemini":
+                    payload["reasoning_effort"] = tool.chat.reasoning_effort
 
         session = await _http(request.app, cfg)
         try:
@@ -772,13 +970,13 @@ async def post_chat(
                 url,
                 json=payload,
                 headers={
-                    **({"Authorization": f"Bearer {key}"} if key else {}),
+                    **_provider_headers(protocol, key),
                     "Content-Type": "application/json",
                     "Accept": "text/event-stream",
                 },
             )
         except TimeoutError:
-            loading = "" if backend == "api" else " The model may be loading; please try again."
+            loading = "" if (backend == "api" or protocol == "anthropic") else " The model may be loading; please try again."
             return _json_error(f"The tutor took too long to answer.{loading}", 504)
         except aiohttp.ClientError:
             return _json_error(
@@ -788,7 +986,7 @@ async def post_chat(
 
         async with upstream:
             if upstream.status != 200:
-                detail = await _error_detail(upstream, key) if backend == "api" else ""
+                detail = await _error_detail(upstream, key or "") if (backend == "api" or key) else ""
                 return _json_error(
                     detail or "The tutor ran into a problem. Please try again.",
                     502,
@@ -807,7 +1005,8 @@ async def post_chat(
                     await response.write(
                         (json.dumps({"t": "notes", "d": notes_event}, ensure_ascii=False) + "\n").encode("utf-8")
                     )
-                async for delta in iter_answer_deltas(upstream):
+                deltas = iter_anthropic_deltas(upstream) if protocol == "anthropic" else iter_answer_deltas(upstream)
+                async for delta in deltas:
                     answer += delta
                     await response.write(_encode_event("text", delta))
                 await response.write(_encode_event("done"))
@@ -844,7 +1043,11 @@ async def get_history(
 ) -> web.Response:
     if not tool.chat.enabled:
         return _json_error("chat is disabled for this tool", 404)
-    payload: dict = {"messages": load_history_for_view(db, user.id, tool.id)}
+    payload: dict = {
+        "messages": load_history_for_view(db, user.id, tool.id),
+        "configured": is_ask_configured(cfg),
+        "can_setup": bool(user.is_admin),
+    }
     runtime = request.app[CHAT_RUNTIME]
     if notes_enabled_for(user, tool, runtime):
         store = runtime.notes

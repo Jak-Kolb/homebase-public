@@ -126,8 +126,13 @@ def _models_url(chat_url: str) -> str:
 
 def check_model(cfg, offline: bool) -> Check:
     if not cfg.llm_url or not cfg.llm_model:
-        return Check(WARN, "model", "No model set, so Ask is off.",
-                     "Set HOMEBASE_LLM_URL and HOMEBASE_LLM_MODEL (./setup can find Ollama for you).")
+        from homebase.chat import resolve_ask_backend
+
+        saved = resolve_ask_backend(cfg)
+        if saved:
+            return Check(OK, "model", f"{saved['model']} via {saved['provider']} (personal chatbot setup)")
+        return Check(WARN, "model", "No model set, so Ask is off (optional).",
+                     "Open any Ask panel to run Set up personal chatbot, or set HOMEBASE_LLM_URL and HOMEBASE_LLM_MODEL.")
     if offline:
         return Check(OK, "model", f"{cfg.llm_model} at {cfg.llm_url} (not checked: --offline)")
     headers = {}
