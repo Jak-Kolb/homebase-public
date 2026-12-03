@@ -1,4 +1,4 @@
-"""Admin tasks: list users, reset a PIN, delete a user, grant admin, manage MCP connector and agent tokens,
+"""Admin tasks: list users, reset a password, delete a user, grant admin, manage MCP connector and agent tokens,
 decide approval requests, and export the agent board."""
 
 from __future__ import annotations
