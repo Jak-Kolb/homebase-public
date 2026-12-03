@@ -163,7 +163,7 @@ class Auth:
         with self.db.connect() as conn:
             return conn.execute("SELECT 1 FROM users WHERE is_admin = 1 LIMIT 1").fetchone() is not None
 
-    def create_user(self, username: str, password: str, *, admin: bool = False, access=()) -> User:
+    def create_user(self, username: str, password: str, *, admin: bool = False, access=(), _setup_owner=False) -> User:
         username = validate_username(username)
         password = validate_password(password)
         access_text = _access_text(access)
@@ -177,6 +177,8 @@ class Auth:
                     (username, salt, digest, 1 if admin else 0, created, access_text),
                 )
                 user_id = int(cur.lastrowid)
+                if _setup_owner:
+                    self.db_owner(conn, user_id)
         except Exception as exc:
             # sqlite3.IntegrityError, but don't leak internals if something else raced.
             if "UNIQUE" in str(exc).upper():
@@ -185,11 +187,18 @@ class Auth:
         return User(id=user_id, username=username, is_admin=admin, created_at=created,
                     access=frozenset(access_text.split()))
 
+    @staticmethod
+    def db_owner(conn, user_id):
+        existing = conn.execute("SELECT user_id FROM setup_owner").fetchone()
+        if existing and existing[0] != user_id:
+            raise AuthError("A setup owner is already bound.", status=409)
+        conn.execute("INSERT OR IGNORE INTO setup_owner VALUES(1,?)", (user_id,))
+
     def create_owner(self, username: str, password: str) -> User:
         """The admin account, made once from the terminal (homebase create-owner), never on the web."""
         if self.has_owner():
             raise AuthError("This hub already has an owner.", status=409)
-        return self.create_user(username, password, admin=True)
+        return self.create_user(username, password, admin=True, _setup_owner=True)
 
     # ------------------------------------------------------------- invites
 

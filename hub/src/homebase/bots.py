@@ -13,7 +13,6 @@ from homebase.bot_runner import CONTEXT_FILES as ADAPTERS
 from homebase.db import Database
 from homebase.secret_scan import find_secret
 
-
 def profile(db, name):
     with db.connect() as conn:
         return conn.execute("SELECT * FROM bot_profiles WHERE profile=?", (name,)).fetchone()
@@ -135,10 +134,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="homebase bots")
     parser.add_argument("--database", type=Path, help="hub database or offline copy")
     sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("select-owner", help="bind an existing admin on an older installation").add_argument("username")
     sub.add_parser("import").add_argument("manifest", type=Path)
     out = sub.add_parser("export", help="generate a private context and runner bundle")
     out.add_argument("profile")
     out.add_argument("directory", type=Path)
+    policy = sub.add_parser("network", help="owner-only network exception for a managed bot")
+    policy.add_argument("profile")
+    policy.add_argument("choice", choices=("status", "restore", "timed", "permanent"))
+    policy.add_argument("--minutes", type=int)
     unit = sub.add_parser("unit", help="print the proposed system unit for an existing sandbox")
     unit.add_argument("profile")
     unit.add_argument("sandbox_config", type=Path)
@@ -151,12 +155,40 @@ def main(argv=None):
     registry = plugins.load()
     db = Database(args.database or cfg.db_path)
     try:
-        if args.action == "import":
+        if args.action == "select-owner":
+            from homebase.auth import Auth
+            auth = Auth(db, cfg)
+            user = auth.get_user_by_name(args.username)
+            if not user or not user.is_admin:
+                raise ValueError("Select an existing admin.")
+            with db.transaction() as conn:
+                auth.db_owner(conn, user.id)
+        elif args.action == "import":
             apply(db, tomllib.loads(args.manifest.read_text()))
         else:
             row = profile(db, args.profile)
             if row is None:
                 raise ValueError("Unknown bot profile.")
+            if args.action == "network":
+                from getpass import getpass
+                from homebase import approverd_client, bot_lifecycle
+                manages = bot_lifecycle.list_managed(db)
+                generation = next((r["generation"] for r in manages if r["handle"] == args.profile), None)
+                if generation is None:
+                    raise ValueError("This control requires a kit-managed local bot.")
+                state = approverd_client.call(cfg.approverd_socket, {"op": "bot_policy_status", "generation": generation})
+                if args.choice == "status":
+                    print(state["network"], state["expires"] or "no expiry", "revision", state["revision"])
+                    return 0
+                req = dict(op="bot_network", generation=generation, revision=state["revision"], choice=args.choice)
+                if args.minutes is not None:
+                    req["minutes"] = args.minutes
+                if args.choice != "restore":
+                    duration = "permanently, until restored" if args.choice == "permanent" else f"for {args.minutes or 15} minutes"
+                    print(f"Allow unrestricted network access for @{args.profile} {duration}.")
+                    req["code"] = getpass("Authenticator code: ")
+                approverd_client.call(cfg.approverd_socket, req)
+                return 0
             if args.action == "unit":
                 print(service_unit(row, tomllib.loads(args.sandbox_config.read_text())))
                 return 0
@@ -171,6 +203,8 @@ def main(argv=None):
 def service_unit(row, config, *, firewall="homebase-agents-firewall", proxy_service="homebase-egress-proxy",
                  table="homebase_agents", executable="/usr/local/bin/homebase-bot", socket_path="/run/homebase/mcp.sock"):
     """Render an uninstalled system unit against the sandbox installer's versioned inputs."""
+    import re
+
     matches = [a for a in config.get("agents", []) if a["uid"] == row["uid"]]
     if row["mode"] != "always-on" or len(matches) != 1 or not config.get("approverd", {}).get("enabled"):
         raise ValueError("An always-on unit requires an enrolled sandbox and approverd.")

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+SANDBOX_DEFAULTS = Path("/etc/homebase-bots/hub.env")
 PROJECT_ROOT = Path(__file__).resolve().parents[3]  # the clone: hub/src/homebase -> ../../..
 
 
@@ -39,9 +40,14 @@ def parse(text: str) -> dict[str, str]:
 
 def load() -> Path | None:
     """Apply the first .env found; returns its path (None when there is none)."""
+    loaded = None
     for path in candidates():
         if path.is_file():
             for key, value in parse(path.read_text(encoding="utf-8")).items():
                 os.environ.setdefault(key, value)
-            return path
-    return None
+            loaded = path
+            break
+    if SANDBOX_DEFAULTS.is_file():
+        for key, value in parse(SANDBOX_DEFAULTS.read_text(encoding="utf-8")).items():
+            os.environ.setdefault(key, value)
+    return loaded

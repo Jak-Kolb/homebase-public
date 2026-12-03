@@ -320,7 +320,7 @@ def load(path: str | os.PathLike | None = None) -> MentionNotifier | None:
         log.warning("mentions config %s not loaded: %s", path, type(exc).__name__)
         return None
     url = str(data.get("webhook_url") or "").strip()
-    if not url.startswith("https://"):
+    if url and not url.startswith("https://"):
         log.warning("mentions config %s has no https webhook_url; mention pings are off", path)
         return None
     secret = data.get("secret_file", "~/.config/homebase/mention_webhook_secret")
@@ -334,7 +334,7 @@ def load(path: str | os.PathLike | None = None) -> MentionNotifier | None:
         labels={_slug(k): str(v) for k, v in (data.get("labels") or {}).items()},
         first=tuple(_slug(h) for h in (data.get("first") or FIRST)),
         groups={**DEFAULT_GROUPS, **{_slug(g): tuple(ms) for g, ms in (data.get("groups") or {}).items()}},
-        enabled=bool(data.get("enabled", True)),
+        enabled=bool(url and data.get("enabled", True)),
         rate_per_thread=int(data.get("rate_per_thread", 5)),
         rate_window_sec=float(data.get("rate_window_sec", 600)),
         aliases={_slug(k): tuple(v if isinstance(v, list) else [v]) for k, v in (data.get("aliases") or {}).items()},

@@ -66,6 +66,40 @@ def remove_bundle(directory):
     directory.rmdir()
 
 
+def install_connector(home, workspace, adapter):
+    bridge = "/usr/local/bin/homebase-mcp"
+    if adapter == "codex":
+        target = home / ".codex" / "config.toml"
+        content = f'[mcp_servers.homebase]\ncommand = "{bridge}"\n'
+    elif adapter == "claude":
+        target = workspace / ".mcp.json"
+        content = json.dumps({"mcpServers": {"homebase": {"command": bridge, "args": []}}}, indent=2) + "\n"
+    else:
+        # These clients own their config schema. Register from the dedicated workspace
+        # on first launch, when the user's CLI installation is available.
+        return
+    target.parent.mkdir(mode=0o700, exist_ok=True)
+    if target.exists() or target.is_symlink():
+        if target.is_symlink() or target.read_text() != content:
+            raise ValueError("Connector config already exists and differs.")
+        return
+    with target.open("x") as fh:
+        os.fchmod(fh.fileno(), 0o600)
+        fh.write(content)
+
+
+def register_cli(directory, meta, program):
+    if meta["adapter"] not in {"antigravity", "grok"}:
+        return
+    marker = directory / ".homebase-connector-v1"
+    if marker.is_file():
+        return
+    flag = "-t" if meta["adapter"] == "antigravity" else "--transport"
+    subprocess.run([program, "mcp", "add", flag, "stdio", "homebase", "/usr/local/bin/homebase-mcp"],
+                   cwd=directory, check=True, stdin=subprocess.DEVNULL, timeout=30)
+    marker.touch(mode=0o600)
+
+
 def command(meta, continuous):
     adapter = meta["adapter"]
     if adapter not in PROGRAMS:
@@ -150,19 +184,34 @@ def supervise(directory, runtime, *, continuous=True):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="homebase-bot")
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--continuous", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--continuous", action="store_true")
+    mode.add_argument("--managed", action="store_true", help="run once under the system sandbox unit")
     args = parser.parse_args(argv)
     directory = args.directory.absolute()
     meta = _read_bundle(directory)
     program = command(meta, args.continuous)
     with (directory / "bot.json").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.continuous:
-            return supervise(directory, os.environ["RUNTIME_DIRECTORY"])
+        if args.continuous or args.managed:
+            if meta["uid"] != os.getuid() or not pwd.getpwuid(os.getuid()).pw_name.startswith("agent-"):
+                raise ValueError("An enrolled sandbox account is required.")
+            if args.managed:
+                register_cli(directory, meta, program)
+            return supervise(directory, os.environ["RUNTIME_DIRECTORY"], continuous=args.continuous)
         return subprocess.run([program], cwd=directory).returncode
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--install"] and len(sys.argv) == 3:
+        payload = json.loads(Path(sys.argv[2]).read_text())
+        if not os.getuid() or os.getuid() != payload["uid"]:
+            sys.exit("Install as the dedicated bot account.")
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        home.chmod(0o700)
+        export_bundle(home / "runner", payload, payload.pop("text"))
+        install_connector(home, home / "runner", payload["adapter"])
+        sys.exit(0)
     if sys.argv[1:2] == ["--child"] and len(sys.argv) == 4 and sys.argv[2] in PROGRAMS.values():
         rc = subprocess.run([sys.argv[2]]).returncode
         Path(sys.argv[3]).write_text(str(rc if rc >= 0 else 128 - rc))

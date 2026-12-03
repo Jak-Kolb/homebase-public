@@ -299,6 +299,10 @@ class Service:
         Misses are throttled: VERIFY_FAILS in a row lock code checks for VERIFY_LOCK_SEC."""
         if uid != 0:
             raise Refused("Only root (sudo agent-guard) may check codes.")
+        return self.check_guard_code(code)
+
+    def check_guard_code(self, code: str) -> bool:
+        """Verify once, with a shared retry limit, after the caller and action have been authorized."""
         now = self.clock()
         self._fails = [t for t in self._fails if now - t < VERIFY_LOCK_SEC]
         if len(self._fails) >= VERIFY_FAILS:

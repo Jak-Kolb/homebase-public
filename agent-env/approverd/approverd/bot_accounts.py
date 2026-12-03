@@ -1,0 +1,298 @@
+"""Owner-only lifecycle of kit-created local bots. The root journal owns every identifier."""
+from __future__ import annotations
+
+import grp
+import hashlib
+import json
+import os
+import pwd
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import stat
+import tomllib
+from pathlib import Path
+
+from approverd.core import Refused
+
+BASE = Path("/etc/homebase-bots")
+HOMES = Path("/var/lib/homebase-bots/homes")
+RUNNER = "/usr/local/libexec/homebase-bot.py"
+ADAPTERS = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "antigravity": "GEMINI.md", "grok": "AGENT.md"}
+
+
+def validate(req):
+    if set(req) != {"op", "generation", "profile", "adapter", "context", "mode"}:
+        raise Refused("Unexpected provisioning fields.")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", req["profile"]):
+        raise Refused("Invalid profile.")
+    if req["adapter"] not in ADAPTERS or req["mode"] not in {"on-demand", "always-on"}:
+        raise Refused("Invalid local adapter or mode.")
+    if not isinstance(req["context"], str) or not 1 <= len(req["context"]) <= 16000:
+        raise Refused("Invalid context.")
+
+
+class LinuxHost:
+    """All privileged paths are below root-owned directories. User home writes run as the bot."""
+
+    def __init__(self, svc):
+        self.svc = svc
+        try:
+            self.policy = tomllib.loads((BASE / "base.toml").read_text())
+        except FileNotFoundError:
+            raise Refused("Install the sandbox base first.") from None
+        if self.policy["schema"] != 1:
+            raise Refused("Unknown sandbox base version.")
+
+    def run(self, *argv, user=None):
+        result = self.svc.runner.run(list(argv), user=user, timeout=60)
+        if result["exit"]:
+            raise Refused(f"Host step failed: {Path(argv[0]).name}. Check the host service log.")
+
+    def available(self, uid, name):
+        try:
+            pwd.getpwuid(uid)
+            return False
+        except KeyError:
+            pass
+        try:
+            grp.getgrgid(uid)
+            return False
+        except KeyError:
+            pass
+        # System-wide name and home collisions are also checked before account creation.
+        return not (HOMES / name).exists()
+
+    def port_free(self, port):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                return False
+        return True
+
+    @staticmethod
+    def identity(row):
+        name = row["name"]
+        try:
+            account = pwd.getpwnam(name)
+        except KeyError:
+            return None
+        if (account.pw_uid, account.pw_dir, account.pw_gecos) != (
+            row["uid"], str(HOMES / name), "homebase-" + row["generation"]
+        ):
+            raise Refused("Unix identity differs from the ownership journal. Owner review required.")
+        return account
+
+    def create(self, row, req):
+        name, unit = row["name"], row["instance"]
+        folder = BASE / "instances" / unit
+        folder.mkdir(mode=0o755, exist_ok=True)
+        # approverd has umask 077. The proxy and target account must be able to traverse this directory.
+        folder.chmod(0o755)
+        self.write_policy(row, "protected")
+        proxy = ("allow = " + json.dumps(self.policy["allow"]) + "\ndeny = " + json.dumps(self.policy["deny"]) +
+                 "\nhub_socket = " + json.dumps(self.policy["hub_socket"]) +
+                 f"\n[agents]\n{unit} = {row['port']}\n")
+        (folder / "proxy.toml").write_text(proxy)
+        (folder / "proxy.toml").chmod(0o644)
+        proxy_url = f"http://127.0.0.1:{row['port']}"
+        home = HOMES / name
+        (folder / "environment").write_text(
+            f"HOME={home}\nPATH={home}/.local/bin:/usr/local/bin:/usr/bin:/bin\n" +
+            "".join(f"{k}={proxy_url}\n" for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")) +
+            "NO_PROXY=127.0.0.1,localhost\nno_proxy=127.0.0.1,localhost\n")
+        if self.identity(row) is None:
+            if not self.available(row["uid"], name) or home.is_symlink():
+                raise Refused("Account or home collision.")
+            try:
+                grp.getgrnam(name)
+            except KeyError:
+                pass
+            else:
+                raise Refused("Private group name already exists.")
+            self.run("useradd", "--uid", str(row["uid"]), "--user-group", "--groups", self.policy["group"],
+                     "--home-dir", str(home), "--create-home", "--shell", "/usr/sbin/nologin",
+                     "--comment", "homebase-" + row["generation"], name)
+        account = self.identity(row)
+        if account is None:
+            raise Refused("Account creation could not be verified.")
+        # The new account is locked and has no login shell. Install enforcement before its first process.
+        for service in ("policy", "proxy"):
+            self.run("systemctl", "enable", "--now", f"homebase-bot-{service}@{unit}.service")
+            self.run("systemctl", "is-active", "--quiet", f"homebase-bot-{service}@{unit}.service")
+        # Temporary payload in root-owned storage; readable only by the new account's private group.
+        payload = folder / "enrollment.json"
+        payload.write_text(json.dumps({"uid": row["uid"], "profile": req["profile"], "handle": req["profile"],
+                                      "mode": req["mode"], "adapter": req["adapter"], "text": req["context"]}))
+        os.chown(payload, 0, account.pw_gid)
+        payload.chmod(0o640)
+        try:
+            self.run("/usr/bin/python3", "-I", RUNNER, "--install", str(payload), user=name)
+        finally:
+            payload.unlink(missing_ok=True)
+
+    def runner(self, row, start):
+        if self.identity(row) is None:
+            raise Refused("Sandbox account is missing.")
+        unit = f"homebase-bot@{row['instance']}.service"
+        if row["mode"] == "always-on":
+            self.run("systemctl", "enable" if start else "disable", "--now", unit)
+        else:
+            self.run("systemctl", "start" if start else "stop", unit)
+
+    def write_policy(self, row, mode, filename="policy.nft"):
+        uid, port, unit = row["uid"], row["port"], row["instance"]
+        # The accept exception is only for this UID. Other local UIDs cannot borrow its proxy.
+        drop = "" if mode == "open" else f"meta skuid {uid} counter drop"
+        rules = f"""table inet {unit}
+delete table inet {unit}
+table inet {unit} {{
+ chain outbound {{
+  type filter hook output priority -5; policy accept;
+  ip saddr 127.0.0.1 tcp sport {port} meta skuid != {self.policy["proxy_uid"]} reject
+  meta skuid {uid} ip daddr 127.0.0.1 tcp dport {port} accept
+  ip daddr 127.0.0.1 tcp dport {port} reject
+  {drop}
+ }}
+}}
+"""
+        file = BASE / "instances" / unit / filename
+        temp = file.with_suffix(".new")
+        temp.write_text(rules)
+        temp.replace(file)
+
+    def network(self, row, mode):
+        # The boot unit always loads the protected baseline. Exceptions are reconciled
+        # from the root journal after a fresh expiry check, including after reboot.
+        self.write_policy(row, mode, "effective.nft")
+        self.run("nft", "-f", str(BASE / "instances" / row["instance"] / "effective.nft"))
+
+    def remove(self, row):
+        name, unit = row["name"], row["instance"]
+        account = self.identity(row)
+        self.run("systemctl", "disable", "--now", f"homebase-bot@{unit}.service")
+        if account:
+            # userdel refuses a busy UID. Check the journal again before removing its home.
+            info = (HOMES / name).lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != row["uid"]:
+                raise Refused("Home directory ownership changed.")
+            self.run("userdel", "--remove", name)
+        if (HOMES / name).exists() or (HOMES / name).is_symlink():
+            raise Refused("Account home still present. Owner review required.")
+        for service in ("proxy", "policy"):
+            self.run("systemctl", "disable", "--now", f"homebase-bot-{service}@{unit}.service")
+        folder = BASE / "instances" / unit
+        if folder.exists():
+            shutil.rmtree(folder)  # root-owned configuration only, below the base's private administration tree
+
+
+def schema(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS managed_bots (
+        generation TEXT PRIMARY KEY, profile TEXT UNIQUE, digest TEXT NOT NULL, instance TEXT UNIQUE NOT NULL,
+        name TEXT UNIQUE NOT NULL, uid INTEGER UNIQUE NOT NULL, port INTEGER UNIQUE NOT NULL, state TEXT NOT NULL, mode TEXT NOT NULL,
+        network TEXT NOT NULL DEFAULT 'protected', expires REAL, revision INTEGER NOT NULL DEFAULT 0)""")
+
+
+def operation(svc, caller, req, host=None):
+    if not svc.is_jak(caller):
+        raise Refused("Only the local setup owner may manage bot accounts.")
+    generation = req.get("generation")
+    if not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation):
+        raise Refused("Invalid enrollment generation.")
+    conn = svc.db
+    schema(conn)
+    row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
+    if req["op"] == "bot_policy_status":
+        if not row:
+            raise Refused("Unknown managed bot.")
+        return {key: row[key] for key in ("network", "expires", "revision")}
+    host = host or LinuxHost(svc)
+    if req["op"] == "bot_remove":
+        if set(req) != {"op", "generation"}:
+            raise Refused("Unexpected removal fields.")
+        if row:
+            conn.execute("UPDATE managed_bots SET state='removing' WHERE generation=?", (generation,))
+            host.remove(row)
+            conn.execute("DELETE FROM managed_bots WHERE generation=?", (generation,))
+        return {"removed": True}
+    if req["op"] in {"bot_start", "bot_stop"}:
+        if not row or row["state"] != "ready" or set(req) != {"op", "generation"}:
+            raise Refused("Unknown or inactive enrollment.")
+        host.runner(row, req["op"] == "bot_start")
+        return {"ok": True}
+    if req["op"] == "bot_network":
+        if not row or row["state"] != "ready":
+            raise Refused("Unknown managed bot.")
+        return change_network(svc, row, req, host)
+    validate(req)
+    digest = hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()
+    if row and (row["digest"] != digest or row["state"] == "removing"):
+        raise Refused("Changed or withdrawing enrollment.")
+    if row and row["state"] == "ready":
+        return {"uid": row["uid"]}
+    if row is None:
+        unit = "hb" + secrets.token_hex(9)
+        name = "agent-" + unit
+        occupied = {r[0] for r in conn.execute("SELECT uid FROM managed_bots")}
+        # Reserve a UID and a loopback listener together, before any host operation.
+        for idx in range(8000):
+            uid, port = 41000 + idx, 11000 + idx
+            if uid not in occupied and uid not in svc.cfg.agents and host.available(uid, name) and host.port_free(port):
+                break
+        else:
+            raise Refused("No free managed bot identity.")
+        try:
+            conn.execute("""INSERT INTO managed_bots(generation,profile,digest,instance,name,uid,port,state,mode)
+                            VALUES(?,?,?,?,?,?,?,'creating',?)""",
+                         (generation, req["profile"], digest, unit, name, uid, port, req["mode"]))
+        except sqlite3.IntegrityError:
+            raise Refused("An enrollment already owns this profile.") from None
+        row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
+    host.create(row, req)
+    conn.execute("UPDATE managed_bots SET state='ready' WHERE generation=?", (generation,))
+    return {"uid": row["uid"]}
+
+
+def change_network(svc, row, req, host):
+    choice = req.get("choice")
+    if choice not in {"restore", "timed", "permanent"} or type(req.get("revision")) is not int or req["revision"] != row["revision"]:
+        raise Refused("Invalid choice or stale policy revision.")
+    expires = None
+    if choice == "timed":
+        minutes = req.get("minutes", 15)
+        if type(minutes) is not int or not 1 <= minutes <= 1440:
+            raise Refused("Timed exceptions must last 1–1440 minutes.")
+        expires = svc.clock() + minutes * 60
+    elif "minutes" in req:
+        raise Refused("Only timed exceptions take a duration.")
+    mode = "protected" if choice == "restore" else "open"
+    if mode == "open":
+        from approverd.core import DIGITS
+        code = req.get("code", "")
+        if not isinstance(code, str) or not re.fullmatch(rf"[0-9]{{{DIGITS}}}", code):
+            raise Refused("Enter a fresh authenticator code.")
+        svc.check_guard_code(code)
+    # Persist the intended expiry before changing the firewall. The timer retries on interruption.
+    svc.db.execute("UPDATE managed_bots SET network=?,expires=?,revision=revision+1 WHERE generation=?",
+                   (mode, expires, row["generation"]))
+    try:
+        host.network(row, mode)
+    except Exception:
+        svc.db.execute("UPDATE managed_bots SET network='protected',expires=NULL WHERE generation=?", (row["generation"],))
+        host.network(row, "protected")
+        raise
+    return {"revision": row["revision"] + 1, "choice": choice, "expires": expires}
+
+
+def reconcile(svc, host=None):
+    schema(svc.db)
+    for row in svc.db.execute("SELECT * FROM managed_bots WHERE state='ready'"):
+        desired = row["network"]
+        if row["expires"] is not None and row["expires"] <= svc.clock():
+            svc.db.execute("UPDATE managed_bots SET network='protected',expires=NULL,revision=revision+1 WHERE generation=?",
+                           (row["generation"],))
+            desired = "protected"
+        (host or LinuxHost(svc)).network(row, desired)

@@ -60,3 +60,28 @@ A repeat export checks the installed contents. To change a revision, export to a
 their role and effective tool list at MCP initialization. Local clients need a new session to load
 new instruction files. The runner polls the local socket and writes pending IDs to its private
 runtime status file. Queued work stays available while a client is at a trust or sign-in prompt.
+
+### Owner lifecycle
+
+`python3 agent-env/bot_base.py plan --owner OWNER` prints the Linux sandbox base plan.
+The privileged installer entry point is `bot_base.py install --owner OWNER`, run from the reviewed
+release. It prepares the shared sandbox services and can enroll the owner's authenticator during
+the same installation. It creates zero bot accounts. The installed defaults configure the hub's
+local MCP socket and identify the egress proxy. The hub reads them on startup. An existing operator
+configuration takes precedence. The final downloadable release is a later packaging milestone.
+
+Sign in as the original setup owner and open **Bots**. On an older database, the local operator
+binds the setup owner once with `homebase bots select-owner USERNAME`. Connect creates a dedicated,
+locked account, protected home, context, socket identity, isolated proxy and network policy. The
+account name and UID stay off the page. Install the selected provider's CLI for the target account
+or make it available on the system path. Complete provider sign-in and trust in that account.
+**Start** opens the dedicated runner. **Stop** stops it. On-demand is the default. An explicitly
+enrolled always-on service is enabled on first Start. Disconnect revokes hub access before removing
+host resources and the managed home. Cleanup can be retried if the host was unavailable. Adoption
+through the registry importer leaves ownership of pre-existing accounts with the operator.
+
+Only the setup owner can request a network exception for a managed bot. `homebase bots network
+PROFILE timed` recommends 15 minutes. The separately named `permanent` choice lasts until restored.
+Both prompt for a fresh authenticator code. `status` shows the current revision and expiry.
+`restore` reapplies the protected policy without a code. Other shared safeguards retain their
+installed policies. Remove managed bots before running the privileged base `uninstall` entry point.

@@ -332,6 +332,8 @@ def main(argv: list[str] | None = None) -> None:
             guard.on(args.agent)
         elif args.cmd == "expire":
             guard.expire()
+            if Path("/etc/homebase-bots/base.toml").is_file():
+                call({"op": "bot_expire"}, sock)
         print("\n".join(guard.status()))
     except Refused as exc:
         raise SystemExit(f"agent-guard: {exc}") from None

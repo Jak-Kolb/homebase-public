@@ -1,0 +1,73 @@
+#!/usr/bin/python3 -I
+"""Relay newline-delimited MCP requests over the local UID-authenticated Unix socket."""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import socket
+import sys
+
+SOCKET = os.environ.get("HOMEBASE_MCP_SOCKET", "/run/homebase/mcp.sock")
+TIMEOUT_SEC = 600
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path: str) -> None:
+        super().__init__("localhost", timeout=TIMEOUT_SEC)
+        self.unix_path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self.unix_path)
+        self.sock = sock
+
+
+def error_reply(msg_id, message: str) -> str:
+    return json.dumps({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32000, "message": message}})
+
+
+def relay(line: str, path: str = SOCKET) -> str | None:
+    """Forward one JSON-RPC message; return the line to print, or None (notifications)."""
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+    msg_id = message.get("id") if isinstance(message, dict) else None
+    wants_reply = isinstance(message, dict) and "id" in message and "method" in message
+    conn = UnixHTTPConnection(path)
+    try:
+        conn.request("POST", "/mcp", body=line.encode("utf-8"),
+                     headers={"Content-Type": "application/json", "Accept": "application/json"})
+        resp = conn.getresponse()
+        status, data = resp.status, resp.read()
+    except OSError as exc:
+        return error_reply(msg_id, f"Homebase's socket door is unavailable ({path}: {exc}).") if wants_reply else None
+    finally:
+        conn.close()
+    if status == 202 or not data.strip():
+        return None
+    if status != 200:
+        try:
+            body = json.loads(data)
+            detail = body.get("error_description") or body.get("error") or data.decode("utf-8", "replace")
+        except (ValueError, AttributeError):
+            detail = data.decode("utf-8", "replace")[:500]
+        return error_reply(msg_id, f"Homebase refused the request (HTTP {status}): {detail}") if wants_reply else None
+    return data.decode("utf-8").strip()
+
+
+def main() -> None:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        out = relay(line)
+        if out is not None:
+            sys.stdout.write(out + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

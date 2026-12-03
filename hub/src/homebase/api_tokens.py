@@ -127,6 +127,9 @@ def check_not_impersonating(conn, name: str) -> None:
     key = name_key(name)
     if key in {name_key(r) for r in reserved_names()}:
         raise TokenError(f'"{name}" is too close to a reserved name (the owner\'s name on the message board).')
+    for row in conn.execute("SELECT handle FROM bot_profiles WHERE profile != ?", (name,)):
+        if name_key(row["handle"]) == key:
+            raise TokenError("This name is already an enrolled bot handle.")
     for row in conn.execute("SELECT name FROM mcp_agents WHERE name != ?", (name,)):
         if name_key(row["name"]) == key:
             raise TokenError(f'"{name}" is too close to the existing agent "{row["name"]}"; pick a distinct name.')

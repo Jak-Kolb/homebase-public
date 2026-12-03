@@ -55,8 +55,16 @@ class McpTool:
     agents: frozenset[str] | None = None
 
     audit_args: bool = True
+    # Compatibility grants stay pinned to the named legacy identities.
+    alternate_grants: tuple[tuple[str, frozenset[str]], ...] = ()
+
+    def has_scope(self, agent) -> bool:
+        return self.scope in agent.scopes or any(
+            scope in agent.scopes and agent.name in names for scope, names in self.alternate_grants
+        )
+
     def allows(self, agent) -> bool:
-        return self.scope in agent.scopes and (self.agents is None or agent.name in self.agents)
+        return self.has_scope(agent) and (self.agents is None or agent.name in self.agents)
 
     def spec(self) -> dict:
         hints = {

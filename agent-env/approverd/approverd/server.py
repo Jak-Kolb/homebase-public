@@ -35,6 +35,17 @@ LINE_LIMIT = 1024 * 1024
 
 def handle(svc: Service, uid: int, req: dict) -> dict:
     op = req.get("op")
+    if op in {"bot_create", "bot_remove", "bot_network", "bot_policy_status", "bot_start", "bot_stop"}:
+        from approverd.bot_accounts import operation
+
+        return operation(svc, uid, req)
+    if op == "bot_expire":
+        if uid != 0:
+            raise Refused("Only the guard timer may reconcile bot policies.")
+        from approverd.bot_accounts import reconcile
+
+        reconcile(svc)
+        return {}
     if op == "submit":
         p = svc.submit(uid, str(req.get("kind") or ""), req.get("spec") or {}, str(req.get("reason") or ""))
         return {"proposal": p.public()}

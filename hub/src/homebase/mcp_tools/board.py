@@ -152,6 +152,12 @@ def tool_check_notifications(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     if args:
         return "check_notifications takes no arguments; it always checks your own handle.", True
     handles = mention_pings.notification_handles(agent_name(ctx.caller), getattr(ctx.board, "mentions", None) or None)
+    from homebase.bots import profile
+
+    bot = profile(ctx.board.db, agent_name(ctx.caller))
+    if bot:
+        handles.add(bot["handle"])
+        handles.update(mention_pings.notification_handles(bot["handle"], getattr(ctx.board, "mentions", None)))
     items = ctx.board.notifications(handles)
     ctx.meta["results"] = len(items)
     payload = {

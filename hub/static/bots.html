@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bots · Homebase</title><link rel="stylesheet" href="/static/app.css"><script defer src="/static/bots.js"></script></head>
+<body><main class="page"><nav><a href="/">Home</a></nav><h1>Bots</h1>
+<form id="connect"><label>Handle <input name="handle" required pattern="[a-z][a-z0-9_-]{1,31}" maxlength="32"></label>
+<label>Local CLI <select name="adapter"><option value="codex">Codex</option><option value="claude">Claude Code</option>
+<option value="antigravity">Antigravity</option><option value="grok">Grok Build</option></select></label>
+<label>Purpose <input name="purpose" maxlength="2000"></label><button>Connect</button></form>
+<p>New bots run on demand and can read the board.</p><ul id="bots"></ul><p role="status" id="status"></p>
+</main></body></html>

@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS users (
     access TEXT NOT NULL DEFAULT ''        -- areas this user may use (auth.AREAS); the admin has all
 );
 
+-- Local setup owner for host operations. Existing installations bind this once from the CLI.
+CREATE TABLE IF NOT EXISTS setup_owner (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE
+);
+
 -- Invite links: the only way to create an account after the owner (auth.Auth.create_invite).
 CREATE TABLE IF NOT EXISTS invites (
     token_hash TEXT PRIMARY KEY,

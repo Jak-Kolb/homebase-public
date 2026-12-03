@@ -1,0 +1,333 @@
+"""Plan/install the M8 sandbox base. Run from a trusted release, as the installer owner."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import grp
+import hashlib
+import json
+import os
+import pwd
+import sqlite3
+import subprocess
+import tempfile
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import agentenv
+
+HERE = Path(__file__).resolve().parent
+BASE = "/etc/homebase-bots"
+HOMES = "/var/lib/homebase-bots/homes"
+
+POLICY_UNIT = """[Unit]
+Description=Homebase bot network policy %i
+Before=homebase-bot-proxy@%i.service homebase-bot@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/homebase-bots/instances/%i/policy.nft
+ExecStop=/usr/sbin/nft delete table inet %i
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+PROXY_UNIT = """[Unit]
+Description=Homebase bot download proxy %i
+BindsTo=homebase-bot-policy@%i.service
+After=homebase-bot-policy@%i.service network-online.target
+
+[Service]
+User={user}
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/homebase-egress-proxy /etc/homebase-bots/instances/%i/proxy.toml
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+BOT_UNIT = """[Unit]
+Description=Homebase local bot %i
+BindsTo=homebase-bot-policy@%i.service homebase-bot-proxy@%i.service approverd.service agent-guard-expire.timer
+After=homebase-bot-policy@%i.service homebase-bot-proxy@%i.service approverd.service agent-guard-expire.timer
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+User=agent-%i
+EnvironmentFile=/etc/homebase-bots/instances/%i/environment
+RuntimeDirectory=homebase-bot-%i
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/homebase-bot.py --managed /var/lib/homebase-bots/homes/agent-%i/runner
+MemoryHigh=8G
+MemoryMax=10G
+TasksMax=2048
+SocketBindDeny=any
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/homebase-bots/homes/agent-%i
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+KillMode=control-group
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def first_free(candidates, lookup):
+    for value in candidates:
+        try:
+            lookup(value)
+        except KeyError:
+            return value
+    raise ValueError("No free numeric identity for the sandbox base.")
+
+
+def plan(owner):
+    user = pwd.getpwnam(owner)
+    if not user.pw_uid:
+        raise ValueError("Select the unprivileged hub owner.")
+    # Agent-env's config template describes legacy static agents. This path only installs the base.
+    cfg = replace(agentenv.load_config(HERE / "config.example.toml"), owner=owner, agents=(),
+                  approverd=True, hub_socket="/run/homebase/mcp.sock")
+    if STATE.exists():
+        saved = json.loads(STATE.read_text())
+        gid, proxy_uid = saved["gid"], saved["proxy_uid"]
+    else:
+        try:
+            gid = grp.getgrnam(cfg.group).gr_gid
+            if gid < 1000:
+                raise ValueError("Existing system group cannot be adopted for sandbox access.")
+        except KeyError:
+            gid = first_free(range(cfg.gid, 60000), grp.getgrgid)
+        proxy_uid = first_free(range(999, 199, -1), pwd.getpwuid)
+    cfg = replace(cfg, gid=gid, proxy_uid=proxy_uid)
+    base = agentenv.build_plan(cfg)
+    # Dynamic accounts have no static login helper or global agent policy. The proxy service
+    # is instantiated per connection. The global table protects the shared outbound proxy UID.
+    for name in ("/etc/sudoers.d/homebase-agents", "/usr/local/sbin/agent-session", "/etc/homebase-egress.toml",
+                 "/etc/systemd/system/homebase-egress-proxy.service"):
+        base.files.pop(name)
+    # Keep the existing proxy UID restrictions. Dynamic bot UIDs get independent
+    # nft tables at enrollment. No host-wide inbound port rule is needed here.
+    rules = agentenv.nft_rules(cfg).splitlines()
+    end = rules.index("  chain in {")
+    rules = [line for line in rules[:end] if "{  }" not in line] + ["}"]
+    idx = next(i for i, line in enumerate(rules) if f"meta skuid {cfg.proxy_uid} " in line)
+    rules.insert(idx, f"    meta skuid {cfg.proxy_uid} ip daddr 127.0.0.1 tcp sport 11000-18999 ct state established accept")
+    base.files["/etc/homebase-agents.nft"] = 0o644, "\n".join(rules) + "\n"
+    base.commands = [cmd for cmd in base.commands if cmd[0] != "visudo" and
+                     "homebase-egress-proxy.service" not in cmd]
+    base.commands += [["install", "-d", "-m", "755", BASE], ["install", "-d", "-m", "711", HOMES], ["install", "-d", "-m", "755", BASE + "/instances"],
+                      ["install", "-d", "-m", "2750", "-o", owner, "-g", cfg.group, "/run/homebase"]]
+    base.files["/etc/tmpfiles.d/homebase-bots.conf"] = (0o644, f"d /run/homebase 2750 {owner} {cfg.group} -\n")
+    for name, unit in (("policy@", POLICY_UNIT), ("proxy@", PROXY_UNIT.format(user=cfg.proxy_user))):
+        base.files[f"/etc/systemd/system/homebase-bot-{name}.service"] = 0o644, unit
+    base.files["/etc/systemd/system/homebase-bot@.service"] = 0o644, BOT_UNIT
+    base.files["/usr/local/bin/homebase-mcp"] = 0o755, (HERE / "homebase-mcp").read_text()
+    base.files["/usr/local/libexec/homebase-bot.py"] = 0o644, (HERE.parent / "hub/src/homebase/bot_runner.py").read_text()
+    data = {"schema": 1, "group": cfg.group, "gid": gid, "proxy_uid": proxy_uid, "hub_socket": cfg.hub_socket, "allow": cfg.allow, "deny": cfg.deny}
+    base.files[BASE + "/hub.env"] = 0o644, (
+        f"HOMEBASE_MCP=1\nHOMEBASE_MCP_SOCKET={cfg.hub_socket}\nHOMEBASE_EGRESS_UID={cfg.proxy_uid}\n"
+        "HOMEBASE_PLUGINS=homebase.channels\n")
+    base.files[BASE + "/base.toml"] = 0o600, "".join(f"{key} = {json.dumps(val)}\n" for key, val in data.items())
+    return base
+
+
+STATE = Path("/var/lib/homebase-bots/base-install.json")
+UNITS = ("agent-guard-expire.timer", "approverd.service", "homebase-agents-firewall.service")
+
+
+def save(state):
+    with tempfile.NamedTemporaryFile(dir=STATE.parent, mode="w", delete=False) as file:
+        json.dump(state, file)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(file.name, STATE)
+
+
+def run(*argv):
+    subprocess.run(argv, check=True)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def prepare(base, owner):
+    # A fresh base may adopt the shared group when its numeric identity matches.
+    # Reusing an unrelated system UID for the egress proxy would change its firewall.
+    import tomllib
+    config = tomllib.loads(base.files[BASE + "/base.toml"][1])
+    group, gid, proxy, uid = config["group"], config["gid"], "egress", config["proxy_uid"]
+    try:
+        existing = grp.getgrnam(group)
+        if existing.gr_gid != gid:
+            raise ValueError("Existing shared group has a different GID.")
+    except KeyError:
+        try:
+            grp.getgrgid(gid)
+        except KeyError:
+            pass
+        else:
+            raise ValueError("Shared group GID is occupied.")
+    try:
+        pwd.getpwnam(proxy)
+    except KeyError:
+        pass
+    else:
+        raise ValueError("Existing proxy account needs explicit adoption.")
+    try:
+        pwd.getpwuid(uid)
+    except KeyError:
+        pass
+    else:
+        raise ValueError("Proxy UID is occupied.")
+    special = ["/var/lib/approverd", "/var/lib/agent-guard", "/var/lib/approverd-mirrors", "/etc/homebase-bots",
+               "/var/log/agent-guard.log", "/run/homebase", "/run/approverd", HOMES]
+    occupied = [p for p in [*base.files, *special] if os.path.lexists(p)]
+    if occupied or agentenv.STATE.exists():
+        raise ValueError("Existing sandbox resources need an adoption plan. No installation performed.")
+    paths = set()
+    for name in [*base.files, *special]:
+        p = Path(name) if name in special and not name.endswith(".log") else Path(name).parent
+        while not p.exists():
+            paths.add(str(p))
+            p = p.parent
+    return {"schema": 1, "owner": owner, "gid": gid, "proxy_uid": uid, "ready": False, "files": {p: digest(s.encode()) for p, (_, s) in base.files.items()},
+            "directories": sorted(paths, key=len, reverse=True), "users": base.users, "groups": base.groups,
+            "join": gid not in os.getgrouplist(owner, pwd.getpwnam(owner).pw_gid)}
+
+
+def uninstall(state):
+    # Checking before any mutation makes refusal (changed files, attached bots) recoverable.
+    db = Path("/var/lib/approverd/approverd.db")
+    if db.exists():
+        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='managed_bots'").fetchone():
+                if conn.execute("SELECT 1 FROM managed_bots LIMIT 1").fetchone():
+                    raise ValueError("Disconnect managed bots before removing the base.")
+    for name, sha in state["files"].items():
+        file = Path(name)
+        if file.is_symlink() or (file.exists() and digest(file.read_bytes()) != sha):
+            raise ValueError(f"Preserve the edited installation file before uninstall: {name}")
+    for unit in UNITS:
+        if Path("/etc/systemd/system", unit).exists():
+            run("systemctl", "disable", "--now", unit)
+    for name in state["users"]:
+        try:
+            entry = pwd.getpwnam(name)
+        except KeyError:
+            continue
+        if name != "egress" or entry.pw_uid != state["proxy_uid"] or entry.pw_dir != "/nonexistent":
+            raise ValueError("Proxy account ownership changed.")
+        run("userdel", name)
+    try:
+        group = grp.getgrnam("agents")
+    except KeyError:
+        group = None
+    if group and group.gr_gid == state["gid"]:
+        if state["join"] and state["owner"] in group.gr_mem:
+            run("gpasswd", "-d", state["owner"], "agents")
+        if "agents" in state["groups"]:
+            if grp.getgrnam("agents").gr_mem:
+                raise ValueError("Other accounts now use the shared group.")
+            run("groupdel", "agents")
+    for name in state["files"]:
+        Path(name).unlink(missing_ok=True)
+    run("systemctl", "daemon-reload")
+    # Only known daemon-owned state generated after this fresh installation is removed.
+    for name in ("approverd.db", "approverd.db-wal", "approverd.db-shm", "codes.json"):
+        (Path("/var/lib/approverd") / name).unlink(missing_ok=True)
+    for name in ("/var/lib/agent-guard/state.json", "/var/log/agent-guard.log"):
+        Path(name).unlink(missing_ok=True)
+    for name in state["directories"]:
+        directory = Path(name)
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+    STATE.unlink()
+
+
+def install(base, owner):
+    if STATE.exists():
+        state = json.loads(STATE.read_text())
+        if state["owner"] != owner:
+            raise ValueError("The installed base belongs to another owner.")
+        if state["ready"]:
+            if any(not Path(p).is_file() or Path(p).read_text() != s for p, (_, s) in base.files.items()):
+                raise ValueError("Sandbox base differs from this release; review the upgrade.")
+            return
+        uninstall(state)
+        base = plan(owner)
+    state = prepare(base, owner)
+    save(state)
+    try:
+        for name, (mode, content) in base.files.items():
+            file = Path(name)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=file.parent, mode="w", delete=False) as tmp:
+                tmp.write(content)
+                os.fchmod(tmp.fileno(), mode)
+            os.replace(tmp.name, file)
+        for directory in ("/usr/local/lib/approverd", "/usr/local/lib/approverd/approverd"):
+            if directory in state["directories"]:
+                Path(directory).chmod(0o755)
+        for cmd in base.commands:
+            run(*cmd)
+        state["ready"] = True
+        save(state)
+    except Exception:
+        uninstall(state)
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("plan", "install", "uninstall"))
+    parser.add_argument("--owner", required=True)
+    args = parser.parse_args()
+    base = plan(args.owner)
+    if args.action == "plan":
+        agentenv.print_plan(base)
+        return
+    agentenv._need_root()
+    if not STATE.parent.exists():
+        STATE.parent.mkdir(mode=0o711)
+        STATE.parent.chmod(0o711)
+    info = STATE.parent.lstat()
+    if STATE.parent.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError("Expected a root-owned sandbox state directory.")
+    # Lock the root-owned directory itself so uninstall has no lockfile to remove.
+    lock = os.open(STATE.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == "install":
+            install(base, args.owner)
+            if sys.stdin.isatty() and not Path("/var/lib/approverd/codes.json").exists():
+                if input("Enroll an authenticator for future safeguard exceptions now? [Y/n] ").strip().lower() != "n":
+                    run("/usr/local/bin/approverd", "enroll", "/etc/approverd.toml")
+        elif STATE.exists():
+            uninstall(json.loads(STATE.read_text()))
+        if args.action == "uninstall" and not any(STATE.parent.iterdir()):
+            STATE.parent.rmdir()
+    finally:
+        os.close(lock)
+
+
+if __name__ == "__main__":
+    main()

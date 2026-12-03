@@ -1,0 +1,235 @@
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from homebase import api_tokens, bot_lifecycle as lifecycle
+from homebase.db import Database
+from homebase.mcp_tools import load_tools
+
+KIT = Path(__file__).resolve().parents[2] / "agent-env"
+sys.path.insert(0, str(KIT / "approverd"))
+from approverd import bot_accounts
+from approverd.core import Config, Refused, Service
+from approverd.server import handle
+
+
+class Host:
+    def __init__(self):
+        self.accounts = {}
+        self.networks = {}
+        self.fail = False
+
+    def available(self, uid, name):
+        return uid not in self.accounts.values()
+
+    def port_free(self, port):
+        return True
+
+    def create(self, row, req):
+        self.accounts[row["name"]] = row["uid"]
+        if self.fail and req["profile"] == "second":
+            raise Refused("fixture interrupted")
+
+    def remove(self, row):
+        self.accounts.pop(row["name"], None)
+
+    def network(self, row, mode):
+        self.networks[row["profile"]] = mode
+
+
+@pytest.fixture
+def env(tmp_path):
+    cfg = Config(tmp_path / "guard", tmp_path / "socket", 1234, "owner", {})
+    svc = Service(cfg, {}, None)
+    host = Host()
+    def call(req):
+        return bot_accounts.operation(svc, 1234, req, host)
+    db = Database(tmp_path / "hub.db")
+    yield db, svc, host, call
+    db.close()
+    svc.db.close()
+
+
+def test_provision_cleanup_retry_and_default_grant(env):
+    db, svc, host, call = env
+    items = [{"handle": h, "adapter": "codex"} for h in ("first", "second")]
+    def connect():
+        lifecycle.connect(db, items, "", load_tools().values(), call)
+    host.fail = True
+    with pytest.raises(Refused, match="interrupted"):
+        connect()
+    assert not host.accounts and not lifecycle.list_managed(db) and not api_tokens.load_agent(db, "first")
+    host.fail = False
+    connect()
+    connect()
+    assert len(host.accounts) == 2
+    assert api_tokens.load_agent(db, "first").scopes == {"board:read"}
+    first, second = lifecycle.list_managed(db)
+    with pytest.raises(Refused):
+        handle(svc, 9999, {"op": "bot_remove", "generation": first["generation"]})
+    with pytest.raises(ValueError):
+        lifecycle.disconnect(db, "first", second["generation"], call)
+    for _ in range(2):
+        lifecycle.disconnect(db, "first", first["generation"], call)
+    assert len(host.accounts) == 1 and api_tokens.load_agent(db, "first") is None
+    assert lifecycle.list_managed(db) == [second]
+
+
+def test_timed_permanent_and_restore_are_per_account(env):
+    db, svc, host, call = env
+    lifecycle.connect(db, [{"handle": h, "adapter": "claude"} for h in ("first", "second")],
+                      "", load_tools().values(), call)
+    first, second = lifecycle.list_managed(db)
+    used = set()
+    def verify(code):
+        if code in used:
+            raise Refused("replay")
+        used.add(code)
+    svc.check_guard_code = verify
+    def policy(record, choice, revision, **extra):
+        return call(dict(op="bot_network", generation=record["generation"], revision=revision, choice=choice, **extra))
+    with pytest.raises(Refused):
+        policy(first, "permanent", 0)
+    policy(first, "timed", 0, code="122345", minutes=1)
+    with pytest.raises(Refused):
+        policy(first, "permanent", 0, code="123456")
+    with pytest.raises(Refused, match="replay"):
+        policy(second, "permanent", 0, code="122345")
+    policy(second, "permanent", 0, code="233456")
+    svc.clock = lambda: 10**10
+    bot_accounts.reconcile(svc, host)
+    assert host.networks == {"first": "protected", "second": "open"}
+    policy(second, "restore", 1)
+    assert host.networks["second"] == "protected"
+
+
+def test_base_plan_creates_no_bot_accounts():
+    import pwd
+    sys.path.insert(0, str(KIT))
+    import bot_base
+    plan = bot_base.plan(pwd.getpwuid(os.getuid()).pw_name)
+    assert not any(cmd[0] == "useradd" and cmd[-1].startswith("agent-") for cmd in plan.commands)
+    assert all("homebase-bot@" not in " ".join(cmd) for cmd in plan.commands)
+    assert "{  }" not in plan.files["/etc/homebase-agents.nft"][1]
+
+
+def test_cleanup_pending_revokes_access_and_retries(env):
+    db, _, host, call = env
+    lifecycle.connect(db, [{"handle": "helper", "adapter": "codex"}], "", load_tools().values(), call)
+    row, = lifecycle.list_managed(db)
+    def offline(_):
+        raise OSError("offline")
+    with pytest.raises(OSError):
+        lifecycle.disconnect(db, "helper", row["generation"], offline)
+    assert api_tokens.load_agent(db, "helper") is None
+    assert lifecycle.list_managed(db)[0]["state"] == "removing"
+    lifecycle.disconnect(db, "helper", row["generation"], call)
+    assert not host.accounts
+
+
+def test_legacy_profile_cannot_be_removed_via_lifecycle(env):
+    db, _, _, call = env
+    api_tokens.set_uid(db, "older", 22222)
+    from homebase import bots
+    bots.apply(db, {"schema": 1, "bots": [{"profile": "older", "handle": "older", "uid": 22222,
+                                           "adopt": True, "adapter": "codex"}]})
+    with pytest.raises(ValueError):
+        lifecycle.disconnect(db, "older", "a" * 32, call)
+    assert api_tokens.uid_agent(db, 22222) == "older"
+
+
+def test_host_plan_isolates_users_and_never_accepts_a_command(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    host = object.__new__(bot_accounts.LinuxHost)
+    host.policy = {"proxy_uid": 902, "hub_socket": "/run/homebase/mcp.sock", "allow": [], "deny": [], "group": "agents"}
+    monkeypatch.setattr(bot_accounts, "BASE", tmp_path / "base")
+    monkeypatch.setattr(bot_accounts, "HOMES", tmp_path / "homes")
+    (bot_accounts.BASE / "instances").mkdir(parents=True)
+    observed = []
+    row = {"uid": 41666, "port": 11666, "generation": "a" * 32, "instance": "hb123", "name": "agent-hb123"}
+    account = SimpleNamespace(pw_gid=os.getgid())
+    monkeypatch.setattr(host, "identity", lambda record: account)
+    monkeypatch.setattr(bot_accounts.os, "chown", lambda *args: None)
+    def runner(*argv, user=None):
+        observed.append((argv, user))
+        if "--install" in argv:
+            import json
+            assert json.loads(Path(argv[-1]).read_text())["uid"] == row["uid"]
+    monkeypatch.setattr(host, "run", runner)
+    spec = {"profile": "sample", "adapter": "codex", "mode": "on-demand", "context": "fixture context"}
+    host.create(row, spec)
+    assert observed[-1][1] == row["name"]
+    folder = bot_accounts.BASE / "instances" / row["instance"]
+    assert not (folder / "enrollment.json").exists()
+    assert all("start" not in cmd or "homebase-bot@" not in " ".join(cmd) for cmd, _ in observed)
+    assert "meta skuid 41666 counter drop" in (folder / "policy.nft").read_text()
+    host.network(row, "open")
+    assert "meta skuid 41666 counter drop" in (folder / "policy.nft").read_text()  # never persist an open boot policy
+    assert "meta skuid 41666 counter drop" not in (folder / "effective.nft").read_text()
+    with pytest.raises(Refused):
+        bot_accounts.validate(dict(spec, op="bot_create", generation="a"*32, command="true"))
+
+
+def test_web_owner_and_csrf(tmp_path, config):
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+    from homebase.auth import Auth
+    from homebase.bots_web import owner
+    from homebase.config import COOKIE_NAME
+    from homebase.server import DB, REQ_USER
+    db = Database(tmp_path / "web.db")
+    auth = Auth(db, config)
+    primary = auth.create_owner("first", "a-long-fixture-password")
+    secondary = auth.create_user("second", "a-long-fixture-password", admin=True)
+    app = web.Application()
+    app[DB] = db
+    req = make_mocked_request("GET", "/api/bots", headers={"Cookie": f"{COOKIE_NAME}=fixture"}, app=app)
+    req[REQ_USER] = primary
+    assert len(owner(req)) == 64
+    req[REQ_USER] = secondary
+    with pytest.raises(web.HTTPForbidden):
+        owner(req)
+    db.close()
+
+
+async def test_web_connect_and_disconnect_check_origin_owner_and_generation(env, config, monkeypatch):
+    import json
+    from dataclasses import replace
+    from aiohttp import web
+    from homebase import bots_web
+    from homebase.auth import Auth
+    from homebase.config import COOKIE_NAME
+    from homebase.server import CFG, DB, REQ_USER
+    db, _, _, call = env
+    cfg = replace(config, mcp_on=True, mcp_socket=Path("/run/homebase/mcp.sock"))
+    auth = Auth(db, cfg)
+    primary = auth.create_owner("primary", "long-fixture-password")
+    class Request(dict):
+        scheme, host = "http", "localhost"
+        headers = {"Origin": "http://localhost"}
+        cookies = {COOKIE_NAME: "session-for-test"}
+        app = {CFG: cfg, DB: db}
+        match_info = {"action": "connect"}
+        body = {"bots": [{"handle": "reviewer", "adapter": "codex"}]}
+        async def json(self):
+            return self.body
+
+    req = Request()
+    req[REQ_USER] = primary
+    monkeypatch.setattr(bots_web.approverd_client, "call", lambda path, msg, timeout: call(msg))
+    with pytest.raises(web.HTTPForbidden):
+        await bots_web.change(req)
+    req.headers["X-Bot-CSRF"] = bots_web.owner(req)
+    req.headers["Origin"] = "http://elsewhere"
+    with pytest.raises(web.HTTPForbidden):
+        await bots_web.change(req)
+    req.headers["Origin"] = "http://localhost"
+    assert (await bots_web.change(req)).status == 200
+    record, = json.loads((await bots_web.listing(req)).text)["bots"]
+    assert not {"uid", "user", "home"} & record.keys()
+    req.match_info = {"action": "disconnect"}
+    req.body = {"handle": record["handle"], "generation": record["generation"]}
+    assert (await bots_web.change(req)).status == 200
+    assert not lifecycle.list_managed(db)

@@ -180,7 +180,7 @@ async def dispatch(
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
             raise RpcError(-32602, "arguments must be an object")
-        if tool.scope not in agent.scopes:
+        if not tool.has_scope(agent):
             log.info("mcp tool %s by %s: refused (no %s scope)", name, who, tool.scope)
             text = (f"{name} needs the {tool.scope} scope, which {agent.name} does not have. "
                     f"The owner can grant it with: homebase-admin mcp-token grant {agent.name} {tool.scope}")

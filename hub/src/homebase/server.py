@@ -101,7 +101,7 @@ def materials_nav(user: User | None) -> str:
     if user.can("board"):
         links.append(("Board", "/board"))
     if user.is_admin:
-        links += [("Approvals", "/approvals"), ("Access", "/access")]
+        links += [("Approvals", "/approvals"), ("Access", "/access"), ("Bots", "/bots")]
     links += [(n.label, n.href) for n in plugins.active().nav if user.is_admin or not n.admin_only]
     return " ".join(f"<a class='materials' href='{_esc(href)}'>{_esc(label)}</a>" for label, href in links)
 
@@ -794,7 +794,13 @@ async def api_board_list(request: web.Request) -> web.Response:
 async def api_board_mentionables(request: web.Request) -> web.Response:
     """Handles the composer offers after @ (the mentions allowlist); [] when pings are off."""
     require_admin(request)
-    return web.json_response(mentionables(request.app[BOARD].mentions))
+    entries = mentionables(request.app[BOARD].mentions)
+    known = {entry["handle"] for entry in entries}
+    with request.app[DB].connect() as conn:
+        for row in conn.execute("SELECT handle FROM bot_profiles ORDER BY handle"):
+            if row[0] not in known:
+                entries.append({"handle": row[0], "label": row[0], "kind": "poll"})
+    return web.json_response(entries)
 
 
 async def api_board_post(request: web.Request) -> web.Response:
@@ -1082,6 +1088,8 @@ def make_app(config: Config | None = None) -> web.Application:
     app[BOARD] = BoardStore(db)
     app[ANNOTATIONS] = AnnotationStore(db)
     setup_chat(app, cfg, notes)
+    from homebase import bots_web
+    bots_web.routes(app)
 
     app.add_routes(
         [
