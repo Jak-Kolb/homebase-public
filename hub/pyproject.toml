@@ -21,6 +21,7 @@ dependencies = [
 ]
 
 [project.scripts]
+homebase-bot = "homebase.bot_runner:main"
 homebase = "homebase.server:main"
 homebase-admin = "homebase.admin_cli:main"
 
