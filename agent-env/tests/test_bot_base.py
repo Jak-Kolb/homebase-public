@@ -87,14 +87,35 @@ def sandbox_base(tmp_path, monkeypatch):
 def test_uninstall_stops_approverd_before_checking_managed_bots_and_allows_clean_reinstall(sandbox_base, monkeypatch):
     env = sandbox_base
     events = []
+    active_units = {"approverd.service": False}
 
     def fake_run(*argv, check=True):
         events.append(argv)
         if argv[0] in ("mkdir_instances", "mkdir_homes", "mkdir_approverd"):
             Path(argv[1]).mkdir(parents=True, exist_ok=True)
+            if argv[0] == "mkdir_approverd":
+                active_units["approverd.service"] = True
+            return SimpleNamespace(returncode=0)
+        if argv[:3] == ("systemctl", "is-active", "--quiet"):
+            return SimpleNamespace(returncode=0 if active_units.get(argv[3], False) else 3)
+        if argv[:2] == ("systemctl", "stop"):
+            active_units[argv[2]] = False
+            return SimpleNamespace(returncode=0)
+        if argv[:2] == ("systemctl", "start"):
+            active_units[argv[2]] = True
+            return SimpleNamespace(returncode=0)
+        if argv[:3] == ("systemctl", "disable", "--now"):
+            active_units[argv[3]] = False
+            return SimpleNamespace(returncode=0)
         return SimpleNamespace(returncode=0)
 
+    real_connect = sqlite3.connect
+    def traced_connect(*args, **kwargs):
+        events.append(("journal_read", active_units["approverd.service"]))
+        return real_connect(*args, **kwargs)
+
     monkeypatch.setattr(bot_base, "run", fake_run)
+    monkeypatch.setattr(bot_base.sqlite3, "connect", traced_connect)
     monkeypatch.setattr(bot_base, "plan", lambda owner: env.make_plan())
 
     # 1. Fresh install creates /etc/homebase-bots/instances.
@@ -102,23 +123,24 @@ def test_uninstall_stops_approverd_before_checking_managed_bots_and_allows_clean
     assert env.state_file.exists()
     assert (env.base_dir / "instances").is_dir()
 
-    # 2. If a managed bot exists in approverd.db, uninstall stops approverd FIRST, checks DB,
-    #    restarts approverd, and refuses without deleting files.
+    # 2. If a managed bot exists in approverd.db, uninstall stops approverd FIRST, verifies it is
+    #    inactive BEFORE reading the journal, restarts approverd, and refuses without deleting files.
     db_path = env.approverd_dir / "approverd.db"
-    with sqlite3.connect(db_path) as conn:
+    with real_connect(db_path) as conn:
         conn.execute("CREATE TABLE managed_bots (generation TEXT PRIMARY KEY)")
         conn.execute("INSERT INTO managed_bots VALUES ('a')")
     events.clear()
     with pytest.raises(ValueError, match="Disconnect managed bots"):
         bot_base.uninstall(json.loads(env.state_file.read_text()))
     stop_idx = events.index(("systemctl", "stop", "approverd.service"))
+    read_idx = events.index(("journal_read", False))  # approverd observed inactive at journal read time
     start_idx = events.index(("systemctl", "start", "approverd.service"))
-    assert stop_idx < start_idx
+    assert stop_idx < read_idx < start_idx
     assert (env.base_dir / "base.toml").is_file()
 
     # 3. Once managed_bots is empty, uninstall removes /etc/homebase-bots/instances AND /etc/homebase-bots,
     #    so a subsequent install succeeds cleanly.
-    with sqlite3.connect(db_path) as conn:
+    with real_connect(db_path) as conn:
         conn.execute("DELETE FROM managed_bots")
     events.clear()
     bot_base.uninstall(json.loads(env.state_file.read_text()))
@@ -131,12 +153,79 @@ def test_uninstall_stops_approverd_before_checking_managed_bots_and_allows_clean
     assert json.loads(env.state_file.read_text())["ready"] is True
 
 
+def test_normal_uninstall_refuses_when_approverd_stop_fails_or_stays_active(sandbox_base, monkeypatch):
+    env = sandbox_base
+    journal_opened = []
+
+    def install_run(*argv, check=True):
+        if argv[0] in ("mkdir_instances", "mkdir_homes", "mkdir_approverd"):
+            Path(argv[1]).mkdir(parents=True, exist_ok=True)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(bot_base, "run", install_run)
+    bot_base.install(env.make_plan(), env.owner)
+    db_path = env.approverd_dir / "approverd.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE managed_bots (generation TEXT PRIMARY KEY)")
+
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(bot_base.sqlite3, "connect", lambda *a, **kw: (journal_opened.append(True), real_connect(*a, **kw))[1])
+
+    # Case A: systemctl stop returns non-zero -> must abort before reading journal or deleting files.
+    def fail_stop(*argv, check=True):
+        if argv[:2] == ("systemctl", "stop"):
+            return SimpleNamespace(returncode=1)
+        if argv[:3] == ("systemctl", "is-active", "--quiet"):
+            return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(bot_base, "run", fail_stop)
+    with pytest.raises(ValueError, match="Could not stop approverd.service"):
+        bot_base.uninstall(json.loads(env.state_file.read_text()))
+    assert not journal_opened and (env.base_dir / "base.toml").is_file()
+
+    # Case B: systemctl stop returns 0, but is-active still reports active -> must abort.
+    def still_active(*argv, check=True):
+        if argv[:3] == ("systemctl", "is-active", "--quiet"):
+            return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(bot_base, "run", still_active)
+    with pytest.raises(ValueError, match="still active"):
+        bot_base.uninstall(json.loads(env.state_file.read_text()))
+    assert not journal_opened and (env.base_dir / "base.toml").is_file()
+
+
+def test_bot_accounts_synchronizes_with_base_directory_lock(tmp_path, monkeypatch):
+    import fcntl
+    sys.path.insert(0, str(AGENT_ENV / "approverd"))
+    from approverd import bot_accounts
+    from approverd.core import Config, Refused, Service
+
+    lock_dir = tmp_path / "base-state"
+    lock_dir.mkdir()
+    monkeypatch.setattr(bot_accounts, "STATE_DIR", lock_dir)
+    svc = Service(Config(tmp_path / "ad", tmp_path / "a.sock", 1000, "owner", {}), {}, None)
+    try:
+        fd = os.open(lock_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with pytest.raises(Refused, match="in progress"):
+                bot_accounts.operation(svc, 1000, {"op": "bot_remove", "generation": "a" * 32})
+        finally:
+            os.close(fd)
+    finally:
+        svc.db.close()
+
+
 def test_failed_install_rollback_tolerates_unloaded_systemd_units(sandbox_base, monkeypatch):
     env = sandbox_base
 
     def fake_run(*argv, check=True):
         if argv[0] == "mkdir_homes":
             raise subprocess.CalledProcessError(1, argv)
+        if argv[:3] == ("systemctl", "is-active", "--quiet"):
+            return SimpleNamespace(returncode=3)
         if argv[:2] == ("systemctl", "disable"):
             if check:
                 raise subprocess.CalledProcessError(1, argv)

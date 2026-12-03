@@ -283,6 +283,10 @@ def prepare(base, owner):
             "join": gid not in os.getgrouplist(owner, pwd.getpwnam(owner).pw_gid)}
 
 
+def _is_active(unit):
+    return run("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0
+
+
 def uninstall(state, *, rollback=False):
     # Verify files first before touching any service so edited-file refusal is non-destructive.
     for name, sha in state["files"].items():
@@ -290,13 +294,16 @@ def uninstall(state, *, rollback=False):
         if os.path.lexists(file):
             if file.is_symlink() or not file.is_file() or digest(file.read_bytes()) != sha:
                 raise ValueError(f"Preserve the edited installation file before uninstall: {name}")
-    # Stop approverd BEFORE checking managed_bots to close the TOCTOU window with concurrent bot_create.
+    # Quiesce approverd BEFORE checking managed_bots and verify it actually stopped.
     approverd_unit = SYSTEMD_DIR / "approverd.service"
     approverd_was_active = False
     if approverd_unit.exists():
-        if not rollback:
-            approverd_was_active = run("systemctl", "is-active", "--quiet", "approverd.service", check=False).returncode == 0
-        run("systemctl", "stop", "approverd.service", check=False)
+        approverd_was_active = _is_active("approverd.service")
+        stop_res = run("systemctl", "stop", "approverd.service", check=False)
+        if not rollback and stop_res.returncode != 0:
+            raise ValueError("Could not stop approverd.service before uninstall; aborting.")
+        if _is_active("approverd.service"):
+            raise ValueError("approverd.service is still active after stop; aborting uninstall.")
     db = APPROVERD_DIR / "approverd.db"
     has_bots = False
     if db.exists():
@@ -307,12 +314,14 @@ def uninstall(state, *, rollback=False):
     if not has_bots and instances.is_dir() and any(instances.iterdir()):
         has_bots = True
     if has_bots:
-        if approverd_was_active:
+        if approverd_was_active and not rollback:
             run("systemctl", "start", "approverd.service", check=False)
         raise ValueError("Disconnect managed bots before removing the base.")
     for unit in UNITS:
         if (SYSTEMD_DIR / unit).exists():
             run("systemctl", "disable", "--now", unit, check=not rollback)
+            if _is_active(unit):
+                raise ValueError(f"{unit} remained active during uninstall; aborting.")
     for name in state["users"]:
         try:
             entry = pwd.getpwnam(name)

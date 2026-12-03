@@ -1,6 +1,8 @@
 """Owner-only lifecycle of kit-created local bots. The root journal owns every identifier."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import grp
 import hashlib
 import json
@@ -18,6 +20,7 @@ from pathlib import Path
 from approverd.core import Refused
 
 BASE = Path("/etc/homebase-bots")
+STATE_DIR = Path("/var/lib/homebase-bots")
 HOMES = Path("/var/lib/homebase-bots/homes")
 RUNNER = "/usr/local/libexec/homebase-bot.py"
 ADAPTERS = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "antigravity": "GEMINI.md", "grok": "AGENT.md"}
@@ -276,12 +279,34 @@ def audit_entries(conn, limit=50):
     return [dict(r) for r in conn.execute("SELECT * FROM bot_audit ORDER BY id DESC LIMIT ?", (int(limit),))]
 
 
+@contextlib.contextmanager
+def _base_lock():
+    """Synchronize bot account mutations with bot_base.py's directory lock on STATE_DIR."""
+    if not STATE_DIR.is_dir() or STATE_DIR.is_symlink():
+        yield
+        return
+    fd = os.open(STATE_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("Sandbox base installation or removal is in progress; retry shortly.") from None
+        yield
+    finally:
+        os.close(fd)
+
+
 def operation(svc, caller, req, host=None):
     if not svc.is_jak(caller):
         raise Refused("Only the local setup owner may manage bot accounts.")
     generation = req.get("generation")
     if not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation):
         raise Refused("Invalid enrollment generation.")
+    with _base_lock():
+        return _operation_locked(svc, caller, req, generation, host)
+
+
+def _operation_locked(svc, caller, req, generation, host=None):
     conn = svc.db
     schema(conn)
     row = conn.execute("SELECT * FROM managed_bots WHERE generation=?", (generation,)).fetchone()
