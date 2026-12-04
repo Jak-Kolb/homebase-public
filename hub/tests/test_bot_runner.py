@@ -38,7 +38,10 @@ def test_child_argv_per_adapter_and_mcp_socket_override():
     ]
 
     # Antigravity (agy) stays alive in a tmux PTY with plain `agy` and inherits socket env vars.
-    assert runner.child_argv("antigravity", socket_path="/run/study-hub/rehearsal.sock") == ["agy"]
+    agy = runner.child_argv("antigravity", socket_path="/run/study-hub/rehearsal.sock")
+    assert agy[:2] == ["agy", "--settings"] and len(agy) == 3
+    assert json.loads(agy[2]) == {"permissions": {"allow": [
+        f"mcp(homebase/{tool})" for tool in runner.AGY_TOOLS]}}
     assert runner.child_argv("claude", socket_path="/run/study-hub/mcp.sock") == ["claude"]
     assert runner.child_argv("grok", socket_path="/run/homebase/mcp.sock") == ["grok"]
 
@@ -190,6 +193,7 @@ def test_child_entrypoint_passes_validated_argv_and_env_to_cli(tmp_path):
     done_agy = subprocess.run(
         [sys.executable, "-I", str(runner_file), "--child", "antigravity", str(status_agy)],
         env=base_env,
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         check=False,
@@ -197,7 +201,10 @@ def test_child_entrypoint_passes_validated_argv_and_env_to_cli(tmp_path):
     assert done_agy.returncode == 0
     assert status_agy.read_text() == "0"
     got_agy = json.loads(capture.read_text())
-    assert got_agy["argv"][1:] == []
+    assert got_agy["argv"][1] == "--settings" and len(got_agy["argv"]) == 3
+    settings = json.loads(got_agy["argv"][2])
+    assert "mcp(studyhub-notes/receive_channel)" in settings["permissions"]["allow"]
+    assert settings["trustedWorkspaces"] == [str(tmp_path)]
     assert got_agy["studyhub"] == "/run/study-hub/rehearsal.sock"
     assert got_agy["homebase"] == "/run/study-hub/rehearsal.sock"
 
@@ -229,3 +236,43 @@ def test_command_enforces_account_and_returns_argv(monkeypatch):
         "-c",
         'mcp_servers.homebase.env.HOMEBASE_MCP_SOCKET="/run/homebase/mcp.sock"',
     ]
+
+
+def test_pending_reports_paused_mailbox(monkeypatch):
+    replies = {
+        "tools/list": {"tools": [{"name": "check_notifications"}, {"name": "receive_channel"}]},
+        "check_notifications": {"content": [{"text": json.dumps({"thread_ids": [7]})}]},
+        "receive_channel": {"isError": True, "content": [{"text": runner.PAUSED}]},
+    }
+
+    class Conn:
+        def __init__(self, host):
+            self.sock = None
+        def request(self, method, path, body, headers):
+            msg = json.loads(body)
+            self.key = msg["params"].get("name") or msg["method"]
+        def getresponse(self):
+            payload = json.dumps({"result": replies[self.key]}).encode()
+            return SimpleNamespace(status=200, read=lambda n: payload)
+        def close(self):
+            pass
+
+    class Sock:
+        def __init__(self, *a):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def settimeout(self, t):
+            pass
+        def connect(self, path):
+            pass
+
+    monkeypatch.setattr(runner.http.client, "HTTPConnection", Conn)
+    monkeypatch.setattr(runner.socket, "socket", Sock)
+    assert runner.pending("/run/homebase/mcp.sock") == {"threads": [7], "messages": [], "state": "paused"}
+    replies["receive_channel"] = {"isError": True, "content": [{"text": "Something else."}]}
+    import pytest as _pytest
+    with _pytest.raises(ValueError):
+        runner.pending("/run/homebase/mcp.sock")

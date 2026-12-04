@@ -23,6 +23,11 @@ PROGRAMS = {"codex": "codex", "claude": "claude", "antigravity": "agy", "grok": 
 # - agy (1.5.23) stays alive in a tmux PTY with plain `agy` and inherits MCP socket env vars
 #   directly into stdio MCP children (--remote-control is optional and not required).
 PROGRAM_ARGS = {"codex": ("--no-daemon",), "claude": (), "antigravity": (), "grok": ()}
+# Headless and unattended agy deny MCP tools that are not allowed. Pass a session-only allowlist
+# (`--settings`, never saved) so the bot's own settings.json is left alone.
+AGY_TOOLS = ("check_notifications", "read_board", "get_post", "post_to_board", "mark_seen", "mark_done",
+             "receive_channel", "reply_on_channel")
+PAUSED = "Mailbox paused by the owner."
 DEFAULT_SOCKET_PATH = "/run/homebase/mcp.sock"
 DEFAULT_MCP_SERVER = "homebase"
 DEFAULT_SOCKET_ENV = "HOMEBASE_MCP_SOCKET"
@@ -49,7 +54,14 @@ def validate_socket_env(raw):
     return raw
 
 
-def child_argv(adapter, *, socket_path=None, mcp_server=None, socket_env=None, env=None):
+def agy_settings(server, workspace=None):
+    settings = {"permissions": {"allow": [f"mcp({server}/{tool})" for tool in AGY_TOOLS]}}
+    if workspace is not None:
+        settings["trustedWorkspaces"] = [validate_socket_path(str(workspace))]
+    return json.dumps(settings, separators=(",", ":"))
+
+
+def child_argv(adapter, *, socket_path=None, mcp_server=None, socket_env=None, env=None, workspace=None):
     """Build the fixed, validated CLI argv for a local bot adapter."""
     if adapter not in PROGRAMS:
         raise ValueError("Remote profiles have no local runner.")
@@ -60,6 +72,8 @@ def child_argv(adapter, *, socket_path=None, mcp_server=None, socket_env=None, e
     server = validate_mcp_server(server)
     env_name = validate_socket_env(env_name)
     argv = [PROGRAMS[adapter], *PROGRAM_ARGS[adapter]]
+    if adapter == "antigravity":
+        argv.extend(["--settings", agy_settings(server, workspace)])
     if sock:
         sock = validate_socket_path(sock)
         if adapter == "codex":
@@ -171,7 +185,7 @@ def register_cli(directory, meta, program):
     marker.touch(mode=0o600)
 
 
-def command(meta, continuous, *, socket_path=None, mcp_server=None, socket_env=None, env=None):
+def command(meta, continuous, *, socket_path=None, mcp_server=None, socket_env=None, env=None, workspace=None):
     adapter = meta["adapter"]
     if adapter not in PROGRAMS:
         raise ValueError("Remote profiles have no local runner.")
@@ -187,6 +201,7 @@ def command(meta, continuous, *, socket_path=None, mcp_server=None, socket_env=N
         mcp_server=mcp_server,
         socket_env=socket_env,
         env=os.environ if env is None else env,
+        workspace=workspace,
     )
 
 
@@ -211,12 +226,17 @@ def pending(socket_path):
     def call(tool):
         result = rpc("tools/call", {"name": tool, "arguments": {}})
         if result.get("isError"):
-            raise ValueError("Poll refused.")
+            raise ValueError(PAUSED if PAUSED in result["content"][0]["text"] else "Poll refused.")
         return json.loads(result["content"][0]["text"])
 
     names = {t["name"] for t in rpc("tools/list", {})["tools"]}
     threads = call("check_notifications")["thread_ids"] if "check_notifications" in names else []
-    messages = [m["id"] for m in call("receive_channel")] if "receive_channel" in names else []
+    try:
+        messages = [m["id"] for m in call("receive_channel")] if "receive_channel" in names else []
+    except ValueError as exc:
+        if str(exc) != PAUSED:
+            raise
+        return {"threads": threads, "messages": [], "state": "paused"}
     return {"threads": threads, "messages": messages, "state": "pending" if threads or messages else "idle"}
 
 
@@ -276,7 +296,7 @@ def main(argv=None):
     directory = args.directory.absolute()
     meta = _read_bundle(directory)
     child_env = build_child_env(os.environ)
-    cmd = command(meta, args.continuous, env=child_env)
+    cmd = command(meta, args.continuous, env=child_env, workspace=directory)
     with (directory / "bot.json").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.continuous or args.managed:
@@ -303,7 +323,7 @@ if __name__ == "__main__":
         if adapter is None:
             sys.exit("Unknown runner adapter.")
         child_env = build_child_env(os.environ)
-        rc = subprocess.run(child_argv(adapter, env=child_env), env=child_env).returncode
+        rc = subprocess.run(child_argv(adapter, env=child_env, workspace=os.getcwd()), env=child_env).returncode
         Path(sys.argv[3]).write_text(str(rc if rc >= 0 else 128 - rc))
         sys.exit(rc)
     sys.exit(main())
