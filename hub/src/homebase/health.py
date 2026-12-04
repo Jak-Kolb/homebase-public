@@ -119,7 +119,8 @@ def drift_rows(cfg):
 def strip(cfg, db, run=None):
     with db.connect() as conn:
         rows = unit_rows(configured_units(), run) + heartbeat_rows(conn) + drift_rows(cfg)
-    return {"rows": rows, "green": all(r["status"] in (OK, ROOT) for r in rows)}
+    # Warnings (e.g. a rarely used agent) are advisory; any failed row keeps the strip red.
+    return {"rows": rows, "green": not any(r["status"] == FAIL for r in rows)}
 
 
 async def api_strip(request):

@@ -107,5 +107,5 @@ async def test_strip_is_owner_only_and_green_needs_all_ok(tmp_path, config, monk
     names = [r["name"] for r in body["rows"]]
     assert "homebase.service" in names and "nftables guard" in names
     assert all(r["status"] in ("ok", "needs root", "warn", "fail") for r in body["rows"])
-    assert body["green"] == all(r["status"] in ("ok", "needs root") for r in body["rows"])
+    assert body["green"] == (not any(r["status"] == "fail" for r in body["rows"]))
     db.close()

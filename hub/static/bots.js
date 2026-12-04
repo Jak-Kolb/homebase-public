@@ -59,7 +59,9 @@ async function health() {
     const response = await fetch("/api/health/strip");
     if (!response.ok) throw Error("Health is shown to the setup owner.");
     const result = await response.json();
-    summary.textContent = result.green ? "All green." : "Something needs attention.";
+    const warnings = result.rows.filter(row => row.status === "warn").length;
+    summary.textContent = !result.green ? "Something failed. See the red rows."
+      : warnings ? `No failures (${warnings} warning${warnings === 1 ? "" : "s"}).` : "All green.";
     list.replaceChildren(...result.rows.map(row => {
       const item = document.createElement("li");
       item.textContent = `[${row.status}] ${row.kind} ${row.name}: ${row.message}`;
