@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import pwd
+import re
 import socket
 import subprocess
 import sys
@@ -17,6 +18,76 @@ from pathlib import Path
 CONTEXT_FILES = {"codex": "AGENTS.md", "claude": "CLAUDE.md", "antigravity": "GEMINI.md",
                  "grok": "AGENT.md", "remote": None}
 PROGRAMS = {"codex": "codex", "claude": "claude", "antigravity": "agy", "grok": "grok"}
+# Fixed, validated per-adapter flags for a supervised tmux PTY session:
+# - codex exits immediately without --no-daemon.
+# - agy (1.5.23) stays alive in a tmux PTY with plain `agy` and inherits MCP socket env vars
+#   directly into stdio MCP children (--remote-control is optional and not required).
+PROGRAM_ARGS = {"codex": ("--no-daemon",), "claude": (), "antigravity": (), "grok": ()}
+DEFAULT_SOCKET_PATH = "/run/homebase/mcp.sock"
+DEFAULT_MCP_SERVER = "homebase"
+DEFAULT_SOCKET_ENV = "HOMEBASE_MCP_SOCKET"
+_SOCKET_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
+_MCP_SERVER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_SOCKET_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+
+
+def validate_socket_path(raw):
+    if not isinstance(raw, str) or not _SOCKET_PATH_RE.fullmatch(raw) or ".." in Path(raw).parts:
+        raise ValueError("Invalid MCP socket path.")
+    return raw
+
+
+def validate_mcp_server(raw):
+    if not isinstance(raw, str) or not _MCP_SERVER_RE.fullmatch(raw):
+        raise ValueError("Invalid MCP server name.")
+    return raw
+
+
+def validate_socket_env(raw):
+    if not isinstance(raw, str) or not _SOCKET_ENV_RE.fullmatch(raw):
+        raise ValueError("Invalid MCP socket environment variable name.")
+    return raw
+
+
+def child_argv(adapter, *, socket_path=None, mcp_server=None, socket_env=None, env=None):
+    """Build the fixed, validated CLI argv for a local bot adapter."""
+    if adapter not in PROGRAMS:
+        raise ValueError("Remote profiles have no local runner.")
+    source = env if env is not None else {}
+    sock = socket_path if socket_path is not None else source.get("HOMEBASE_MCP_SOCKET", "")
+    server = mcp_server if mcp_server is not None else (source.get("HOMEBASE_MCP_SERVER") or DEFAULT_MCP_SERVER)
+    env_name = socket_env if socket_env is not None else (source.get("HOMEBASE_MCP_SOCKET_ENV") or DEFAULT_SOCKET_ENV)
+    server = validate_mcp_server(server)
+    env_name = validate_socket_env(env_name)
+    argv = [PROGRAMS[adapter], *PROGRAM_ARGS[adapter]]
+    if sock:
+        sock = validate_socket_path(sock)
+        if adapter == "codex":
+            argv.extend(["-c", f'mcp_servers.{server}.env.{env_name}="{sock}"'])
+    return argv
+
+
+def build_child_env(environ):
+    """Prepare the child CLI environment, propagating validated MCP socket overrides without TMUX."""
+    env = {k: v for k, v in environ.items() if k != "TMUX"}
+    env_name = validate_socket_env(env.get("HOMEBASE_MCP_SOCKET_ENV") or DEFAULT_SOCKET_ENV)
+    if env.get("HOMEBASE_MCP_SERVER"):
+        validate_mcp_server(env["HOMEBASE_MCP_SERVER"])
+    sock = env.get("HOMEBASE_MCP_SOCKET") or env.get(env_name) or ""
+    if sock:
+        sock = validate_socket_path(sock)
+        env["HOMEBASE_MCP_SOCKET"] = sock
+        env[env_name] = sock
+    return env
+
+
+def _resolve_child_adapter(raw):
+    if raw in PROGRAMS:
+        return raw
+    for adapter, prog in PROGRAMS.items():
+        if raw == prog:
+            return adapter
+    return None
 
 
 def _read_bundle(directory):
@@ -100,7 +171,7 @@ def register_cli(directory, meta, program):
     marker.touch(mode=0o600)
 
 
-def command(meta, continuous):
+def command(meta, continuous, *, socket_path=None, mcp_server=None, socket_env=None, env=None):
     adapter = meta["adapter"]
     if adapter not in PROGRAMS:
         raise ValueError("Remote profiles have no local runner.")
@@ -110,7 +181,13 @@ def command(meta, continuous):
     if continuous and (meta["mode"] != "always-on" or meta["uid"] != uid or
                        not pwd.getpwuid(uid).pw_name.startswith("agent-")):
         raise ValueError("Continuous operation requires its enrolled sandbox account.")
-    return PROGRAMS[adapter]
+    return child_argv(
+        adapter,
+        socket_path=socket_path,
+        mcp_server=mcp_server,
+        socket_env=socket_env,
+        env=os.environ if env is None else env,
+    )
 
 
 def pending(socket_path):
@@ -168,7 +245,10 @@ def monitor(client, runtime):
 
 def supervise(directory, runtime, *, continuous=True):
     """A tmux control client stays attached as long as its private session lives."""
-    program = command(_read_bundle(directory), continuous)
+    meta = _read_bundle(directory)
+    child_env = build_child_env(os.environ)
+    command(meta, continuous, env=child_env)
+    adapter = meta["adapter"]
     run_dir = Path(runtime)
     sock = run_dir / "tmux.sock"
     status = run_dir / "exit"
@@ -176,10 +256,9 @@ def supervise(directory, runtime, *, continuous=True):
     status.unlink(missing_ok=True)
     # Multi-argument tmux commands exec directly. Nothing from a mailbox goes to a terminal.
     argv = ["tmux", "-S", str(sock), "-f", "/dev/null", "-C", "new-session", "-s", "bot",
-            "-c", str(directory), sys.executable, "-I", str(Path(__file__).resolve()), "--child", program, str(status)]
+            "-c", str(directory), sys.executable, "-I", str(Path(__file__).resolve()), "--child", adapter, str(status)]
     try:
-        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                              env={k: v for k, v in os.environ.items() if k != "TMUX"}) as client:
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=child_env) as client:
             error = monitor(client, runtime)
         return int(status.read_text()) if status.is_file() else error or 1
     finally:
@@ -196,16 +275,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     directory = args.directory.absolute()
     meta = _read_bundle(directory)
-    program = command(meta, args.continuous)
+    child_env = build_child_env(os.environ)
+    cmd = command(meta, args.continuous, env=child_env)
     with (directory / "bot.json").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.continuous or args.managed:
             if meta["uid"] != os.getuid() or not pwd.getpwuid(os.getuid()).pw_name.startswith("agent-"):
                 raise ValueError("An enrolled sandbox account is required.")
             if args.managed:
-                register_cli(directory, meta, program)
+                register_cli(directory, meta, PROGRAMS[meta["adapter"]])
             return supervise(directory, os.environ["RUNTIME_DIRECTORY"], continuous=args.continuous)
-        return subprocess.run([program], cwd=directory).returncode
+        return subprocess.run(cmd, cwd=directory, env=child_env).returncode
 
 
 if __name__ == "__main__":
@@ -218,8 +298,12 @@ if __name__ == "__main__":
         export_bundle(home / "runner", payload, payload.pop("text"))
         install_connector(home, home / "runner", payload["adapter"])
         sys.exit(0)
-    if sys.argv[1:2] == ["--child"] and len(sys.argv) == 4 and sys.argv[2] in PROGRAMS.values():
-        rc = subprocess.run([sys.argv[2]]).returncode
+    if sys.argv[1:2] == ["--child"] and len(sys.argv) == 4:
+        adapter = _resolve_child_adapter(sys.argv[2])
+        if adapter is None:
+            sys.exit("Unknown runner adapter.")
+        child_env = build_child_env(os.environ)
+        rc = subprocess.run(child_argv(adapter, env=child_env), env=child_env).returncode
         Path(sys.argv[3]).write_text(str(rc if rc >= 0 else 128 - rc))
         sys.exit(rc)
     sys.exit(main())

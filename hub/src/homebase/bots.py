@@ -157,6 +157,10 @@ def main(argv=None):
     unit = sub.add_parser("unit", help="print the proposed system unit for an existing sandbox")
     unit.add_argument("profile")
     unit.add_argument("sandbox_config", type=Path)
+    unit.add_argument("--socket", default="/run/homebase/mcp.sock", help="hub Unix socket path")
+    unit.add_argument("--mcp-server", default="homebase", help="MCP server entry name")
+    unit.add_argument("--socket-env", default="HOMEBASE_MCP_SOCKET", help="MCP bridge socket env var")
+    unit.add_argument("--executable", default="/usr/local/libexec/homebase-bot.py", help="readable runner path")
     sub.add_parser("uninstall-bundle").add_argument("directory", type=Path)
     args = parser.parse_args(argv)
     if args.action == "uninstall-bundle":
@@ -209,7 +213,16 @@ def main(argv=None):
                 approverd_client.call(cfg.approverd_socket, req)
                 return 0
             if args.action == "unit":
-                print(service_unit(row, tomllib.loads(args.sandbox_config.read_text())))
+                print(
+                    service_unit(
+                        row,
+                        tomllib.loads(args.sandbox_config.read_text()),
+                        executable=args.executable,
+                        socket_path=args.socket,
+                        mcp_server=args.mcp_server,
+                        socket_env=args.socket_env,
+                    )
+                )
                 return 0
             agent = api_tokens.load_agent(db, args.profile)
             rules = owner_instructions(cfg) if row["adapter"] != "remote" else ""
@@ -219,10 +232,26 @@ def main(argv=None):
     return 0
 
 
-def service_unit(row, config, *, firewall="homebase-agents-firewall", proxy_service="homebase-egress-proxy",
-                 table="homebase_agents", executable="/usr/local/bin/homebase-bot", socket_path="/run/homebase/mcp.sock"):
-    """Render an uninstalled system unit against the sandbox installer's versioned inputs."""
-    import re
+def service_unit(
+    row,
+    config,
+    *,
+    firewall="homebase-agents-firewall",
+    proxy_service="homebase-egress-proxy",
+    table="homebase_agents",
+    chain="guard",
+    executable="/usr/local/libexec/homebase-bot.py",
+    socket_path="/run/homebase/mcp.sock",
+    mcp_server="homebase",
+    socket_env="HOMEBASE_MCP_SOCKET",
+):
+    """Render an uninstalled system unit against the sandbox installer's versioned inputs.
+
+    Requires the firewall service (`firewall`.service) to create nftables `table inet <table>`
+    containing `chain <chain>` (default: `homebase-agents-firewall.service` -> `inet homebase_agents guard`;
+    on pre-existing hosts using `agents-firewall.service`, pass `firewall="agents-firewall", table="agents"`).
+    """
+    from homebase.bot_runner import validate_mcp_server, validate_socket_env, validate_socket_path
 
     matches = [a for a in config.get("agents", []) if a["uid"] == row["uid"]]
     if row["mode"] != "always-on" or len(matches) != 1 or not config.get("approverd", {}).get("enabled"):
@@ -231,7 +260,31 @@ def service_unit(row, config, *, firewall="homebase-agents-firewall", proxy_serv
     name, port = agent["name"], agent["proxy_port"]
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,25}", name) or type(port) is not int or not 1024 <= port < 20000:
         raise ValueError("Invalid sandbox name or proxy port.")
+    for label, value in (("firewall", firewall), ("proxy_service", proxy_service)):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}", value):
+            raise ValueError(f"Invalid systemd unit name for {label}.")
+    for label, value in (("table", table), ("chain", chain)):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", value):
+            raise ValueError(f"Invalid nftables identifier for {label}.")
+    if not isinstance(executable, str) or not re.fullmatch(r"/[A-Za-z0-9._/-]+", executable) or ".." in Path(executable).parts:
+        raise ValueError("Invalid runner executable path.")
+    socket_path = validate_socket_path(socket_path)
+    mcp_server = validate_mcp_server(mcp_server)
+    socket_env = validate_socket_env(socket_env)
+
     proxy = f"http://127.0.0.1:{port}"
+    exec_cmd = f"/usr/bin/python3 -I {executable}" if executable.endswith(".py") else executable
+    env_lines = [
+        f"Environment=PATH=/home/agent-{name}/.local/bin:/usr/local/bin:/usr/bin:/bin",
+        f"Environment=HTTP_PROXY={proxy} HTTPS_PROXY={proxy} http_proxy={proxy} https_proxy={proxy}",
+        "Environment=NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1",
+        f"Environment=HOMEBASE_MCP_SOCKET={socket_path}",
+    ]
+    if socket_env != "HOMEBASE_MCP_SOCKET":
+        env_lines.append(f"Environment={socket_env}={socket_path}")
+    env_lines.append(f"Environment=HOMEBASE_MCP_SERVER={mcp_server}")
+    env_lines.append(f"Environment=HOMEBASE_MCP_SOCKET_ENV={socket_env}")
+    env_block = "\n".join(env_lines)
     return f"""[Unit]
 Description=Homebase bot {row['handle']}
 BindsTo={firewall}.service {proxy_service}.service approverd.service agent-guard-expire.timer
@@ -247,12 +300,9 @@ RuntimeDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
-Environment=PATH=/home/agent-{name}/.local/bin:/usr/local/bin:/usr/bin:/bin
-Environment=HTTP_PROXY={proxy} HTTPS_PROXY={proxy} http_proxy={proxy} https_proxy={proxy}
-Environment=NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1
-Environment=HOMEBASE_MCP_SOCKET={socket_path}
-ExecStartPre=+/usr/sbin/nft list chain inet {table} guard
-ExecStart={executable} --continuous /home/agent-{name}/.local/share/homebase/runner
+{env_block}
+ExecStartPre=+/usr/sbin/nft list chain inet {table} {chain}
+ExecStart={exec_cmd} --continuous /home/agent-{name}/.local/share/homebase/runner
 Restart=on-failure
 RestartSec=10s
 KillMode=control-group
