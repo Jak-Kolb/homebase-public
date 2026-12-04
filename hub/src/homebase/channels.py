@@ -29,12 +29,27 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS channel_reads (
         target TEXT NOT NULL, id INTEGER NOT NULL, reader TEXT NOT NULL REFERENCES bot_profiles(profile) ON DELETE CASCADE, seq INTEGER NOT NULL,
         PRIMARY KEY(target,id,reader), FOREIGN KEY(target,id) REFERENCES channel_messages(target,id) ON DELETE CASCADE)""",
+    """CREATE TABLE IF NOT EXISTS channel_pauses (
+        target TEXT PRIMARY KEY REFERENCES bot_profiles(profile) ON DELETE CASCADE, since INTEGER NOT NULL)""",
 )
+PAUSED = "Mailbox paused by the owner."
 
 
 def install(conn):
     for statement in SCHEMA:
         conn.execute(statement)
+
+
+def is_paused(conn, target):
+    return conn.execute("SELECT 1 FROM channel_pauses WHERE target=?", (target,)).fetchone() is not None
+
+
+def set_paused(conn, target, paused):
+    """Owner control for one mailbox. Queued messages, replies and read positions are kept."""
+    if paused:
+        conn.execute("INSERT INTO channel_pauses VALUES(?,?) ON CONFLICT(target) DO NOTHING", (target, int(time.time())))
+    else:
+        conn.execute("DELETE FROM channel_pauses WHERE target=?", (target,))
 
 
 def clean(value):
@@ -69,6 +84,8 @@ def enqueue(conn, target, who, args, *, legacy=False):
             if old["text"] != text:
                 raise ValueError("Request ID already used with different text.")
             return f"Queued message #{old['id']}."
+    if is_paused(conn, target):
+        raise ValueError(PAUSED + " Retry later with the same request_id.")
     now = int(time.time())
     conn.execute("""DELETE FROM channel_messages AS m WHERE target=? AND closed < ? AND NOT EXISTS (
                     SELECT 1 FROM bot_senders s JOIN channel_replies r ON r.target=s.target AND r.id=m.id
@@ -138,6 +155,8 @@ def handle(action, ctx, args, *, legacy=False):
     who = agent_name(ctx.caller)
     try:
         with ctx.board.db.transaction() as conn:
+            if action in {"receive_channel", "reply_on_channel"} and is_paused(conn, who):
+                raise ValueError(PAUSED)
             if action == "receive_channel":
                 return receive(conn, who, args), False
             if action == "reply_on_channel":

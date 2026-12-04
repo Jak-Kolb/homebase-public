@@ -131,3 +131,30 @@ def test_channel_scopes_are_isolated_across_configs_and_excluded_from_grant_all(
             api_tokens.set_scopes(db, "generalist", [channels.SEND], granted=True)
     finally:
         db.close()
+
+
+async def test_owner_pause_holds_one_mailbox_and_keeps_others(mailbox, capsys):
+    db, app, call, cfg = mailbox
+    rows = [{"handle": "other", "profile": "other", "adapter": "codex", "senders": ["writer"]}]
+    bots.apply(db, {"schema": 1, "bots": rows})
+    api_tokens.set_scopes(db, "other", [channels.REPLY], granted=True)
+    first = {"bot": "worker", "text": "before pause", "request_id": "p-1"}
+    assert (await call("writer", "message_bot", **first)) == ("Queued message #1.", False)
+    assert bots.main(["--database", str(cfg.db_path), "mailbox", "worker", "pause"]) == 0
+    assert "@worker mailbox paused" in capsys.readouterr().out
+    # Sends to the paused bot are refused (retry-safe); a retry of an already queued request still dedupes.
+    text, err = await call("writer", "message_bot", bot="worker", text="during pause", request_id="p-2")
+    assert err and "paused" in text and "request_id" in text
+    assert (await call("writer", "message_bot", **first)) == ("Queued message #1.", False)
+    # The paused bot can neither pull nor answer; its queue is kept.
+    assert (await call("worker", "receive_channel"))[1]
+    assert (await call("worker", "reply_on_channel", id=1, text="nope"))[1]
+    # Other mailboxes are unaffected.
+    assert (await call("writer", "message_bot", bot="other", text="hi", request_id="o-1")) == ("Queued message #1.", False)
+    assert json.loads((await call("other", "receive_channel"))[0])[0]["id"] == 1
+    assert bots.main(["--database", str(cfg.db_path), "mailbox", "worker", "status"]) == 0
+    assert "paused" in capsys.readouterr().out
+    assert bots.main(["--database", str(cfg.db_path), "mailbox", "worker", "resume"]) == 0
+    assert "@worker mailbox open" in capsys.readouterr().out
+    assert [m["id"] for m in json.loads((await call("worker", "receive_channel"))[0])] == [1]
+    assert (await call("writer", "message_bot", bot="worker", text="during pause", request_id="p-2")) == ("Queued message #2.", False)

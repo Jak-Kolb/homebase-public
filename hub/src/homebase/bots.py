@@ -161,6 +161,9 @@ def main(argv=None):
     unit.add_argument("--mcp-server", default="homebase", help="MCP server entry name")
     unit.add_argument("--socket-env", default="HOMEBASE_MCP_SOCKET", help="MCP bridge socket env var")
     unit.add_argument("--executable", default="/usr/local/libexec/homebase-bot.py", help="readable runner path")
+    mailbox = sub.add_parser("mailbox", help="pause or resume one bot's channel mailbox")
+    mailbox.add_argument("profile")
+    mailbox.add_argument("choice", choices=("status", "pause", "resume"))
     sub.add_parser("uninstall-bundle").add_argument("directory", type=Path)
     args = parser.parse_args(argv)
     if args.action == "uninstall-bundle":
@@ -187,6 +190,15 @@ def main(argv=None):
             row = profile(db, args.profile)
             if row is None:
                 raise ValueError("Unknown bot profile.")
+            if args.action == "mailbox":
+                from homebase import channels
+                with db.transaction() as conn:
+                    channels.install(conn)
+                    if args.choice != "status":
+                        channels.set_paused(conn, row["profile"], args.choice == "pause")
+                    state = "paused" if channels.is_paused(conn, row["profile"]) else "open"
+                print(f"@{row['handle']} mailbox {state}")
+                return 0
             if args.action == "network":
                 from getpass import getpass
                 from homebase import approverd_client, bot_lifecycle
