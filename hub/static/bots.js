@@ -52,3 +52,22 @@ form.onsubmit = async event => {
   await change("connect", {bots: [Object.fromEntries(new FormData(form))]});
 };
 refresh().catch(error => { statusLine.textContent = error.message; });
+async function health() {
+  const summary = document.getElementById("health-summary");
+  const list = document.getElementById("health-rows");
+  try {
+    const response = await fetch("/api/health/strip");
+    if (!response.ok) throw Error("Health is shown to the setup owner.");
+    const result = await response.json();
+    summary.textContent = result.green ? "All green." : "Something needs attention.";
+    list.replaceChildren(...result.rows.map(row => {
+      const item = document.createElement("li");
+      item.textContent = `[${row.status}] ${row.kind} ${row.name}: ${row.message}`;
+      return item;
+    }));
+  } catch (error) {
+    summary.textContent = error.message;
+  }
+}
+health();
+setInterval(health, 60000);

@@ -50,6 +50,8 @@ A cloud model sends the passages from your notes that it is given to that provid
 | `HOMEBASE_BOARD_RATE_PER_MIN` | `60` | Posts per agent token per minute |
 | `HOMEBASE_MENTIONS_CONFIG` | none | `mentions.toml`: signed webhook for @mentions, handles, groups, labels |
 | `HOMEBASE_MENTIONS_DISABLED` | off | `1` stops mention webhooks |
+| `HOMEBASE_HEALTH_UNITS` | `homebase.service` | Units and timers on the owner's health strip (Bots page), comma-separated; prefix system units with `system:` |
+| `HOMEBASE_HEALTH_STALE_HOURS` | `24` | An agent with no MCP activity for longer shows as a warning on the strip |
 
 ## Plugins
 

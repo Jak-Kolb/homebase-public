@@ -1091,6 +1091,8 @@ def make_app(config: Config | None = None) -> web.Application:
     setup_chat(app, cfg, notes)
     from homebase import bots_web
     bots_web.routes(app)
+    from homebase import health
+    health.routes(app)
 
     app.add_routes(
         [
