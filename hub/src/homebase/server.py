@@ -59,6 +59,7 @@ BOARD = web.AppKey("board", BoardStore)
 ANNOTATIONS = web.AppKey("annotations", AnnotationStore)
 REQ_USER = web.RequestKey("user", User | None)
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
+HELP_LINK = "<a href='/help'>Help / Tutorials</a>"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_NOTE_TEXT_BYTES = 4 * 1024 * 1024
 def current_user(request: web.Request) -> User | None:
@@ -188,11 +189,46 @@ def html_page(template: str) -> str:
     return version_static((STATIC_DIR / template).read_text(encoding="utf-8"))
 
 
-def render(template: str, **ctx: str) -> str:
+def settings_menu(user: User) -> str:
+    return render("settings.html", help_link=HELP_LINK if user.is_admin else "")
+
+
+def render(template: str, *, user: User | None = None, **ctx: str) -> str:
     text = html_page(template)
+    if user is not None and "{{settings}}" in text:
+        text = text.replace("{{settings}}", settings_menu(user))
     for key, value in ctx.items():
         text = text.replace("{{" + key + "}}", value)
     return text
+
+
+def add_tool_settings(request: web.Request, response: web.StreamResponse) -> None:
+    """Give hosted tool pages access to Help without loading the hub's global stylesheet."""
+    user = current_user(request)
+    if (user is None or not user.is_admin or not request.path.startswith("/t/")
+            or request.method not in ("GET", "HEAD") or not isinstance(response, web.Response)
+            or response.status != 200 or response.content_type != "text/html"
+            or not isinstance(response.body, bytes) or "Content-Encoding" in response.headers):
+        return
+    try:
+        html = response.text
+    except (UnicodeError, LookupError):
+        return
+    if not html or HELP_LINK in html:
+        return
+    lower = html.lower()
+    if "<body" not in lower and "<!doctype html" not in lower and request.path.rstrip("/").count("/") != 2:
+        return  # an HTML fragment returned by an adapter, rather than a tool page
+    menu = version_static(
+        '<link rel="stylesheet" href="/static/tool_settings.css">'
+        '<details class="homebase-tool-settings"><summary>Settings</summary>' + HELP_LINK + "</details>"
+    )
+    closing = lower.rfind("</body>")
+    at = closing if closing >= 0 else len(html)
+    response.text = html[:at] + menu + html[at:]
+    for header in ("Content-Length", "ETag", "Last-Modified"):
+        response.headers.pop(header, None)
+    response.headers["Cache-Control"] = "no-store"
 
 
 # --------------------------------------------------------------------------- pages
@@ -251,7 +287,7 @@ def update_notice(request: web.Request, user: User) -> str:
 
 
 async def page_help(request: web.Request) -> web.Response:
-    require_admin(request)
+    user = require_admin(request)
     cfg = request.app[CFG]
     if get_tool(request.app[TOOLS], EXAMPLE_QUIZ_ID):
         quiz = f"<a href='/t/{EXAMPLE_QUIZ_ID}/'>Open the example quiz</a>"
@@ -263,7 +299,7 @@ async def page_help(request: web.Request) -> web.Response:
     if samples_dir(cfg).is_dir() and not request.app[NOTES].notes():
         samples = ("<button type='button' class='secondary' id='addSamples'>Add sample materials</button>"
                    "<p id='sampleMaterialsStatus' class='status' role='status'></p>")
-    return web.Response(text=render("help.html", quiz=quiz, samples=samples), content_type="text/html")
+    return web.Response(text=render("help.html", user=user, quiz=quiz, samples=samples), content_type="text/html")
 
 
 async def download_agent_instructions(request: web.Request) -> web.Response:
@@ -360,9 +396,9 @@ async def page_home(request: web.Request) -> web.StreamResponse:
         cards.append(f"<p class='empty'>{empty}</p>")
     body = render(
         "home.html",
+        user=user,
         username=_esc(user.username),
         admin=" <span class='pill'>admin</span>" if user.is_admin else "",
-        help_link="<a href='/help'>Help / Tutorials</a>" if user.is_admin else "",
         materials=materials_nav(user),
         cards="\n".join(cards),
         firstrun=update_notice(request, user) + first_run_card(request, user),
@@ -611,6 +647,7 @@ async def page_notes(request: web.Request) -> web.StreamResponse:
     return web.Response(
         text=render(
             "notes.html",
+            user=user,
             username=_esc(user.username),
             materials=materials_nav(user),
             role_pill="" if reader else "<span class=\"pill\">admin</span>",
@@ -876,7 +913,7 @@ async def page_board(request: web.Request) -> web.StreamResponse:
     if not user.can("board"):
         raise web.HTTPForbidden(text="The agent board is open to the admin and to accounts given Board access.")
     return web.Response(
-        text=render("board.html", username=_esc(user.username), materials=materials_nav(user),
+        text=render("board.html", user=user, username=_esc(user.username), materials=materials_nav(user),
                     can_edit="true" if user.is_admin else "false"),
         content_type="text/html",
     )
@@ -1023,7 +1060,7 @@ async def page_access(request: web.Request) -> web.StreamResponse:
     if not user.is_admin:
         raise web.HTTPForbidden(text="The Access page is open to the admin account only.")
     return web.Response(
-        text=render("access.html", username=_esc(user.username), materials=materials_nav(user)),
+        text=render("access.html", user=user, username=_esc(user.username), materials=materials_nav(user)),
         content_type="text/html",
     )
 
@@ -1096,6 +1133,7 @@ async def tool_page(request: web.Request) -> web.StreamResponse:
     return web.Response(
         text=render(
             "placeholder.html",
+            user=user,
             name=_esc(tool.name),
             description=_esc(tool.description or ""),
             username=_esc(user.username),
@@ -1208,6 +1246,7 @@ def make_app(config: Config | None = None) -> web.Application:
         request[REQ_USER] = auth.resolve_session(request.cookies.get(COOKIE_NAME))
         response = await handler(request)
         if not (upgrade or response.prepared):
+            add_tool_settings(request, response)
             # Static files may be cached but are revalidated (ETag/Last-Modified -> 304), so the
             # 1.7 MB pdf.js bundle isn't downloaded again on every Materials visit.
             if request.path.startswith("/static/"):

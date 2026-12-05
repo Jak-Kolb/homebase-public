@@ -13,16 +13,7 @@
   <div class="who">
     {{materials}}
     <span>{{username}}</span>{{admin}}
-    <div class="settings">
-      <button type="button" class="text" id="settingsBtn" aria-expanded="false" aria-controls="settingsMenu">Settings ▾</button>
-      <div class="settings-menu" id="settingsMenu" hidden>
-        <fieldset id="themePick"><legend>Color scheme</legend></fieldset>
-        {{help_link}}
-        <form method="post" action="/logout">
-          <button type="submit" class="text">Log out</button>
-        </form>
-      </div>
-    </div>
+    {{settings}}
   </div>
 </header>
 <main class="wrap">

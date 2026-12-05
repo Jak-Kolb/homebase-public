@@ -31,7 +31,7 @@ async def page(request):
     from homebase.server import _esc, materials_nav, render, require_admin
     owner(request)
     user = require_admin(request)
-    return web.Response(text=render("bots.html", username=_esc(user.username), materials=materials_nav(user)),
+    return web.Response(text=render("bots.html", user=user, username=_esc(user.username), materials=materials_nav(user)),
                         content_type="text/html", charset="utf-8")
 
 

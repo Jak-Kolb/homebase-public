@@ -25,7 +25,7 @@ async def page_approvals(request: web.Request) -> web.StreamResponse:
     if not user.is_admin:
         raise web.HTTPForbidden(text="Approvals are open to the admin account only.")
     return web.Response(
-        text=render("approvals.html", username=_esc(user.username), materials=materials_nav(user)),
+        text=render("approvals.html", user=user, username=_esc(user.username), materials=materials_nav(user)),
         content_type="text/html",
     )
 

@@ -52,6 +52,56 @@ async def test_help_and_first_run_are_admin_only(quiz_config, aiohttp_client, tm
     assert (await client.post("/api/tools/example-quiz/dismiss", headers={"Origin": origin_for(client)})).status == 403
 
 
+async def test_help_is_in_settings_across_hub_and_tool_pages(quiz_config, aiohttp_client):
+    client = await aiohttp_client(make_app(quiz_config))
+    assert (await signup(client, "owner", "1111")).status == 201
+    shared = ("/", "/board", "/notes", "/t/demo/", "/t/future_app/")
+    admin_only = ("/bots", "/approvals", "/access", "/help")
+    link = "href='/help'>Help / Tutorials"
+    for path in (*shared, *admin_only):
+        resp = await client.get(path)
+        assert resp.status == 200, path
+        html = await resp.text()
+        assert html.count(link) == 1, path
+        assert ('id="settingsMenu" hidden' in html or '<details class="homebase-tool-settings">' in html), path
+
+    assert (await signup(client, "guest", "2222", access=("materials", "board", "tools", "ask"))).status == 201
+    for path in shared:
+        resp = await client.get(path)
+        assert resp.status == 200 and link not in await resp.text(), path
+    for path in admin_only:
+        resp = await client.get(path)
+        assert resp.status == 403 and link not in await resp.text(), path
+
+
+async def test_tool_settings_preserve_custom_adapter_fragments(config, aiohttp_client):
+    tool = config.tools_dir / "settings_fixture"
+    tool.mkdir()
+    (tool / "tool.toml").write_text('name = "Settings fixture"\nkind = "app"\n')
+    (tool / "adapter.py").write_text(
+        "from aiohttp import web\n"
+        "def mount(app, prefix, ctx_factory):\n"
+        "    async def page(request):\n"
+        "        ctx_factory(request)\n"
+        "        return web.Response(text='<!doctype html><body>Adapter page</body>', content_type='text/html',\n"
+        "                            headers={'ETag': '\"before\"'})\n"
+        "    async def fragment(request):\n"
+        "        ctx_factory(request)\n"
+        "        return web.Response(text='<p>Fragment</p>', content_type='text/html')\n"
+        "    app.router.add_get(prefix + '/', page)\n"
+        "    app.router.add_get(prefix + '/fragment', fragment)\n"
+    )
+    client = await aiohttp_client(make_app(config))
+    assert (await signup(client, "owner", "1111")).status == 201
+    path = "/t/settings_fixture/"
+    admin_page = await client.get(path)
+    assert "Help / Tutorials</a></details></body>" in await admin_page.text()
+    assert admin_page.headers["Cache-Control"] == "no-store" and "ETag" not in admin_page.headers
+    assert await (await client.get(path + "fragment")).text() == "<p>Fragment</p>"
+    assert (await signup(client, "guest", "2222")).status == 201
+    assert await (await client.get(path)).text() == "<!doctype html><body>Adapter page</body>"
+
+
 async def test_dismissal_is_saved_for_a_new_session_and_hub_restart(quiz_config, aiohttp_client, tmp_path):
     cfg = replace(quiz_config, tools_dir=tmp_path / "empty")
     client = await aiohttp_client(make_app(cfg))
