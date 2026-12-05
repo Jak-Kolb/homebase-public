@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Check the commits a push would send, the way the maintainer's pre-push hook does.
+
+    scripts/check-push [RANGE]     (default: @{upstream}..HEAD, else origin/main..HEAD)
+
+Run it before saying work is ready to push. It refuses an AI attribution line in a commit message
+(Co-Authored-By:, "Generated with") and credential-shaped text anywhere in the commits' patches
+(added, removed and context lines) or messages. The shapes are those in hub/src/homebase/secret_scan.py.
+Each problem names the commit, the file and line, the kind of key, and only the first 6 characters
+and the length of the match, never the value. If gitleaks is installed it runs over the same range.
+Exit status 1 means fix the commits first. Test keys must be built from parts at runtime, so
+the source never looks like a real key.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import sys
+
+ATTRIBUTION = re.compile(r"^\s*(co-authored-by:|generated with\b|🤖 generated)", re.IGNORECASE | re.MULTILINE)
+SECRETS = (
+    ("homebase token", r"\b(?:hbm|shm)_[A-Za-z0-9_-]{20,}"),
+    ("GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})"),
+    ("Anthropic API key", r"\bsk-ant-[A-Za-z0-9_-]{20,}"),
+    ("OpenAI API key", r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}"),
+    ("xAI API key", r"\bxai-[A-Za-z0-9]{40,}"),
+    ("Google API key", r"\bAIza[0-9A-Za-z_-]{35}"),
+    ("AWS access key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("Slack token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    ("Hugging Face token", r"\bhf_[A-Za-z0-9]{30,}"),
+    ("private key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"),
+)
+COMPILED = [(kind, re.compile(pattern)) for kind, pattern in SECRETS]
+HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)")
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
+
+
+def default_range() -> str:
+    try:
+        git("rev-parse", "--verify", "--quiet", "@{upstream}")
+        return "@{upstream}..HEAD"
+    except subprocess.CalledProcessError:
+        return "origin/main..HEAD"
+
+
+def masked(value: str) -> str:
+    return f"{value[:6]}… ({len(value)} chars)"
+
+
+def scan_text(text: str):
+    for kind, pattern in COMPILED:
+        for match in pattern.finditer(text):
+            yield kind, match.group(0)
+
+
+def scan_commit(sha: str) -> list[str]:
+    problems = []
+    short = sha[:12]
+    message = git("log", "-1", "--format=%B", sha)
+    if ATTRIBUTION.search(message):
+        problems.append(f"{short}: AI attribution line in the message")
+    for kind, value in scan_text(message):
+        problems.append(f"{short}: commit message: looks like a {kind}: {masked(value)}")
+    path, old, new = "?", 0, 0
+    for line in git("show", "--format=", "--no-color", sha).splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else path
+            continue
+        if line.startswith("--- "):
+            path = line[6:] if line.startswith("--- a/") else path
+            continue
+        hunk = HUNK.match(line)
+        if hunk:
+            old, new = int(hunk.group(1)), int(hunk.group(2))
+            continue
+        if line.startswith("diff --git") or not line or line[0] not in " +-":
+            continue
+        where = f"{path}:{new}" if line[0] != "-" else f"{path}:{old} (removed line)"
+        for kind, value in scan_text(line[1:]):
+            problems.append(f"{short}: {where}: looks like a {kind}: {masked(value)}")
+        if line[0] != "+":
+            old += 1
+        if line[0] != "-":
+            new += 1
+    return problems
+
+
+def main(argv: list[str]) -> int:
+    span = argv[0] if argv else default_range()
+    shas = git("rev-list", "--reverse", span).split()
+    problems = [p for sha in shas for p in scan_commit(sha)]
+    if shutil.which("gitleaks"):
+        done = subprocess.run(["gitleaks", "git", "--no-banner", "--redact", f"--log-opts={span}", "."],
+                              capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            problems.append("gitleaks found something; run: gitleaks git --redact -v "
+                            f"--log-opts={span} .")
+    if problems:
+        print(f"check-push: {len(problems)} problem(s) in {span}:\n  " + "\n  ".join(problems), file=sys.stderr)
+        print("Fix the commits before pushing. Test keys: build them from parts at runtime.", file=sys.stderr)
+        return 1
+    print(f"check-push: {len(shas)} commit(s) in {span}: no attribution lines or credential-shaped text"
+          + ("; gitleaks clean" if shutil.which("gitleaks") else "; gitleaks not installed"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
