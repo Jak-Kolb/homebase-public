@@ -257,3 +257,19 @@ def test_doctor_and_home_page_show_the_notice(tmp_path, config):
     assert "v9.9.9 is available" in update_notice(req, owner) and update_notice(req, member) == ""
     updater.write_status(tmp_path, available=False, last_error="v9.9.9: <health> failed")
     assert "&lt;health&gt;" in update_notice(req, owner)  # escaped
+
+
+def test_migrate_step_runs_the_board_migrations_too(tmp_path, monkeypatch):
+    from homebase.db import Database
+
+    monkeypatch.setenv("HOMEBASE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HOMEBASE_ENV_FILE", str(tmp_path / "no.env"))
+    monkeypatch.delenv("HOMEBASE_MENTIONS_CONFIG", raising=False)
+    Database(tmp_path / "hub.db").close()  # core schema only, as before an update
+    with sqlite3.connect(tmp_path / "hub.db") as conn:
+        conn.execute("DROP TABLE IF EXISTS board_group_pings")
+        conn.execute("DROP TABLE IF EXISTS board_post_versions")
+    assert updater.migrate_main() == 0
+    with sqlite3.connect(tmp_path / "hub.db") as conn:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"board_group_pings", "board_post_versions"} <= names

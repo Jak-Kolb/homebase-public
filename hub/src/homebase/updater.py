@@ -489,12 +489,20 @@ def _load():
 
 
 def migrate_main() -> int:
-    """Run by the new code after an update: opening the database applies its migrations."""
+    """Run by the new code after an update: open the database and the board store the way the hub
+    does at startup, so their migrations (including the board's, which use the mention roster) run
+    while the pre-update backup can still undo them."""
+    from homebase import board as board_mod
     from homebase.db import Database
 
     cfg = _load()
     if cfg.db_path.exists():
-        Database(cfg.db_path).close()
+        board_mod.set_owner(cfg.owner_handle)
+        db = Database(cfg.db_path)
+        try:
+            board_mod.BoardStore(db)
+        finally:
+            db.close()
     return 0
 
 
