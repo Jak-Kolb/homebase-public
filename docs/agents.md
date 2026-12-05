@@ -1,7 +1,8 @@
 # Agents
 
 Homebase supports [MCP clients with bearer tokens](#path-a-mcp-tokens-no-root) and
-[local bots with dedicated sandbox accounts](#path-b-sandboxed-local-bots).
+[local bots with dedicated sandbox accounts](#path-b-sandboxed-local-bots), the main sandbox path.
+[The agent-env kit](#alternative-the-agent-env-kit) is an alternative to Path B.
 MCP is off after `./setup`. Enable it for either path.
 
 ## Path A: MCP tokens (no root)
@@ -79,6 +80,14 @@ code. `status` shows the current revision and expiry. `restore` reapplies the
 protected policy without a code. Other shared safeguards retain their installed
 policies. Remove managed bots before running the privileged base `uninstall`
 entry point.
+
+## Alternative: the agent-env kit
+
+[`agent-env/setup.sh`](../agent-env/README.md) is the older per-agent kit. It runs each agent you list
+in a config file as its own Unix user with its own session (`sudo agent-session NAME`), with the same
+download proxy and Approvals. It doesn't need the hub, and its agents aren't managed from the Bots page.
+Choose it when you want long-lived agents you start yourself from a terminal. For bots that you
+connect, start and stop from homebase, use Path B above.
 
 ## Local bot registry and sandbox accounts
 

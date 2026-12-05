@@ -1,4 +1,5 @@
-# A systemd user unit for homebase (without Docker). Assumes the clone is ~/homebase-public; adjust the
+# Easiest: `uv run homebase service on` (from hub/) writes this unit with your clone's real paths.
+# By hand: a systemd user unit for homebase (without Docker). Assumes the clone is ~/homebase-public; adjust the
 # paths if it isn't. Install: cp deploy/systemd/homebase.service ~/.config/systemd/user/ &&
 # systemctl --user daemon-reload && systemctl --user enable --now homebase.service
 [Unit]

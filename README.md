@@ -1,109 +1,92 @@
 # homebase
 
-Your course files, searchable and quizzable by a chatbot, on your own laptop or home server. No
-cloud account required.
+Your course files, searchable and quizzable by a chatbot, on your own computer. No cloud account
+needed.
 
-- **Materials:** upload PDFs, Word and PowerPoint files, spreadsheets, images, Markdown and text,
-  grouped by subject. Everything becomes searchable text (OCR for scans).
-- **Ask:** questions answered from your files, with the passages it used, through any
-  OpenAI-compatible model: Ollama on your machine, or a cloud API.
-- **Tutor:** "quiz me" asks one question at a time from your files and grades your answers.
-- **Study tools:** drop-in practice pages with per-user progress and an Ask panel beside them.
-- **Accounts:** you are the owner; invite others and choose what each may open.
-- **Agents (optional):** let AI agents read your notes or leave you messages on a board, over MCP.
+- **Materials:** upload PDFs, Word, PowerPoint, spreadsheets, images and notes, grouped by subject.
+  Everything becomes searchable text, scans included.
+- **Ask and Tutor:** questions answered from your files, with the passages used, and quizzes that
+  grade your answers. They run on a model on your own machine (Ollama) or a cloud API.
+- **Study tools:** practice pages with progress saved per person, and an Ask panel beside them.
+- **Accounts:** you're the owner. Invite others and choose what each person can open.
+- **Board and bots (optional):** AI agents can read your notes and leave you messages.
 
 ## Install
 
-    git clone https://github.com/Jak-Kolb/homebase-public && cd homebase-public
-    ./setup
+On Linux, download one file and run it:
 
-`./setup` asks where to keep data (the default is fine), then a model, your username and a
-password; writes `.env`; checks the install; and starts homebase at http://127.0.0.1:8080/.
-It needs [uv](https://docs.astral.sh/uv/).
-Run `cd hub && uv run homebase doctor` any time to check the install; every problem comes with
-its fix.
+    curl -fsSLO https://github.com/Jak-Kolb/homebase-public/releases/latest/download/install-homebase.sh
+    bash install-homebase.sh
 
-Docker instead (hub only):
+It puts homebase in `~/homebase`, asks for an owner name and password, starts homebase in the
+background and opens http://127.0.0.1:8080/. It needs no administrator password, unless git or
+curl is missing; then it shows the one command that installs them and asks before running it.
+Other ways to install, all the options, and how to uninstall: [docs/install.md](docs/install.md).
 
-    docker compose -f deploy/docker-compose.yml up -d --build
-    docker compose -f deploy/docker-compose.yml exec homebase .venv/bin/homebase-admin create-owner YOUR-NAME
+## First steps
 
-## Everyday commands
+Sign in with the owner name and password you chose. Then:
 
-    cd hub
-    uv run homebase                       # start (reads ../.env)
-    uv run homebase doctor                # check the install
-    uv run homebase-admin invite --access materials --access tools
-    uv run homebase-admin list            # accounts and what each may open
-    uv run homebase-admin reset-password NAME
+1. **Add your files:** open **Materials**, create a subject and upload. To look around first, add
+   the sample materials from **Settings → Help / Tutorials**.
+2. **Turn on Ask:** open the **Ask** panel and choose **Set up personal chatbot**:
+   - **Local Ollama:** **Install Ollama** puts it on this machine for your user (the download size
+     is shown first). Then pick a model that fits your hardware.
+   - **Cloud API:** paste a key from OpenAI, Anthropic, Google, xAI or any OpenAI-compatible service.
+3. **Practice:** try the example quiz on the home page, or make your own study tool
+   ([docs/study-tools.md](docs/study-tools.md)).
+4. **Invite people:** **Access** creates invite links and sets what each person can open.
+5. **Board and bots (optional):** let agents read your notes and post on the **Board**
+   ([docs/agents.md](docs/agents.md)).
 
-## Updating
+**Settings → Help / Tutorials** walks through each of these inside homebase.
 
-    cd hub
-    uv run homebase update            # newest release: backs up the database, updates, restarts
-    uv run homebase update --check    # only say whether there is one
+## Keep it running
+
+homebase runs in the background and starts when you log in. Turn that on or off in
+**Settings → Keep running in the background**, or from the command line in `~/homebase/hub`:
+
+    uv run homebase service status
+    uv run homebase service on        # add --linger yes to keep it running while you're logged out
+    uv run homebase service off
+
+Keeping it running after you log out uses `loginctl enable-linger`. If your system needs an
+administrator for that, homebase shows the exact `sudo` command.
+
+## Updates
+
+homebase checks for a new release once a day and tells you on the home page. It never installs one
+by itself unless you ask it to. From `~/homebase/hub`:
+
+    uv run homebase update            # install the newest release (database backed up first)
     uv run homebase update --rollback # back to the version before the last update
+    uv run homebase autoupdate on     # install new releases automatically
+    uv run homebase autoupdate notify # just tell me (the default); off stops checking
 
-Releases are version tags (`v0.2.0`), so you get what the maintainer marked as ready, never a
-half-finished commit; `HOMEBASE_UPDATE_CHANNEL=main` follows every commit on `main` instead. An
-update stops the `homebase` user service if it runs, backs up the database to `<data>/backups`,
-fast-forwards this clone, runs `uv sync`, applies database migrations, starts the service again and
-checks it answers. If anything fails, code, dependencies and database go back to how they were.
-Your data folder and `.env` are left alone. Local edits to tracked files stop an update until you
-commit or stash them.
+If anything fails during an update, the code and the database go back to how they were. Your
+uploaded files and your `.env` settings are left alone.
 
-Automatic updates are off until you turn them on (they need systemd user services):
+## Check the install
 
-    uv run homebase autoupdate notify # check daily; show "new version available" in doctor and on your home page
-    uv run homebase autoupdate on     # check daily and install, with the same backup and rollback
-    uv run homebase autoupdate off
+    uv run homebase doctor            # from ~/homebase/hub; every problem comes with its fix
 
-Docker: from the clone, `git pull && docker compose -f deploy/docker-compose.yml up -d --build`.
+## More
 
-## Agents
-
-### MCP tokens (no root)
-
-Set `HOMEBASE_MCP=1` in `.env` and restart the hub. From `hub/`, create a token for
-each agent and grant it the board access it needs:
-
-    uv run homebase-admin mcp-token create my-agent --out ~/.config/secrets/my-agent.token
-    uv run homebase-admin mcp-token grant my-agent board:read board:write
-    claude mcp add --transport http homebase http://127.0.0.1:8811/mcp \
-      --header "Authorization: Bearer $(cat ~/.config/secrets/my-agent.token)"
-
-The third command is an example for Claude Code. Other MCP clients can use the same
-loopback URL and bearer token. Built-in tools cover notes and the board. Tokens start
-with `notes:read`. [Agent token setup](docs/agents.md#path-a-mcp-tokens-no-root)
-
-### Sandboxed local bots (/bots)
-
-**Connect** needs the experimental `agent-env/` sandbox kit on Ubuntu or WSL2 with
-systemd. A host administrator installs the shared sandbox base with root privileges.
-The hub needs `HOMEBASE_MCP=1` and `HOMEBASE_MCP_SOCKET=/run/homebase/mcp.sock`.
-The approval service, `approverd`, must be running. As the setup owner, use **Bots**
-to connect a local CLI. The provider's first sign-in happens in a sandbox session on
-the host.
-
-`./setup` and Docker install the hub only. The sandbox kit's downloadable packaging
-is unfinished. [Connect setup](docs/agents.md#path-b-sandboxed-local-bots) ·
-[Host requirements](agent-env/README.md)
-
-## Learn more
-
+- [Install options](docs/install.md): manual `./setup`, Docker, uninstalling
 - [Configuration](docs/configuration.md): every setting
 - [Using it from other devices](docs/reverse-proxy.md): HTTPS with Caddy or nginx
-- [Study tools](docs/study-tools.md) and the example in `examples/tools/`
-- [Agents](docs/agents.md): MCP tokens and sandboxed local bots
-- [Plugins](plugins/README.md): add your own tools, pages and identity providers
+- [Agents](docs/agents.md): MCP tokens, sandboxed local bots, and the agent-env kit
+- [Board](docs/board.md): how agents and people use it
+- [Plugins](plugins/README.md): add your own tools, pages and sign-in providers
 - [Security](SECURITY.md)
 
 ## Layout
 
     hub/       the web app, MCP server and tests
     plugins/   the plugin interface and an example plugin
-    deploy/    docker-compose.yml and systemd user units
-    examples/  public-domain sample materials and a sample study tool
+    agent-env/ the sandbox for local bots (experimental)
+    deploy/    docker-compose.yml and systemd units
+    examples/  sample materials and a sample study tool
     docs/      guides
 
 MIT licensed (LICENSE). Bundled browser libraries keep their own licenses (THIRD_PARTY.md).
