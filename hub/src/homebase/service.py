@@ -57,12 +57,13 @@ WantedBy=default.target
 def _systemctl(*args: str) -> subprocess.CompletedProcess:
     if not shutil.which("systemctl"):
         return subprocess.CompletedProcess(["systemctl", *args], 1, "", "systemctl not found")
-    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60)
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60,
+                          check=False)
 
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=30)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(argv, 1, "", str(exc))
 

@@ -58,7 +58,7 @@ def run(tmp_path: Path, *args: str, tools: tuple[str, ...] = ("git", "curl", "uv
     full = {"PATH": str(bin_dir), "HOME": str(home), "LOG": str(tmp_path / "log"),
             "HOMEBASE_INSTALL_REPO": "https://example.invalid/homebase-public", **env}
     res = subprocess.run([str(bin_dir / "bash"), str(SCRIPT), *args], capture_output=True, text=True, env=full,
-                         stdin=subprocess.DEVNULL, timeout=60)
+                         stdin=subprocess.DEVNULL, timeout=60, check=False)
     log = (tmp_path / "log").read_text().splitlines() if (tmp_path / "log").exists() else []
     return res, log
 
@@ -124,6 +124,6 @@ def test_linux_only(tmp_path):
 
 
 def test_help_and_syntax():
-    assert subprocess.run(["bash", "-n", str(SCRIPT)]).returncode == 0
-    res = subprocess.run(["bash", str(SCRIPT), "--help"], capture_output=True, text=True)
+    assert subprocess.run(["bash", "-n", str(SCRIPT)], check=False).returncode == 0
+    res = subprocess.run(["bash", str(SCRIPT), "--help"], capture_output=True, text=True, check=False)
     assert res.returncode == 0 and "--version" in res.stdout and "./setup" in res.stdout

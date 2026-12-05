@@ -58,7 +58,8 @@ WantedBy=default.target
 def _systemctl(*args: str) -> subprocess.CompletedProcess:
     if not shutil.which("systemctl"):
         return subprocess.CompletedProcess(["systemctl", *args], 1, "", "systemctl not found")
-    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60)
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60,
+                          check=False)
 
 
 def _unpack(archive: Path, dest: Path) -> None:
@@ -193,9 +194,10 @@ class Installer:
                 total = resp.content_length
                 done = 0
                 last = -1
-                with open(archive, "wb") as out:
+                out = await asyncio.to_thread(archive.open, "wb")
+                try:
                     async for chunk in resp.content.iter_chunked(1 << 20):
-                        out.write(chunk)
+                        await asyncio.to_thread(out.write, chunk)
                         digest.update(chunk)
                         done += len(chunk)
                         percent = int(100 * done / total) if total else None
@@ -203,6 +205,8 @@ class Installer:
                             last = percent
                             await progress({"stage": "download", "completed": done, "total": total,
                                             "percent": percent})
+                finally:
+                    out.close()
                 chain = [str(hop.url) for hop in resp.history] + [str(resp.url)]
             expected = await self._checksum(session, chain)
             if expected and expected != digest.hexdigest():

@@ -11,10 +11,10 @@ from pathlib import Path
 import pytest
 import zstandard
 from aiohttp import ClientSession, web
+from tests.conftest import login, password_for, signup
 
 from homebase import ollama_install, ollama_web
 from homebase.server import AUTH, make_app
-from tests.conftest import login, password_for, signup
 
 RELEASE = "/ollama/ollama/releases/download/v9.9.9"
 NAME = "ollama-linux-amd64.tar.zst"

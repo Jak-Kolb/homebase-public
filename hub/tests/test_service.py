@@ -5,10 +5,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.conftest import login, password_for, signup
 
 from homebase import doctor, service, service_web
 from homebase.server import AUTH, make_app
-from tests.conftest import login, password_for, signup
 
 
 class FakeSystemd:
@@ -55,7 +55,7 @@ def make(tmp_path: Path, fake: FakeSystemd, *, linger: bool = False, run=None) -
     linger_dir.mkdir(exist_ok=True)
     if linger:
         (linger_dir / "someone").touch()
-    refuse = lambda argv: subprocess.CompletedProcess(argv, 1, "", "Access denied")  # noqa: E731
+    refuse = lambda argv: subprocess.CompletedProcess(argv, 1, "", "Access denied")
     return service.Service(root, folder=tmp_path / "units", systemctl=fake, user="someone",
                            linger_dir=linger_dir, run=run or refuse)
 

@@ -41,7 +41,7 @@ def run(clone: Path, tmp_path: Path, *args: str, stdin: str = "", **env: str) ->
     full_env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "UV_LOG": str(tmp_path / "uv.log"),
                 **env}
     return subprocess.run(["bash", str(clone / "setup"), *args], input=stdin, capture_output=True, text=True,
-                          env=full_env, timeout=60)
+                          env=full_env, timeout=60, check=False)
 
 
 def calls(tmp_path: Path) -> list[str]:
