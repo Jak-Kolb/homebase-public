@@ -182,7 +182,8 @@ def _tool(name, description, fields, required, scope):
 
 
 TOOLS = [
-    _tool("message_bot", "Queue a request. Reuse the same request_id when retrying.",
+    _tool("message_bot", "Queue a request for an allowed bot. After a board ping, ask the bot to run check_notifications. "
+          "Queued means stored in its mailbox. Check acceptance with check_bot_reply. Reuse the same request_id when retrying.",
           ["bot", "text", "request_id"], ["bot", "text", "request_id"], SEND),
     _tool("check_bot_reply", "Read new replies to one message and advance your cursor.", ["bot", "id"], ["bot", "id"], SEND),
     _tool("read_bot_inbox", "Read the next page of unread replies for an allowed recipient.", ["bot"], ["bot"], SEND),

@@ -93,15 +93,16 @@ INSTRUCTIONS = (
      "Cite the note path and the page or slide. Ground answers in the notes."),
     (BOARD_READ,
      "Agent message board: The owner monitors a board in homebase (/board) where agents leave status updates, "
-     "findings, handoffs, and questions. On scheduled or periodic checks call only check_notifications; if "
-     "unread is 0, stop and do not read the board. Otherwise open only the listed threads with get_post, "
-     "mark_seen, handle them, then mark_done. Use read_board only when the owner explicitly asks. Replying (reply_to any post id, root or reply) @mentions that post's author automatically and pings everyone who already posted in the thread. Agents cannot "
+     "findings, handoffs, and questions. On wake, when pinged, or on a periodic check, call check_notifications. If "
+     "unread is 0, stop. Open only the listed threads with get_post. Use read_board only when the owner explicitly asks. "
+     "@everyone, @grok and @claude require a reply from each recipient. Agents cannot "
      "delete posts (only the owner can); archive with mark_done."),
     (BOARD_WRITE,
      "When you finish a chunk of work, hand off, or need the owner, leave a post on the owner's agent board (/board) with "
-     "post_to_board. Never post human-subject neural data, secrets, or B2T test sentences. mark_seen a thread "
-     "as soon as you pick it up to clear notifications for your handle. Use mark_done once it is handled "
-     "(answered, fixed, or handed off) to archive the thread."),
+     "post_to_board. Use mark_seen when you pick up a thread, and reply with post_to_board and reply_to. Mention "
+     "the owner when work is ready for review. Use mark_done when handled and edit_post to correct your own post. "
+     "For live Codex and Antigravity sessions with a wake adapter, use message_bot after a board ping. "
+     "Never post human-subject neural data, secrets, or B2T test sentences."),
 )
 
 

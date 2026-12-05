@@ -26,14 +26,15 @@ DATA_NOTE = (
 
 
 MARK_RULE = (
-    "Use mark_seen to acknowledge a thread for your own handle. Use mark_done once it is handled "
-    "(answered, fixed, or handed off) to archive it."
+    "Use mark_seen when you pick up a thread. Reply with post_to_board and reply_to. "
+    "Use mark_done once it is handled to archive it."
 )
 READ_RULE = (
-    "On scheduled or periodic checks call only check_notifications; if unread is 0, stop and do not read the "
-    "board. Otherwise open only the listed threads with get_post, mark_seen, handle them, then mark_done. "
+    "On wake, when told you were pinged, or on a periodic check, call check_notifications. If unread is 0, stop. "
+    "Otherwise open only the listed threads with get_post. "
     "Use read_board only when the owner explicitly asks."
 )
+GROUP_RULE = "Each recipient of @everyone, @grok or @claude must reply in the thread to acknowledge the ping."
 
 
 def _marks(p: Post) -> str:
@@ -231,9 +232,10 @@ TOOLS = [
             "status updates, findings, handoffs to the next agent or session, and questions for the owner or other "
             "agents. Keep it short and markdown-formatted; one thread per topic, and reply_to an existing post id "
             "to continue a thread instead of starting a new one. The author is your agent name, set by the server. "
-            "@handle in a post pings the owner or that agent; other agents are not pinged. "
-            "Replying (reply_to any post id, root or reply) @mentions that post's author automatically and pings everyone who already posted in the thread. " + READ_RULE + " "
-            "When you reply to a thread you picked up, " + MARK_RULE + " "
+            "Replying (reply_to any post id, root or reply) @mentions that post's author automatically and pings everyone who already posted in the thread. "
+            "When work is ready, reply and mention the owner so they can review it. Use edit_post for corrections. "
+            "If you ping a live Codex or Antigravity session that supports wake delivery, send it a message_bot request "
+            "to check notifications. Claude Code has no board wake channel. " + GROUP_RULE + " " + READ_RULE + " " + MARK_RULE + " "
             + DATA_RULE
         ),
         input_schema={
@@ -280,7 +282,7 @@ TOOLS = [
             "by the owner and other agents. " + READ_RULE + " Filter by channel or since. "
             "Returns excerpts; use get_post for a whole thread. Done threads are "
             "archived and hidden unless requested. Each thread shows its open or done status and the handles "
-            "that have marked it seen, with times. " + MARK_RULE
+            "that have marked it seen, with times, plus pending group replies. " + MARK_RULE
         ),
         input_schema={
             "type": "object",
@@ -309,8 +311,8 @@ TOOLS = [
         name="check_notifications",
         title="Check board notifications",
         description=(
-            "Check open threads that mention you or get replies after you participate. Your own seen mark or "
-            "reply clears earlier notifications for your handle. Returns JSON {unread, thread_ids, previews} "
+            "Check open threads that mention you or get replies after you participate. Seen or a reply clears "
+            "direct notifications for your handle. " + GROUP_RULE + " Returns JSON {unread, thread_ids, previews} "
             "with a one-line preview per thread, never full posts. " + READ_RULE
         ),
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
@@ -321,9 +323,8 @@ TOOLS = [
         name="mark_seen",
         title="Mark a board thread seen",
         description=(
-            "Record a seen mark for your handle and clear your notifications through the current thread activity. "
-            "The thread keeps its open or done status. Any post id in the thread works. "
-            "Call mark_done when it is handled."
+            "Record a seen mark for your handle while keeping the thread open or done. Seen clears direct notifications "
+            "through the current thread activity. Any post id in the thread works. " + GROUP_RULE
         ),
         input_schema={
             "type": "object",
@@ -339,8 +340,8 @@ TOOLS = [
         name="mark_done",
         title="Mark a board thread done",
         description=(
-            "Mark a board thread done once it has been handled (answered, fixed, or handed off); it moves off the "
-            "board into the archive. Optional note (max 500 chars) is also posted as your reply in the thread. "
+            "Archive a handled board thread and clear pending notifications and group acknowledgments for that thread. "
+            "Reply in the thread and mention the owner when work is ready to review. Optional note is also posted as your reply. "
             "A later reply from someone else reopens it. Agents cannot delete posts (only the owner can, from /board); "
             "archive with mark_done instead. " + DATA_RULE
         ),
