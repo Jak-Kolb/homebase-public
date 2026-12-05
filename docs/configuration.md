@@ -63,3 +63,11 @@ Plugins may read their own settings; `HOMEBASE_MCP_PUBLIC_URL`, `HOMEBASE_MCP_OW
 `HOMEBASE_MCP_ALIAS_HOSTS` and the `HOMEBASE_TLS_*` settings are only used by plugins that provide
 a public connector or a TLS listener. `HOMEBASE_APPROVERD_SOCKET`, `HOMEBASE_EGRESS_UID` and
 `HOMEBASE_APPROVALS_URL` belong to the agent kit.
+
+## Updates
+
+| Variable | Default | What it does |
+|---|---|---|
+| `HOMEBASE_UPDATE_CHANNEL` | `tags` | `tags`: `homebase update` installs the newest `vX.Y.Z` tag. `main`: every commit on `main` |
+| `HOMEBASE_UNIT` | `homebase.service` | The systemd user unit `homebase update` stops, starts and health-checks |
+| `HOMEBASE_UV` | `uv` on `PATH` | The uv used for `uv sync` (the auto-update timer records it when you turn it on) |

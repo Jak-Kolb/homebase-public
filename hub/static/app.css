@@ -768,3 +768,4 @@ button.toggle { margin: 8px 0 0; padding: 4px 0; }
 .access-table td:first-child, .access-table th:first-child { text-align: left; }
 .wrap-row { flex-wrap: wrap; gap: .8rem; margin: .5rem 0 1rem; }
 ul.plain { list-style: none; padding: 0; }
+.update-notice { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); color: var(--warn); background: var(--warn-bg); }

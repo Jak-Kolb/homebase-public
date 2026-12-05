@@ -37,6 +37,29 @@ Docker instead (hub only):
     uv run homebase-admin list            # accounts and what each may open
     uv run homebase-admin reset-password NAME
 
+## Updating
+
+    cd hub
+    uv run homebase update            # newest release: backs up the database, updates, restarts
+    uv run homebase update --check    # only say whether there is one
+    uv run homebase update --rollback # back to the version before the last update
+
+Releases are version tags (`v0.2.0`), so you get what the maintainer marked as ready, never a
+half-finished commit; `HOMEBASE_UPDATE_CHANNEL=main` follows every commit on `main` instead. An
+update stops the `homebase` user service if it runs, backs up the database to `<data>/backups`,
+fast-forwards this clone, runs `uv sync`, applies database migrations, starts the service again and
+checks it answers. If anything fails, code, dependencies and database go back to how they were.
+Your data folder and `.env` are left alone. Local edits to tracked files stop an update until you
+commit or stash them.
+
+Automatic updates are off until you turn them on (they need systemd user services):
+
+    uv run homebase autoupdate notify # check daily; show "new version available" in doctor and on your home page
+    uv run homebase autoupdate on     # check daily and install, with the same backup and rollback
+    uv run homebase autoupdate off
+
+Docker: from the clone, `git pull && docker compose -f deploy/docker-compose.yml up -d --build`.
+
 ## Agents
 
 ### MCP tokens (no root)

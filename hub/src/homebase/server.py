@@ -240,6 +240,16 @@ def first_run_card(request: web.Request, user: User) -> str:
     )
 
 
+def update_notice(request: web.Request, user: User) -> str:
+    """'New version available' (or a failed automatic update) for the admin, from the last update check."""
+    if not user.is_admin:
+        return ""
+    from homebase import updater
+
+    text = updater.notice(request.app[CFG].data_dir)
+    return f"<p class='box update-notice' role='status'>{_esc(text)}</p>" if text else ""
+
+
 async def page_help(request: web.Request) -> web.Response:
     require_admin(request)
     cfg = request.app[CFG]
@@ -344,7 +354,7 @@ async def page_home(request: web.Request) -> web.StreamResponse:
         help_link="<a href='/help'>Help / Tutorials</a>" if user.is_admin else "",
         materials=materials_nav(user),
         cards="\n".join(cards),
-        firstrun=first_run_card(request, user),
+        firstrun=update_notice(request, user) + first_run_card(request, user),
     )
     return web.Response(text=body, content_type="text/html")
 
@@ -1331,6 +1341,10 @@ def main(argv: list[str] | None = None) -> None:
         from homebase import doctor
 
         raise SystemExit(doctor.main(argv[1:]))
+    if argv[:1] in (["update"], ["autoupdate"]):
+        from homebase import updater
+
+        raise SystemExit(updater.main(argv))
     _load_env_file()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

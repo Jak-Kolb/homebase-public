@@ -181,10 +181,25 @@ def check_mcp(cfg) -> Check:
     return Check(OK, "MCP", f"on at http://{cfg.mcp_bind}:{cfg.mcp_port}/mcp (agent tokens only)")
 
 
+def check_update(cfg) -> Check:
+    """From the last `homebase update --check` (by hand or by the auto-update timer); never fetches."""
+    from homebase import updater
+
+    mode = updater.autoupdate_mode()
+    status = updater.read_status(cfg.data_dir)
+    text = updater.notice(cfg.data_dir)
+    if text:
+        return Check(WARN, "updates", text, "homebase update")
+    checked = status.get("checked_at")
+    when = f"; last checked {checked}" if checked else "; never checked"
+    fix = "" if mode != "off" else "homebase update --check, or homebase autoupdate notify for a daily check"
+    return Check(OK, "updates", f"auto-update {mode}{when}", fix)
+
+
 def run(cfg, offline: bool = False) -> list[Check]:
     return [
         check_data_dir(cfg), check_owner(cfg), check_port(cfg), check_binding(cfg), check_model(cfg, offline),
-        check_ocr(), check_libreoffice(), check_mcp(cfg),
+        check_ocr(), check_libreoffice(), check_mcp(cfg), check_update(cfg),
     ]
 
 
