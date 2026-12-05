@@ -8,8 +8,11 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import quote, urlparse
 
 from aiohttp import web
@@ -43,7 +46,7 @@ from homebase.notes import (
     kind_of,
 )
 from homebase.static_tool import get_store, put_store, send_static_file
-from homebase.tools import ChatConfig, Tool, ToolContext, get_tool, load_tools, resolve_callable
+from homebase.tools import ChatConfig, Tool, ToolContext, ToolError, get_tool, load_tool, load_tools, resolve_callable
 
 log = logging.getLogger("homebase")
 
@@ -196,10 +199,15 @@ def render(template: str, **ctx: str) -> str:
 
 
 SAMPLES_SUBJECT = "Sample"
+EXAMPLE_QUIZ_ID = "gettysburg-quiz"
 
 
 def samples_dir(cfg: Config) -> Path:
     return cfg.repo_root.parent / "examples" / "materials"
+
+
+def example_quiz_dir(cfg: Config) -> Path:
+    return cfg.repo_root.parent / "examples" / "tools" / EXAMPLE_QUIZ_ID
 
 
 def first_run_card(request: web.Request, user: User) -> str:
@@ -213,6 +221,11 @@ def first_run_card(request: web.Request, user: User) -> str:
         return f"<li class='{'done' if done else 'todo'}'>{'✓' if done else '○'} {text}</li>"
     samples = (" or <button type='button' class='secondary' id='addSamples'>add sample materials</button>"
                if samples_dir(cfg).is_dir() and not has_files else "")
+    quiz = ""
+    if (cfg.tools_extra_dirs and (example_quiz_dir(cfg) / "tool.toml").is_file()
+            and get_tool(request.app[TOOLS], EXAMPLE_QUIZ_ID) is None):
+        quiz = (" <button type='button' class='secondary' id='addExampleQuiz'>Try the example quiz</button>"
+                " <span id='exampleQuizStatus' role='status'></span>")
     ask = ("Ask a question about it: open Materials and use the Ask panel." if has_model
            else "Ask a question about it: first set a model (HOMEBASE_LLM_URL and HOMEBASE_LLM_MODEL, "
                 "or run ./setup again), then use the Ask panel on Materials.")
@@ -221,7 +234,7 @@ def first_run_card(request: web.Request, user: User) -> str:
         "<h2>Getting started</h2><ol>"
         + row(has_files, f"Upload your first file on <a href='/notes'>Materials</a>{samples}.")
         + row(False, ask)
-        + "<li class='optional'>Optional: add a study tool (a folder with a tool.toml; see docs/study-tools.md).</li>"
+        + f"<li class='optional'>Optional: add a study tool.{quiz} See docs/study-tools.md.</li>"
         "<li class='optional'>Optional: let agents read your notes or post to the <a href='/board'>Board</a> "
         "(docs/agents.md).</li></ol>"
         "<button type='button' class='text' id='dismissFirstRun'>Hide this</button></section>"
@@ -243,6 +256,41 @@ async def api_notes_samples(request: web.Request) -> web.Response:
             await asyncio.to_thread(store.save_text, rel, f.read_text(encoding="utf-8"))
             added.append(rel)
     return web.json_response({"ok": True, "added": added})
+
+
+async def api_tools_example_quiz(request: web.Request) -> web.Response:
+    require_admin(request)
+    cfg = request.app[CFG]
+    tools = request.app[TOOLS]
+    if get_tool(tools, EXAMPLE_QUIZ_ID):
+        return web.json_response({"ok": True, "added": False})
+    source = example_quiz_dir(cfg)
+    if not cfg.tools_extra_dirs or not (source / "tool.toml").is_file():
+        return web.json_response({"error": "The example quiz is unavailable on this hub."}, status=404)
+    destination = cfg.tools_extra_dirs[0] / EXAMPLE_QUIZ_ID
+    try:
+        configured = load_tools(cfg.tools_dir, cfg.tools_extra_dirs, include_disabled=True)
+        if destination.exists() or destination.is_symlink() or get_tool(configured, EXAMPLE_QUIZ_ID):
+            return web.json_response(
+                {"error": "An example quiz folder or tool with that ID already exists."}, status=409
+            )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        # Prepare the tiny bundled tree before making it visible to tool discovery.
+        with TemporaryDirectory(prefix=".example-quiz-", dir=destination.parent) as staging:
+            staged = Path(staging) / EXAMPLE_QUIZ_ID
+            shutil.copytree(source, staged)
+            tool = load_tool(staged)
+            if tool.id != EXAMPLE_QUIZ_ID or not tool.enabled or tool.root is None or tool.kind != "static":
+                raise ToolError("Invalid bundled quiz manifest")
+            installed = replace(tool, directory=destination, root=destination / tool.root.relative_to(staged.resolve()))
+            staged.rename(destination)
+    except (OSError, ValueError, ToolError):
+        log.exception("Could not install the example quiz")
+        return web.json_response({"error": "Could not install the example quiz."}, status=500)
+    # Static tools already use a catch-all route. App adapters keep their startup routes.
+    tools.append(installed)
+    tools.sort(key=lambda tool: (tool.sort, tool.id))
+    return web.json_response({"ok": True, "added": True})
 
 
 async def page_home(request: web.Request) -> web.StreamResponse:
@@ -1152,6 +1200,7 @@ def make_app(config: Config | None = None) -> web.Application:
             web.post("/logout", api_logout),
             web.get("/api/me", api_me),
             web.get("/api/tools", api_tools),
+            web.post("/api/tools/example-quiz", api_tools_example_quiz),
             web.get("/api/tools/{tool_id}/store", api_tool_store_get),
             web.put("/api/tools/{tool_id}/store", api_tool_store_put),
             web.get("/api/chat/api-settings", api_chat_api_settings),

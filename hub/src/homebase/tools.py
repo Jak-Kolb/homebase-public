@@ -89,7 +89,9 @@ CtxFactory = Callable[[web.Request], ToolContext]
 MountFn = Callable[[web.Application, str, CtxFactory], None]
 
 
-def load_tools(tools_dir: Path, extra_dirs: tuple[Path, ...] | list[Path] | None = None) -> list[Tool]:
+def load_tools(
+    tools_dir: Path, extra_dirs: tuple[Path, ...] | list[Path] | None = None, *, include_disabled: bool = False
+) -> list[Tool]:
     """Load tools from ``tools_dir``, then from any extra directories.
 
     Extra directories let private exam content live outside git
@@ -101,12 +103,11 @@ def load_tools(tools_dir: Path, extra_dirs: tuple[Path, ...] | list[Path] | None
         if not directory or not Path(directory).is_dir():
             continue
         for entry in sorted(Path(directory).iterdir()):
-            toml_path = entry / "tool.toml"
-            if not entry.is_dir() or not toml_path.is_file():
+            if not entry.is_dir() or not (entry / "tool.toml").is_file():
                 continue
-            tool = _parse_tool(entry, toml_path)
+            tool = load_tool(entry)
             found[tool.id] = tool
-    tools = [t for t in found.values() if t.enabled]
+    tools = [t for t in found.values() if include_disabled or t.enabled]
     tools.sort(key=lambda t: (t.sort, t.id))
     return tools
 
@@ -115,7 +116,8 @@ def get_tool(tools: list[Tool], tool_id: str) -> Tool | None:
     return next((t for t in tools if t.id == tool_id), None)
 
 
-def _parse_tool(directory: Path, toml_path: Path) -> Tool:
+def load_tool(directory: Path) -> Tool:
+    toml_path = directory / "tool.toml"
     data = tomllib.loads(toml_path.read_text())
     tool_id = str(data.get("id") or directory.name)
     kind = str(data.get("kind", "")).strip()

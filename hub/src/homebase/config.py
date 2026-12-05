@@ -133,19 +133,23 @@ class Config:
         repo = Path(__file__).resolve().parents[2]
         xdg = os.environ.get("XDG_DATA_HOME")
         default_data = (Path(xdg) if xdg else Path.home() / ".local" / "share") / "homebase"
+        data_dir = _path_from_env("HOMEBASE_DATA_DIR", default_data)
         hosts = os.environ.get("HOMEBASE_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS)
         extra_raw = os.environ.get("HOMEBASE_TOOLS_EXTRA_DIR")
         if extra_raw:
             extra_dirs = tuple(Path(part).expanduser().resolve() for part in extra_raw.split(",") if part.strip())
         else:
-            extra_dirs = (default_data / "tool_content",)
+            extra_dirs = (data_dir / "tool_content",)
+            # Keep finding tools installed under the old default when the data dir was overridden.
+            if data_dir != default_data:
+                extra_dirs += (default_data / "tool_content",)
         tls_hosts = os.environ.get("HOMEBASE_TLS_HOSTNAMES", "")
         tls_bind_raw = os.environ.get("HOMEBASE_TLS_BIND", "").strip()
         return cls(
             bind_host=os.environ.get("HOMEBASE_BIND", DEFAULT_BIND_HOST),
             bind_port=int(os.environ.get("HOMEBASE_PORT", str(DEFAULT_BIND_PORT))),
             allowed_hosts=frozenset(h.strip() for h in hosts.split(",") if h.strip()),
-            data_dir=_path_from_env("HOMEBASE_DATA_DIR", default_data),
+            data_dir=data_dir,
             tools_dir=_path_from_env("HOMEBASE_TOOLS_DIR", repo / "tools"),
             repo_root=repo,
             llm_url=os.environ.get("HOMEBASE_LLM_URL", DEFAULT_LLM_URL),
