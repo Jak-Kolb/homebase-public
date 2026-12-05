@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import asyncio
 
 import json
@@ -191,7 +193,7 @@ async def test_materials_page_has_its_own_tutor_chat(config, aiohttp_server, aio
     client = await aiohttp_client(make_app(replace(config, llm_url=str(server.make_url("/v1/chat/completions")))))
     await _as(client, "jak", "1111")
     page = await (await client.get("/notes")).text()
-    assert 'src="/static/chat_widget.js" data-tool-id="notes"' in page
+    assert re.search(r'src="/static/chat_widget\.js\?v=[0-9a-f]{12}" data-tool-id="notes"', page)
     events = _events(await (await client.post("/api/chat/notes", json={"message": "paired t-test"}, headers=_origin(client))).text())
     assert events[0]["d"]["sources"][0]["path"] == "Stats/tests.md"
     assert "Materials page" in _system(captured)

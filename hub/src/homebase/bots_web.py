@@ -28,9 +28,9 @@ def owner(request):
 
 
 async def page(request):
-    from homebase.server import STATIC_DIR
+    from homebase.server import html_page
     owner(request)
-    return web.FileResponse(STATIC_DIR / "bots.html")
+    return web.Response(text=html_page("bots.html"), content_type="text/html", charset="utf-8")
 
 
 async def listing(request):

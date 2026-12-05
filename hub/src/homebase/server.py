@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import asyncio
+import hashlib
 import logging
 import os
+import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -147,8 +149,40 @@ def clear_session_cookie(response: web.StreamResponse, request: web.Request) -> 
     response.del_cookie(COOKIE_NAME, path="/", secure=is_https(request))
 
 
+_STATIC_REF = re.compile(r"""((?:src|href)=["'])(/static/[A-Za-z0-9_./-]+)(["'])""")
+_static_versions: dict[Path, tuple[tuple[int, int], str]] = {}
+
+
+def static_version(rel: str) -> str | None:
+    """A short hash of one static file's bytes (cached until the file changes), or None if it is missing."""
+    path = (STATIC_DIR / rel.removeprefix("/static/")).resolve()
+    try:
+        path.relative_to(STATIC_DIR.resolve())
+        st = path.stat()
+    except (ValueError, OSError):
+        return None
+    stamp = (st.st_mtime_ns, st.st_size)
+    cached = _static_versions.get(path)
+    if cached is None or cached[0] != stamp:
+        cached = (stamp, hashlib.sha256(path.read_bytes()).hexdigest()[:12])
+        _static_versions[path] = cached
+    return cached[1]
+
+
+def version_static(html: str) -> str:
+    """Add ?v=<hash> to every /static/ src and href. A new release, or a different app on the same
+    origin (Study Hub before cutover), then never gets a stale or foreign app.js or app.css out of
+    the browser cache. The hash is of the bytes, so the URL changes exactly when the file does."""
+
+    def one(m: re.Match[str]) -> str:
+        version = static_version(m.group(2))
+        return m.group(0) if version is None else f"{m.group(1)}{m.group(2)}?v={version}{m.group(3)}"
+
+    return _STATIC_REF.sub(one, html)
+
+
 def html_page(template: str) -> str:
-    return (STATIC_DIR / template).read_text(encoding="utf-8")
+    return version_static((STATIC_DIR / template).read_text(encoding="utf-8"))
 
 
 def render(template: str, **ctx: str) -> str:
@@ -191,7 +225,7 @@ def first_run_card(request: web.Request, user: User) -> str:
         "<li class='optional'>Optional: let agents read your notes or post to the <a href='/board'>Board</a> "
         "(docs/agents.md).</li></ol>"
         "<button type='button' class='text' id='dismissFirstRun'>Hide this</button></section>"
-        "<script src='/static/firstrun.js'></script>"
+        + version_static("<script src='/static/firstrun.js'></script>")
     )
 
 
@@ -1034,7 +1068,10 @@ def security_headers(inline_scripts: bool = False) -> dict[str, str]:
     return {
         "Content-Security-Policy": csp,
         "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
+        # Not "no-referrer": that makes Chrome send "Origin: null" on a plain form POST, which origin_ok
+        # (rightly) refuses, so the sign-in form broke whenever app.js did not load. same-origin sends the
+        # real Origin to ourselves and nothing to other sites.
+        "Referrer-Policy": "same-origin",
         "X-Frame-Options": "DENY",
     }
 
@@ -1071,7 +1108,14 @@ def make_app(config: Config | None = None) -> web.Application:
         if not (upgrade or response.prepared):
             # Static files may be cached but are revalidated (ETag/Last-Modified -> 304), so the
             # 1.7 MB pdf.js bundle isn't downloaded again on every Materials visit.
-            response.headers.setdefault("Cache-Control", "no-cache" if request.path.startswith("/static/") else "no-store")
+            if request.path.startswith("/static/"):
+                # ?v=<hash of the bytes> URLs never change content; plain ones are revalidated (ETag).
+                versioned = "v" in request.query and request.method in ("GET", "HEAD") and response.status == 200
+                response.headers.setdefault(
+                    "Cache-Control", "public, max-age=31536000, immutable" if versioned else "no-cache"
+                )
+            else:
+                response.headers.setdefault("Cache-Control", "no-store")
             inline = any(
                 t.allow_inline_scripts and request.path.startswith(f"/t/{t.id}/")
                 for t in tools

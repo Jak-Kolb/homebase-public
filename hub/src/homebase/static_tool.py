@@ -75,15 +75,19 @@ def safe_file(root: Path, url_path: str) -> Path | None:
 
 
 def inject_shim(html: str, tool_id: str, user: User, store: dict[str, str], tool: Tool | None = None) -> str:
+    from homebase.server import version_static  # server imports this module, so not at the top
+
     payload = json.dumps(store, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
     snippet = (
         "\n<!-- homebase-shim -->\n"
         f'<script type="application/json" id="homebase-store">{payload}</script>\n'
-        f'<script src="/static/storage_shim.js" data-tool-id="{_esc(tool_id)}" '
-        f'data-user-id="{user.id}"></script>\n'
+        + version_static(
+            f'<script src="/static/storage_shim.js" data-tool-id="{_esc(tool_id)}" '
+            f'data-user-id="{user.id}"></script>\n'
+        )
     )
     if tool is not None and tool.kind == "static" and tool.chat.enabled and tool.chat.widget:
-        snippet += (
+        snippet += version_static(
             f'<link rel="stylesheet" href="/static/chat_widget.css">\n'
             f'<link rel="stylesheet" href="/static/vendor/katex/katex.min.css">\n'
             f'<link rel="stylesheet" href="/static/vendor/highlight-github-dark.min.css">\n'

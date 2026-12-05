@@ -55,8 +55,8 @@
         btn.focus();
       }
     });
-    // The plain form POST is refused: with Referrer-Policy no-referrer the browser sends
-    // Origin: null, which fails the origin check. fetch sends the real origin.
+    // fetch keeps the menu on the page without a reload. (The plain form POST also works: the
+    // Referrer-Policy is same-origin, so the browser sends the real Origin, not "null".)
     menu.querySelector("form[action='/logout']").addEventListener("submit", function (event) {
       event.preventDefault();
       fetch("/api/logout", { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" } })

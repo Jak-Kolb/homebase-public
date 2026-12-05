@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from homebase.config import COOKIE_NAME
 from tests.conftest import login, signup
 
@@ -48,7 +50,7 @@ async def test_login_page_has_no_inline_script(client):
     resp = await client.get("/login")
     assert resp.status == 200
     html = await resp.text()
-    assert "<script src=\"/static/app.js\"></script>" in html
+    assert re.search(r'<script src="/static/app\.js\?v=[0-9a-f]{12}"></script>', html)
     assert "Homebase.loginPage()" not in html
     assert "Create account" not in html  # sign-up only from an invite link
     assert "content-security-policy" in {k.lower() for k in resp.headers}
