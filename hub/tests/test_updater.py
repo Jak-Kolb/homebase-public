@@ -231,6 +231,18 @@ def test_autoupdate_is_off_until_turned_on(tmp_path, monkeypatch):
     assert ("disable", "--now", "homebase-update.timer") in calls
 
 
+def test_autoupdate_writes_nothing_without_a_systemd_user_manager(tmp_path):
+    folder = tmp_path / "units"
+    with pytest.raises(UpdateError, match="needs systemd user services"):
+        updater.autoupdate(tmp_path / "clone", "notify", systemctl=lambda *args: 1, folder=folder, say=print)
+    assert not folder.exists()
+    # The manager answers but enabling fails: the units written for it are removed again.
+    refuse_enable = lambda *args: 1 if args[0] == "enable" else 0
+    with pytest.raises(UpdateError, match="could not enable"):
+        updater.autoupdate(tmp_path / "clone", "notify", systemctl=refuse_enable, folder=folder, say=print)
+    assert list(folder.iterdir()) == []
+
+
 def test_doctor_and_home_page_show_the_notice(tmp_path, config):
     from dataclasses import replace
 

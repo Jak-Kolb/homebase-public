@@ -460,13 +460,17 @@ def autoupdate(root: Path, mode: str, *, systemctl: Callable[..., int] = _system
         systemctl("daemon-reload")
         say("auto-update: off")
         return 0
-    if not shutil.which("systemctl") and systemctl is _systemctl:
+    if systemctl("show-environment") != 0:  # no systemd user manager here: write nothing
         raise UpdateError("auto-update needs systemd user services; without them, run `homebase update` "
                           "yourself or from cron")
     folder.mkdir(parents=True, exist_ok=True)
-    for name, text in timer_units(root, mode, uv_path()).items():
+    units = timer_units(root, mode, uv_path())
+    for name, text in units.items():
         (folder / name).write_text(text, encoding="utf-8")
     if systemctl("daemon-reload") != 0 or systemctl("enable", "--now", f"{TIMER_NAME}.timer") != 0:
+        for name in units:
+            (folder / name).unlink(missing_ok=True)
+        systemctl("daemon-reload")
         raise UpdateError(f"could not enable {TIMER_NAME}.timer (systemctl --user enable --now {TIMER_NAME}.timer)")
     say(f"auto-update: {mode} (daily). "
         + ("New releases install themselves, with the same backup and rollback as homebase update."
