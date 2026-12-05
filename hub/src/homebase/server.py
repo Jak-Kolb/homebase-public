@@ -200,6 +200,8 @@ def render(template: str, **ctx: str) -> str:
 
 SAMPLES_SUBJECT = "Sample"
 EXAMPLE_QUIZ_ID = "gettysburg-quiz"
+EXAMPLE_QUIZ_BUTTON = "<button type='button' class='secondary' id='addExampleQuiz'>Try the example quiz</button>"
+EXAMPLE_QUIZ_STATUS = "<p id='exampleQuizStatus' class='status' role='status'></p>"
 
 
 def samples_dir(cfg: Config) -> Path:
@@ -210,36 +212,48 @@ def example_quiz_dir(cfg: Config) -> Path:
     return cfg.repo_root.parent / "examples" / "tools" / EXAMPLE_QUIZ_ID
 
 
+def example_quiz_available(cfg: Config) -> bool:
+    return bool(cfg.tools_extra_dirs) and (example_quiz_dir(cfg) / "tool.toml").is_file()
+
+
+def example_quiz_prompt_marker(cfg: Config) -> Path:
+    return cfg.data_dir / ".example-quiz-prompt-done"
+
+
 def first_run_card(request: web.Request, user: User) -> str:
-    """The admin's checklist on the home page until it is dismissed (in the browser) or done."""
-    if not user.is_admin:
-        return ""
+    """Offer the bundled quiz only on an empty hub until the owner acts."""
     cfg = request.app[CFG]
-    has_files = bool(request.app[NOTES].notes())
-    has_model = bool(cfg.llm_url and cfg.llm_model)
-    def row(done: bool, text: str) -> str:
-        return f"<li class='{'done' if done else 'todo'}'>{'✓' if done else '○'} {text}</li>"
-    samples = (" or <button type='button' class='secondary' id='addSamples'>add sample materials</button>"
-               if samples_dir(cfg).is_dir() and not has_files else "")
-    quiz = ""
-    if (cfg.tools_extra_dirs and (example_quiz_dir(cfg) / "tool.toml").is_file()
-            and get_tool(request.app[TOOLS], EXAMPLE_QUIZ_ID) is None):
-        quiz = (" <button type='button' class='secondary' id='addExampleQuiz'>Try the example quiz</button>"
-                " <span id='exampleQuizStatus' role='status'></span>")
-    ask = ("Ask a question about it: open Materials and use the Ask panel." if has_model
-           else "Ask a question about it: first set a model (HOMEBASE_LLM_URL and HOMEBASE_LLM_MODEL, "
-                "or run ./setup again), then use the Ask panel on Materials.")
+    if (not user.is_admin or request.app[TOOLS] or not example_quiz_available(cfg)
+            or example_quiz_prompt_marker(cfg).exists()):
+        return ""
+    # A disabled tool or one added since startup also means this hub has tools.
+    if any(manifest.is_file()
+           for directory in (cfg.tools_dir, *cfg.tools_extra_dirs)
+           for manifest in directory.glob("*/tool.toml")) or request.app[NOTES].notes():
+        return ""
     return (
-        "<section class='firstrun' id='firstRun' hidden>"
-        "<h2>Getting started</h2><ol>"
-        + row(has_files, f"Upload your first file on <a href='/notes'>Materials</a>{samples}.")
-        + row(False, ask)
-        + f"<li class='optional'>Optional: add a study tool.{quiz} See docs/study-tools.md.</li>"
-        "<li class='optional'>Optional: let agents read your notes or post to the <a href='/board'>Board</a> "
-        "(docs/agents.md).</li></ol>"
-        "<button type='button' class='text' id='dismissFirstRun'>Hide this</button></section>"
+        "<section class='box' id='firstRun' aria-label='Example quiz'><div class='row'>"
+        + EXAMPLE_QUIZ_BUTTON
+        + "<button type='button' class='text' id='dismissFirstRun'>Hide this</button></div>"
+        + EXAMPLE_QUIZ_STATUS + "</section>"
         + version_static("<script src='/static/firstrun.js'></script>")
     )
+
+
+async def page_help(request: web.Request) -> web.Response:
+    require_admin(request)
+    cfg = request.app[CFG]
+    if get_tool(request.app[TOOLS], EXAMPLE_QUIZ_ID):
+        quiz = f"<a href='/t/{EXAMPLE_QUIZ_ID}/'>Open the example quiz</a>"
+    elif example_quiz_available(cfg):
+        quiz = EXAMPLE_QUIZ_BUTTON + EXAMPLE_QUIZ_STATUS
+    else:
+        quiz = "The bundled quiz is unavailable on this hub."
+    samples = ""
+    if samples_dir(cfg).is_dir() and not request.app[NOTES].notes():
+        samples = ("<button type='button' class='secondary' id='addSamples'>Add sample materials</button>"
+                   "<p id='sampleMaterialsStatus' class='status' role='status'></p>")
+    return web.Response(text=render("help.html", quiz=quiz, samples=samples), content_type="text/html")
 
 
 async def api_notes_samples(request: web.Request) -> web.Response:
@@ -264,9 +278,9 @@ async def api_tools_example_quiz(request: web.Request) -> web.Response:
     tools = request.app[TOOLS]
     if get_tool(tools, EXAMPLE_QUIZ_ID):
         return web.json_response({"ok": True, "added": False})
-    source = example_quiz_dir(cfg)
-    if not cfg.tools_extra_dirs or not (source / "tool.toml").is_file():
+    if not example_quiz_available(cfg):
         return web.json_response({"error": "The example quiz is unavailable on this hub."}, status=404)
+    source = example_quiz_dir(cfg)
     destination = cfg.tools_extra_dirs[0] / EXAMPLE_QUIZ_ID
     try:
         configured = load_tools(cfg.tools_dir, cfg.tools_extra_dirs, include_disabled=True)
@@ -290,7 +304,17 @@ async def api_tools_example_quiz(request: web.Request) -> web.Response:
     # Static tools already use a catch-all route. App adapters keep their startup routes.
     tools.append(installed)
     tools.sort(key=lambda tool: (tool.sort, tool.id))
+    try:
+        example_quiz_prompt_marker(cfg).touch()
+    except OSError:
+        log.exception("Could not save the quiz onboarding state")
     return web.json_response({"ok": True, "added": True})
+
+
+async def api_dismiss_example_quiz(request: web.Request) -> web.Response:
+    require_admin(request)
+    example_quiz_prompt_marker(request.app[CFG]).touch()
+    return web.json_response({"ok": True})
 
 
 async def page_home(request: web.Request) -> web.StreamResponse:
@@ -317,6 +341,7 @@ async def page_home(request: web.Request) -> web.StreamResponse:
         "home.html",
         username=_esc(user.username),
         admin=" <span class='pill'>admin</span>" if user.is_admin else "",
+        help_link="<a href='/help'>Help / Tutorials</a>" if user.is_admin else "",
         materials=materials_nav(user),
         cards="\n".join(cards),
         firstrun=first_run_card(request, user),
@@ -1189,6 +1214,7 @@ def make_app(config: Config | None = None) -> web.Application:
     app.add_routes(
         [
             web.get("/", page_home),
+            web.get("/help", page_help),
             web.get("/login", page_login),
             web.get("/health", api_health),
             web.post("/api/signup", api_signup),
@@ -1201,6 +1227,7 @@ def make_app(config: Config | None = None) -> web.Application:
             web.get("/api/me", api_me),
             web.get("/api/tools", api_tools),
             web.post("/api/tools/example-quiz", api_tools_example_quiz),
+            web.post("/api/tools/example-quiz/dismiss", api_dismiss_example_quiz),
             web.get("/api/tools/{tool_id}/store", api_tool_store_get),
             web.put("/api/tools/{tool_id}/store", api_tool_store_put),
             web.get("/api/chat/api-settings", api_chat_api_settings),

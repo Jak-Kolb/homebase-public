@@ -4,7 +4,7 @@ import pytest
 
 from homebase.config import Config
 from homebase.server import make_app
-from tests.conftest import origin_for, signup
+from tests.conftest import login, origin_for, signup
 
 
 @pytest.fixture
@@ -15,28 +15,63 @@ def quiz_config(config, monkeypatch, tmp_path):
     return replace(config, tools_extra_dirs=Config.from_env().tools_extra_dirs)
 
 
-async def test_admin_sees_first_run_card_and_can_add_samples(config, aiohttp_client):
-    cfg = replace(config, repo_root=config.repo_root)  # hub/, so examples/ is the clone's
-    client = await aiohttp_client(make_app(cfg))
+async def test_existing_tools_have_help_in_settings_without_a_first_run_card(quiz_config, aiohttp_client):
+    client = await aiohttp_client(make_app(quiz_config))
     assert (await signup(client, "owner", "1111")).status == 201
     home = await (await client.get("/")).text()
-    assert "id='firstRun'" in home and "firstrun.js" in home and "addSamples" in home
+    assert 'id="settingsMenu"' in home and "href='/help'>Help / Tutorials" in home
+    for guidance in ("firstRun", "addExampleQuiz", "addSamples", "tool.toml"):
+        assert guidance not in home
+    help_page = await (await client.get("/help")).text()
+    for guidance in ("Help / Tutorials", "tool.toml", "Connect a sandboxed bot", "addExampleQuiz", "addSamples"):
+        assert guidance in help_page
+
     added = await (await client.post("/api/notes/samples", json={}, headers={"Origin": origin_for(client)})).json()
     assert sorted(added["added"]) == ["Sample/about-homebase.md", "Sample/gettysburg-address.md"]
     again = await (await client.post("/api/notes/samples", json={}, headers={"Origin": origin_for(client)})).json()
     assert again["added"] == []
-    assert "addSamples" not in await (await client.get("/")).text()  # the library has files now
+    assert "addSamples" not in await (await client.get("/help")).text()
 
 
-async def test_first_run_card_is_admin_only(client):
+async def test_help_and_first_run_are_admin_only(quiz_config, aiohttp_client, tmp_path):
+    client = await aiohttp_client(make_app(replace(quiz_config, tools_dir=tmp_path / "empty")))
+    assert (await client.get("/help")).status == 401
     assert (await signup(client, "owner", "1111")).status == 201
     assert (await signup(client, "guest", "2222")).status == 201
-    assert "firstRun" not in await (await client.get("/")).text()
+    home = await (await client.get("/")).text()
+    assert "firstRun" not in home and "/help" not in home
+    assert (await client.get("/help")).status == 403
     assert (await client.post("/api/notes/samples", json={}, headers={"Origin": origin_for(client)})).status == 403
+    assert (await client.post("/api/tools/example-quiz/dismiss", headers={"Origin": origin_for(client)})).status == 403
+
+
+async def test_dismissal_is_saved_for_a_new_session_and_hub_restart(quiz_config, aiohttp_client, tmp_path):
+    cfg = replace(quiz_config, tools_dir=tmp_path / "empty")
+    client = await aiohttp_client(make_app(cfg))
+    assert (await signup(client, "owner", "1111")).status == 201
+    dismiss = "/api/tools/example-quiz/dismiss"
+    assert (await client.post(dismiss)).status == 403
+    assert "dismissFirstRun" in await (await client.get("/")).text()
+    for _ in range(2):
+        assert (await client.post(dismiss, headers={"Origin": origin_for(client)})).status == 200
+    assert "addExampleQuiz" not in await (await client.get("/")).text()
+
+    new_client = await aiohttp_client(make_app(cfg))
+    assert (await login(new_client, "owner", "1111")).status == 200
+    assert "addExampleQuiz" not in await (await new_client.get("/")).text()
+    assert "addExampleQuiz" in await (await new_client.get("/help")).text()
+
+
+async def test_existing_materials_hide_the_quiz_prompt(quiz_config, aiohttp_client, tmp_path):
+    client = await aiohttp_client(make_app(replace(quiz_config, tools_dir=tmp_path / "empty")))
+    assert (await signup(client, "owner", "1111")).status == 201
+    assert (await client.post("/api/notes/samples", headers={"Origin": origin_for(client)})).status == 200
+    assert "addExampleQuiz" not in await (await client.get("/")).text()
 
 
 @pytest.mark.parametrize("extra_dir", ["tool_content", "custom-tools"])
-async def test_admin_can_install_and_open_example_quiz(quiz_config, aiohttp_client, extra_dir):
+async def test_admin_can_install_and_open_example_quiz(quiz_config, aiohttp_client, extra_dir, tmp_path):
+    quiz_config = replace(quiz_config, tools_dir=tmp_path / "empty")
     tool_dir = quiz_config.data_dir / extra_dir
     if extra_dir != "tool_content":
         quiz_config = replace(quiz_config, tools_extra_dirs=(tool_dir,))
@@ -60,6 +95,7 @@ async def test_admin_can_install_and_open_example_quiz(quiz_config, aiohttp_clie
     }
     home = await (await client.get("/")).text()
     assert "id='addExampleQuiz'" not in home and "/t/gettysburg-quiz/" in home
+    assert "Open the example quiz" in await (await client.get("/help")).text()
     quiz = await client.get("/t/gettysburg-quiz/")
     assert quiz.status == 200 and "quiz.js" in await quiz.text()
 
@@ -67,6 +103,11 @@ async def test_admin_can_install_and_open_example_quiz(quiz_config, aiohttp_clie
     again = await client.post("/api/tools/example-quiz", json={}, headers=headers)
     assert again.status == 200 and (await again.json())["added"] is False
     assert (installed / "README.md").read_text() == "Keep my changes."
+
+    installed.rename(tmp_path / "removed-quiz")
+    restarted = await aiohttp_client(make_app(quiz_config))
+    assert (await login(restarted, "owner", "1111")).status == 200
+    assert "addExampleQuiz" not in await (await restarted.get("/")).text()
 
 
 async def test_example_quiz_install_requires_admin_and_same_origin(quiz_config, aiohttp_client):
@@ -90,9 +131,10 @@ async def test_example_quiz_preserves_a_disabled_tool_with_the_same_id(quiz_conf
     manifest = previous / "tool.toml"
     contents = 'id = "gettysburg-quiz"\nname = "Custom quiz"\nkind = "static"\nroot = "www"\nenabled = false\n'
     manifest.write_text(contents)
-    cfg = replace(quiz_config, tools_extra_dirs=(extra, previous.parent))
+    cfg = replace(quiz_config, tools_dir=tmp_path / "empty", tools_extra_dirs=(extra, previous.parent))
     client = await aiohttp_client(make_app(cfg))
     assert (await signup(client, "owner", "1111")).status == 201
+    assert "addExampleQuiz" not in await (await client.get("/")).text()
 
     resp = await client.post("/api/tools/example-quiz", json={}, headers={"Origin": origin_for(client)})
     assert resp.status == 409

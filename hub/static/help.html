@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>homebase — Help / Tutorials</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
+<script src="/static/firstrun.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">homebase</a>
+</header>
+<main class="wrap">
+  <p class="crumbs"><a href="/">← Your tools</a></p>
+  <h1>Help / Tutorials</h1>
+  <section class="box">
+    <h2>Add a study tool</h2>
+    <p>Put a folder with a <code>tool.toml</code> in <code>hub/tools/</code> or in a directory set
+       by <code>HOMEBASE_TOOLS_EXTRA_DIR</code>. Restart the hub to load the tool.</p>
+    <p>The bundled Gettysburg Address quiz is a working example.</p>
+    {{quiz}}
+  </section>
+  <section class="box">
+    <h2>Connect a sandboxed bot</h2>
+    <ol>
+      <li>Have the host administrator install the experimental <code>agent-env/</code> sandbox with root
+          privileges on Ubuntu or WSL2 with systemd.
+          Follow <code>agent-env/README.md</code> in the checkout for the host requirements.</li>
+      <li>Enable MCP with <code>HOMEBASE_MCP=1</code> and
+          <code>HOMEBASE_MCP_SOCKET=/run/homebase/mcp.sock</code>. Restart the hub and make sure
+          <code>approverd</code> is running.</li>
+      <li>Sign in as the setup owner. Open <a href="/bots">Bots</a>, choose a local CLI and
+          connect the bot. Complete the provider's first sign-in in a bot session on the host.</li>
+    </ol>
+    <p>To share notes or the board with an MCP client, see the bearer-token setup in
+       <code>docs/agents.md</code>.</p>
+  </section>
+  <section class="box">
+    <h2>Try Materials and Ask</h2>
+    <p>Upload a file in <a href="/notes">Materials</a>. When a model is configured, open
+       the Ask panel and ask a question about the file.</p>
+    {{samples}}
+  </section>
+</main>
+</body>
+</html>
