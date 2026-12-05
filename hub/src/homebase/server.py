@@ -121,7 +121,7 @@ def materials_nav(user: User | None) -> str:
     if user.can("board"):
         links.append(("Board", "/board"))
     if user.is_admin:
-        links += [("Approvals", "/approvals"), ("Access", "/access"), ("Bots", "/bots")]
+        links += [("Approvals", "/approvals"), ("Access", "/access"), ("Bots", "/bots"), ("Handoffs", "/handoffs")]
     links += [(n.label, n.href) for n in plugins.active().nav if user.is_admin or not n.admin_only]
     return " ".join(f"<a class='materials' href='{_esc(href)}'>{_esc(label)}</a>" for label, href in links)
 
@@ -1120,6 +1120,60 @@ async def board_image(request: web.Request) -> web.Response:
     )
 
 
+# --------------------------------------------------------------------------- handoffs (admin only, read-only)
+
+
+async def page_handoffs(request: web.Request) -> web.StreamResponse:
+    user = current_user(request)
+    if user is None:
+        raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
+    if not user.is_admin:
+        raise web.HTTPForbidden(text="The Handoffs page is open to the admin account only.")
+    return web.Response(
+        text=render("handoffs.html", user=user, username=_esc(user.username), materials=materials_nav(user)),
+        content_type="text/html",
+    )
+
+
+def _handoff_error(exc: Exception) -> web.Response:
+    return web.json_response({"error": str(exc)}, status=404 if "no handoff named" in str(exc) else 400)
+
+
+async def api_handoffs(request: web.Request) -> web.Response:
+    from homebase.handoffs import HandoffStore
+
+    require_admin(request)
+    found = await asyncio.to_thread(HandoffStore(request.app[DB]).list, "all")
+    return web.json_response({"handoffs": [h.as_dict(summary=False) for h in found]})
+
+
+async def api_handoff(request: web.Request) -> web.Response:
+    from homebase.handoffs import HandoffError, HandoffStore
+
+    require_admin(request)
+    store = HandoffStore(request.app[DB])
+    name = request.match_info["name"]
+    try:
+        handoff, _ = await asyncio.to_thread(store.get, name)
+        backups = await asyncio.to_thread(store.backups, name)
+    except HandoffError as exc:
+        return _handoff_error(exc)
+    return web.json_response({"handoff": handoff.as_dict(), "backups": backups})
+
+
+async def api_handoff_archive(request: web.Request) -> web.Response:
+    from homebase.handoffs import HandoffError, HandoffStore
+
+    require_admin(request)
+    try:
+        from_seq = int(request.query.get("from_seq", "1"))
+        entries, next_seq = await asyncio.to_thread(HandoffStore(request.app[DB]).archive, request.match_info["name"],
+                                                    from_seq, 100, 512 * 1024)
+    except ValueError as exc:  # HandoffError is a ValueError, and so is a bad from_seq
+        return _handoff_error(exc)
+    return web.json_response({"entries": [e.as_dict() for e in entries], "next_seq": next_seq})
+
+
 # --------------------------------------------------------------------------- access (admin only)
 
 
@@ -1401,6 +1455,10 @@ def make_app(config: Config | None = None) -> web.Application:
             web.patch("/api/notes/annotations/{ann_id}", api_annotations_update),
             web.delete("/api/notes/annotations/{ann_id}", api_annotations_delete),
             web.post("/api/notes/samples", api_notes_samples),
+            web.get("/handoffs", page_handoffs),
+            web.get("/api/handoffs", api_handoffs),
+            web.get("/api/handoffs/{name}", api_handoff),
+            web.get("/api/handoffs/{name}/archive", api_handoff_archive),
             web.get("/access", page_access),
             web.get("/api/access", api_access),
             web.patch("/api/access/{username}", api_access_update),

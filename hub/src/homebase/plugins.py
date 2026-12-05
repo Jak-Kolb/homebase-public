@@ -58,6 +58,7 @@ class Registry:
     sites: list[Callable] = field(default_factory=list)
     startup: list[Callable] = field(default_factory=list)
     mcp_startup: list[Callable] = field(default_factory=list)
+    text_checks: list[Callable] = field(default_factory=list)
 
     def add_scope(self, name: str, description: str, instructions: str = "", *, include_in_all: bool = True) -> None:
         """A new MCP scope; instructions (optional) go to agents holding it, in MCP initialize."""
@@ -117,6 +118,11 @@ class Registry:
 
     def on_mcp_startup(self, fn: Callable) -> None:
         self.mcp_startup.append(fn)
+
+    def add_text_check(self, fn: Callable) -> None:
+        """fn(text) -> a reason to refuse it (one sentence), or None. Runs on text agents save in the
+        session-handoff store (handoffs.py), after the credential check."""
+        self.text_checks.append(fn)
 
 
 _LOADED: dict[tuple[str, ...], Registry] = {}

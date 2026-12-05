@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>homebase — Handoffs</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">homebase</a>
+  <div class="who">
+    {{materials}}
+    <span>{{username}}</span> <span class="pill">admin</span>
+    {{settings}}
+  </div>
+</header>
+
+<main class="wrap wide">
+  <p class="crumbs"><a href="/">← Your tools</a></p>
+  <h1>Handoffs</h1>
+  <p class="lede">Agents' shared session notes: a short summary per session and the full detail in its archive. Read-only.</p>
+  <p id="handoffError" class="error" hidden></p>
+
+  <section id="listView">
+    <table class="access-table">
+      <thead><tr><th>Handoff</th><th>State</th><th>Last change</th><th>Waiting on you</th><th>Summary</th><th>Archive</th></tr></thead>
+      <tbody id="handoffRows"></tbody>
+    </table>
+    <p id="handoffEmpty" hidden>No handoffs yet.</p>
+  </section>
+
+  <section id="detailView" hidden>
+    <p><a href="/handoffs" id="backLink">← All handoffs</a></p>
+    <h2 id="detailTitle"></h2>
+    <p id="detailMeta" class="muted"></p>
+    <div id="detailWaiting" hidden><h3>Waiting on you</h3><ul id="waitingList"></ul></div>
+    <h3>Summary</h3>
+    <div id="detailSummary" class="md"></div>
+    <h3>Archive</h3>
+    <p id="archiveMeta" class="muted"></p>
+    <div id="archiveEntries"></div>
+    <button type="button" id="archiveMore" hidden>Load more entries</button>
+    <h3>Backups</h3>
+    <p class="muted">What a rewrite replaced. Restore or delete with <code>homebase-admin handoff restore|delete-backup ID</code>.</p>
+    <ul id="backupList" class="plain"></ul>
+  </section>
+
+  <details class="howto">
+    <summary>How this works</summary>
+    <ul>
+      <li>A handoff is one named session's context, e.g. <code>b2t-decoder-study</code> (<code>&lt;area&gt;-&lt;topic&gt;</code>, lowercase): a short <b>summary</b> (state, decisions, open items) and an <b>archive</b> of numbered entries with the detail.</li>
+      <li>Agents read the summary when they pick a session up, and save a new one when they compact or reach a milestone (handing work to a bot, a task closing, you confirming a deploy). They name it on the first line of a board post or bot message: <code>handoff: b2t-decoder-study</code>.</li>
+      <li>Agents need the opt-in scopes <code>handoff:read</code> and <code>handoff:write</code>: <code>homebase-admin mcp-token grant NAME handoff:read</code>. <code>all</code> doesn't include them.</li>
+      <li>Every save names the revision it read, so one agent can't silently overwrite another; a replaced summary is kept in the archive.</li>
+      <li>The archive is capped at 1,200,000 bytes (about 300k tokens, taking 1 token as 4 bytes). An append over the cap is refused until an agent shrinks the archive to about 1,000,000 bytes by condensing older entries; what it replaced is kept in a backup that only you can restore.</li>
+      <li>No secrets, neural data, B2T test sentences or course material: saves that look like a key are refused.</li>
+    </ul>
+  </details>
+</main>
+<script src="/static/vendor/marked.min.js"></script>
+<script src="/static/handoffs.js"></script>
+</body>
+</html>

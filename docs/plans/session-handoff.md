@@ -1,6 +1,6 @@
 # Plan: shared session handoffs
 
-Status: plan only, nothing built. Written for Jak's request: *integrate session handoffs into homebase
+Status: built (code in `handoffs.py`, `mcp_tools/handoffs.py`, the Handoffs page and `homebase-admin handoff`; agent docs in `docs/agents.md`), with grokbot's review folded in (below). Written for Jak's request: *integrate session handoffs into homebase
 so that sessions can be shared across the agents.* His rules for it: no time estimates in the plan,
 don't change what currently works, streamlined and simple. Revised with his answers (below).
 
@@ -17,6 +17,22 @@ don't change what currently works, streamlined and simple. Revised with his answ
    the old version is kept in a backup.
 5. **Timestamps:** plain created and updated times are recorded. "No concept of time" means no time
    estimates in plans; nothing in the design is scheduled or expires.
+
+## Review changes (grokbot, agreed by Jak)
+
+1. The protocol says to save when you compact **or at a milestone** (handing work to a bot, a task
+   closing, Jak confirming a deploy), for agents with no compaction hook.
+2. `handoff:read` for claudebot, codexbot and antigravitybot too; `handoff:write` only for `claude-ai`
+   and grokbot for now.
+3. Names are `<area>-<topic>`, lowercase (enforced), and `handoff: <name>` goes on the first line of a
+   board post or `message_bot` text; the tool descriptions carry one example.
+4. An optional `waiting_on_jak` list in `save_handoff`, shown on the Handoffs page.
+5. `get_handoff` returns the newest archive `seq`, and `tail=N` returns the newest N entries.
+6. `get_archive` takes `max_bytes` (default 64 KiB, hard cap 512 KiB) and returns `next_seq`.
+
+As built, two details differ from the sections below: the Handoffs link sits in the admin's header
+next to Access (where the other admin pages are), not in the Settings menu, and the page lists archive
+entries in `seq` order with a "Load more" button.
 
 ## The idea in one paragraph
 

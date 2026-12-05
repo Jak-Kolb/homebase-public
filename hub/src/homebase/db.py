@@ -227,6 +227,43 @@ CREATE TABLE IF NOT EXISTS material_annotations (
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE   -- whose highlight this is
 );
 
+-- Session handoffs (handoffs.py): a summary plus numbered archive entries per named session.
+-- seq numbers are never reused (last_seq); a rewrite keeps the entries it replaced in handoff_backups.
+CREATE TABLE IF NOT EXISTS handoffs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',      -- open | closed
+    waiting_on_jak TEXT NOT NULL DEFAULT '[]',  -- JSON list of short items
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS handoff_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    handoff_id INTEGER NOT NULL REFERENCES handoffs(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL,                      -- archive | summary | condensed
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (handoff_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS handoff_backups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    handoff_id INTEGER NOT NULL REFERENCES handoffs(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    author TEXT NOT NULL,
+    entries TEXT NOT NULL,                   -- JSON list of the replaced entries, whole
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_material_annotations_path ON material_annotations(path, page);
 CREATE INDEX IF NOT EXISTS idx_board_reply ON board_posts(reply_to, id);
 CREATE INDEX IF NOT EXISTS idx_board_activity ON board_posts(last_activity_at);

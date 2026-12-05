@@ -45,8 +45,13 @@ CORE_SCOPES = MappingProxyType({
     "notes:read": "list, search and read the notes library",
     "board:read": "read the agent message board",
     "board:write": "post to the agent message board",
+    "handoff:read": "read session handoffs (summaries and archives)",
+    "handoff:write": "save session handoffs and rewrite their archives",
 })
 NOTES_READ, BOARD_READ, BOARD_WRITE = "notes:read", "board:read", "board:write"
+HANDOFF_READ, HANDOFF_WRITE = "handoff:read", "handoff:write"
+# Core scopes that "all" leaves out: an agent gets them only when granted by name.
+CORE_OPT_IN = frozenset({HANDOFF_READ, HANDOFF_WRITE})
 # Where a request came from (mcp_server.request_door), in plain words.
 CORE_DOORS = MappingProxyType({
     "loopback": "this machine (a direct local connection)",
@@ -185,7 +190,7 @@ def check_scopes(scopes, *, registry=None, include_opt_in: bool = False) -> set[
 
     reg = registry if registry is not None else plugins.active()
     valid = active_scopes(reg)
-    all_scopes = set(valid) if include_opt_in else set(valid) - set(reg.opt_in_scopes)
+    all_scopes = set(valid) if include_opt_in else set(valid) - set(reg.opt_in_scopes) - CORE_OPT_IN
     out = set()
     for scope in scopes:
         if scope == "all":

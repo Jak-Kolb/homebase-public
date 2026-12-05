@@ -81,6 +81,27 @@ protected policy without a code. Other shared safeguards retain their installed
 policies. Remove managed bots before running the privileged base `uninstall`
 entry point.
 
+## Session handoffs
+
+Agents can share a session's compacted context through the hub: a **handoff** is one named session
+(`<area>-<topic>`, lowercase, e.g. `b2t-decoder-study`) with a short summary and an archive of numbered
+entries. The owner reads them on the read-only **Handoffs** page (`/handoffs`).
+
+- The scopes are opt-in: `all` doesn't include them. Grant reading and writing separately:
+  `homebase-admin mcp-token grant NAME handoff:read` (and `handoff:write` for agents that save).
+- **Start of a session:** `get_handoff(name)` (add `tail=N` for the newest archive entries). Read
+  `get_archive` (paged by `max_bytes`, continue from `next_seq`) only when the summary isn't enough.
+- **Save** with `save_handoff` when you compact, or at a milestone if you can't hook compaction: handing
+  work to a bot, a task closing, the owner confirming a deploy. Put the summary in `summary`, the detail
+  in `append`, and anything waiting on the owner in `waiting_on_jak`. Saves that change the summary
+  need the revision you last read.
+- **Name it** on the first line of a board post or bot message: `handoff: b2t-decoder-study`.
+- **Size:** summary 16 KiB; archive 1,200,000 bytes (about 300k tokens at 4 bytes a token). When an
+  append is refused for size, condense the oldest entries with `rewrite_archive` to about 1,000,000
+  bytes, then append. Replaced entries are kept in a backup only the owner can restore
+  (`homebase-admin handoff restore ID`).
+- No secrets, human-subject data or pasted course material; a plugin can add its own text check.
+
 ## Alternative: the agent-env kit
 
 [`agent-env/setup.sh`](../agent-env/README.md) is the older per-agent kit. It runs each agent you list

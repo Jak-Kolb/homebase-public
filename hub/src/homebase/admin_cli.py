@@ -1,5 +1,5 @@
 """Admin tasks: list users, reset a password, delete a user, grant admin, manage MCP connector and agent tokens,
-decide approval requests, and export the agent board."""
+decide approval requests, export the agent board, and manage session handoffs."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pathlib import Path
 
 from homebase import plugins
 from homebase.api_tokens import (
+    CORE_OPT_IN,
     revoke_oauth,
     DOORS,
     OAUTH_PROFILE,
@@ -229,7 +230,9 @@ def profile_row(agent: Agent, uid: int | None = None) -> dict[str, str]:
     return {
         "name": agent.name,
         "kind": "oauth" if agent.name == OAUTH_PROFILE else "token" if uid is None else f"uid {uid}",
-        "scopes": "all" if agent.scopes >= set(SCOPES) else scopes or "none",
+        # "all" = every scope but the opt-in core ones (handoffs), which are listed after it when held
+        "scopes": (" ".join(["all", *sorted(agent.scopes & CORE_OPT_IN)])
+                   if agent.scopes >= set(SCOPES) - CORE_OPT_IN else scopes or "none"),
         "doors": " ".join(d for d in DOORS if d in agent.doors) or "none",
         "IPs": " ".join(agent.ips) or "any",
         "honor": "on" if agent.honor else "off",
@@ -382,6 +385,36 @@ def cmd_board_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_handoff(args: argparse.Namespace) -> int:
+    from homebase.handoffs import HandoffError, HandoffStore
+
+    _, _, db = _auth()
+    store = HandoffStore(db)
+    try:
+        if args.handoff_cmd == "list":
+            for h in store.list("all"):
+                print(f"{h.name}\t{h.state}\trev {h.revision}\t{h.updated_by} {h.updated_at}\t"
+                      f"archive {h.archive_bytes:,} B\t{h.title}")
+        elif args.handoff_cmd == "show":
+            handoff, _ = store.get(args.name)
+            print(json.dumps({**handoff.as_dict(), "backups": store.backups(args.name)}, ensure_ascii=False, indent=1))
+        elif args.handoff_cmd == "delete":
+            store.delete(args.name)
+            print(f"Deleted {args.name}, its archive and its backups.")
+        elif args.handoff_cmd == "restore":
+            done = store.restore(args.backup_id)
+            print(f"Restored entries {done['restored']} to {done['name']}; backup {args.backup_id} removed.")
+        elif args.handoff_cmd == "delete-backup":
+            store.delete_backup(args.backup_id)
+            print(f"Deleted backup {args.backup_id}.")
+    except HandoffError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     import homebase
     from homebase import envfile
@@ -492,6 +525,20 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument("host")
     t.add_argument("agent", help="agent name, or * for every agent")
     t.set_defaults(func=cmd_approvals)
+
+    p = sub.add_parser("handoff", help="session handoffs: list, show, delete, and restore or delete archive backups")
+    hp = p.add_subparsers(dest="handoff_cmd", required=True)
+    hp.add_parser("list", help="every handoff, open and closed").set_defaults(func=cmd_handoff)
+    for verb, what in (("show", "one handoff with its summary and backups, as JSON"),
+                       ("delete", "a handoff with its archive and backups")):
+        t = hp.add_parser(verb, help=what)
+        t.add_argument("name")
+        t.set_defaults(func=cmd_handoff)
+    for verb, what in (("restore", "put a backup's entries back under their own seq numbers"),
+                       ("delete-backup", "delete a backup")):
+        t = hp.add_parser(verb, help=what)
+        t.add_argument("backup_id", type=int)
+        t.set_defaults(func=cmd_handoff)
 
     p = sub.add_parser("board-export", help="write every board post, deleted ones included, to a JSON file (mode 600)")
     p.add_argument("path")

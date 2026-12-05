@@ -82,14 +82,14 @@ class McpTool:
 
 
 def load_tools(registry=None) -> dict[str, McpTool]:
-    """Core tools (notes, board) plus every plugin's (homebase.plugins)."""
+    """Core tools (notes, board, handoffs) plus every plugin's (homebase.plugins)."""
     from homebase import plugins
-    from homebase.mcp_tools import board, notes
+    from homebase.mcp_tools import board, handoffs, notes
 
     registry = registry if registry is not None else plugins.active()
     valid_scopes = active_scopes(registry)
     tools: dict[str, McpTool] = {}
-    for tool in [*notes.TOOLS, *board.TOOLS, *registry.mcp_tools]:
+    for tool in [*notes.TOOLS, *board.TOOLS, *handoffs.TOOLS, *registry.mcp_tools]:
         if tool.name in tools:
             raise ValueError(f"duplicate MCP tool name: {tool.name}")
         if tool.scope not in valid_scopes:
