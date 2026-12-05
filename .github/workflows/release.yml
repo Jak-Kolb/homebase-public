@@ -1,0 +1,26 @@
+name: release
+# When a version tag (vX.Y.Z) is pushed, attach install-homebase.sh to its GitHub release (creating
+# the release if there isn't one), so the README's one-file download always gets the newest installer.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Attach install-homebase.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          bash -n install-homebase.sh
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" install-homebase.sh --clobber
+          else
+            gh release create "$TAG" install-homebase.sh --title "homebase $TAG" --generate-notes
+          fi

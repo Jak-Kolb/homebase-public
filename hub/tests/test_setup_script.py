@@ -90,7 +90,7 @@ def test_when_the_service_cant_start_it_says_so(clone, tmp_path):
               FAIL_SERVICE="1")
     assert res.returncode == 0, res.stderr
     assert "run --quiet homebase service on --linger yes" in calls(tmp_path)
-    assert "Starting it in this terminal instead." in res.stdout and "Start homebase with" in res.stdout
+    assert "homebase runs in a terminal instead" in res.stdout and "Start homebase with" in res.stdout
 
 
 def test_an_openai_compatible_url_and_key_file(clone, tmp_path):

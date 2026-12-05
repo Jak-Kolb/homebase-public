@@ -193,7 +193,7 @@ RUNNING=0
 if [[ $SERVICE == on ]]; then
   say "Background service"
   LINGER=${LINGER_OPT:-$( (( YES )) && echo no || echo ask)}
-  if HB service on --linger "$LINGER"; then RUNNING=1; else echo "Starting it in this terminal instead."; fi
+  if HB service on --linger "$LINGER"; then RUNNING=1; else echo "No background service here; homebase runs in a terminal instead."; fi
 fi
 
 say "Updates"
