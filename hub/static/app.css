@@ -769,3 +769,24 @@ button.toggle { margin: 8px 0 0; padding: 4px 0; }
 .wrap-row { flex-wrap: wrap; gap: .8rem; margin: .5rem 0 1rem; }
 ul.plain { list-style: none; padding: 0; }
 .update-notice { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); color: var(--warn); background: var(--warn-bg); }
+
+/* Cloud-agent setup prompt on Help: keep the box compact instead of the default 50vh editor. */
+textarea.cloud-prompt {
+  min-height: 18rem;
+  margin-top: 6px;
+}
+#cloud-agent-setup label input {
+  display: block;
+  width: min(20rem, 100%);
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--input);
+  color: var(--text);
+  font: inherit;
+}
+#cloud-agent-setup label input:focus {
+  outline: 2px solid var(--accent);
+  border-color: transparent;
+}

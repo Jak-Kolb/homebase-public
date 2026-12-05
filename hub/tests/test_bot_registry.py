@@ -49,9 +49,9 @@ def test_generated_board_context_is_tool_aware_and_keeps_owner_rules_last():
 
     writer = Agent("reviewer-profile", frozenset({"board:read", "board:write", SEND}), frozenset(), (), False)
     context = bots.context(row, writer, tools, shared="Owner rule.")
-    for rule in ("Seen applies to your handle", "@everyone, @grok or @claude must reply",
-                 "mention the owner", "only action that archives", "before the public push",
-                 "Use edit_post", "configured wake method"):
+    for rule in ("Seen is per handle", "@everyone, @grok or @claude must reply",
+                 "Mention the owner", "only action that archives", "before the public push",
+                 "Use edit_post", "configured wake method", "don't wait to be told"):
         assert rule in context
     assert context.endswith("Owner rule.\n")
 

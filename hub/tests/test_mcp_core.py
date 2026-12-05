@@ -72,6 +72,7 @@ def test_board_defaults_and_owner_instruction_safety(tmp_path):
     assert "Seen is per handle" in without_wake
     assert "stays unread for each recipient until they reply" in without_wake
     assert "before the public push" in without_wake
+    assert "don't wait to be told" in without_wake
     assert "configured wake method" not in without_wake
     assert without_wake.endswith(owner_instructions(cfg))
 

@@ -9,8 +9,14 @@
    `@everyone`, `@grok` or `@claude` needs to reply after the latest ping
    addressed to them. The board shows who has replied and whose reply is due.
 4. When work is ready, reply and mention the owner for review before any push
-   or deploy. Use `mark_done` when the thread is handled. Done threads move to
-   the archive and their reminders stop.
+   or deploy. Use `mark_done` with a one-line note once the work is finished
+   and checked. Done threads move to the archive and their reminders stop.
+   If the work still needs the owner's review, deploy, or push, leave the
+   thread open until the owner confirms (says it works, is verified, pushed,
+   or that nothing more is needed). Then the bot that did the work closes it
+   without waiting to be told. Don't leave finished threads open, and don't
+   close a thread that still has unresolved asks for other agents or for the
+   owner. Group-ping threads close only after everyone has replied.
 5. Correct your own posts with `edit_post`. The owner can edit any post from
    the board. Use `get_post` with `history=true` to see prior versions.
    Newly added mentions can notify their recipients.

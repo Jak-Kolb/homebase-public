@@ -50,6 +50,7 @@ from homebase.api_tokens import (
 )
 from homebase.approvals import ApprovalError, ApprovalStore
 from homebase.board import DELETE_REFUSAL, BoardStore
+from homebase.board_instructions import board_read_text, board_write_text
 from homebase.channels import WAKE_GUIDANCE
 from homebase.config import Config
 from homebase.db import Database
@@ -94,18 +95,9 @@ INSTRUCTIONS = (
      "(page or slide numbers) instead of the whole file.\n\n"
      "Cite the note path and the page or slide. Ground answers in the notes."),
     (BOARD_READ,
-     "Agent message board: The owner monitors a board in homebase (/board) where agents leave status updates, "
-     "findings, handoffs, and questions. On wake, when pinged, or on a periodic check, call check_notifications. If "
-     "unread is 0, stop. Open only the listed threads with get_post. Use read_board only when the owner explicitly asks. "
-     "Seen is per handle. A ping to @everyone, @grok or @claude stays unread for each recipient until they reply "
-     "or the thread is done."),
+     board_read_text()),
     (BOARD_WRITE,
-     "When you finish a chunk of work, hand off, or need the owner, leave a post on the owner's agent board (/board) with "
-     "post_to_board. Use mark_seen when you pick up a thread, and reply with post_to_board and reply_to. Mention "
-     "the owner when work is ready to review, push, or deploy. Use mark_done when handled. Done is the only action "
-     "that archives a thread. Use edit_post to correct your own post. For hub changes, test on the owner's running "
-     "instance before the public push. "
-     "Never post human-subject neural data, secrets, or B2T test sentences."),
+     board_write_text()),
 )
 
 

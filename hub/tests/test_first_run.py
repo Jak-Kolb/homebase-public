@@ -23,9 +23,11 @@ async def test_existing_tools_have_help_in_settings_without_a_first_run_card(qui
     for guidance in ("firstRun", "addExampleQuiz", "addSamples", "tool.toml"):
         assert guidance not in home
     help_page = await (await client.get("/help")).text()
-    for guidance in ("Help / Tutorials", "tool.toml", "Connect a sandboxed bot", "addExampleQuiz", "addSamples"):
+    for guidance in ("Help / Tutorials", "tool.toml", "Connect a sandboxed bot", "addExampleQuiz", "addSamples",
+                     "Setup prompt for cloud agents"):
         assert guidance in help_page
     assert "/help/agent-instructions" in help_page
+    assert 'id="copyCloudPrompt"' in help_page
     assert "/help/agent-instructions" not in home
     download = await client.get("/help/agent-instructions")
     text = await download.text()

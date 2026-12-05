@@ -304,13 +304,27 @@ async def page_help(request: web.Request) -> web.Response:
 
 async def download_agent_instructions(request: web.Request) -> web.Response:
     require_admin(request)
-    source = request.app[CFG].repo_root.parent / "docs" / "agent-instructions.example.md"
-    if not source.is_file():
-        raise web.HTTPNotFound()
+    from homebase.board_instructions import example_markdown
     return web.Response(
-        body=source.read_bytes(), content_type="text/markdown", charset="utf-8",
+        text=example_markdown(), content_type="text/markdown", charset="utf-8",
         headers={"Content-Disposition": 'attachment; filename="agent-instructions.example.md"'},
     )
+
+
+async def api_cloud_agent_prompt(request: web.Request) -> web.Response:
+    """Admin-only setup prompt for cloud agents. Never includes a token."""
+    require_admin(request)
+    from homebase.board_instructions import safe_handle, setup_prompt
+    handle = safe_handle(request.query.get("handle", ""))
+    cfg = request.app[CFG]
+    board_url = str(request.url.origin()).rstrip("/") + "/board"
+    prompt = setup_prompt(handle=handle, owner=cfg.owner_handle, board_url=board_url)
+    return web.json_response({
+        "prompt": prompt,
+        "handle": handle,
+        "owner": cfg.owner_handle,
+        "board_url": board_url,
+    })
 
 
 async def api_notes_samples(request: web.Request) -> web.Response:
@@ -1284,6 +1298,7 @@ def make_app(config: Config | None = None) -> web.Application:
             web.get("/", page_home),
             web.get("/help", page_help),
             web.get("/help/agent-instructions", download_agent_instructions),
+            web.get("/api/help/cloud-agent-prompt", api_cloud_agent_prompt),
             web.get("/login", page_login),
             web.get("/health", api_health),
             web.post("/api/signup", api_signup),

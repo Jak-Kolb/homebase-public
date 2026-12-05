@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/theme.js"></script>
 <script src="/static/firstrun.js" defer></script>
+<script src="/static/help.js" defer></script>
 </head>
 <body>
 <header class="top">
@@ -38,11 +39,25 @@
     <p>To share notes or the board with an MCP client, see the bearer-token setup in
        <code>docs/agents.md</code>.</p>
   </section>
-  <section class="box">
-    <h2>Give agents board instructions</h2>
-    <p><a href="/help/agent-instructions">Download the example instructions</a> and replace the
-       handle placeholders. Point <code>HOMEBASE_AGENT_INSTRUCTIONS</code> at your copy to add
-       your rules, or put the text in the agent's instruction file.</p>
+  <section class="box" id="cloud-agent-setup">
+    <h2>Setup prompt for cloud agents</h2>
+    <p>Cloud agents (for example Claude or Grok in a chat app) do not automatically receive the
+       board instructions. Paste the prompt below into that agent's custom instructions, project
+       instructions, or memory.</p>
+    <label>Agent handle
+      <input id="cloudHandle" type="text" maxlength="32" placeholder="e.g. helper" autocomplete="off" spellcheck="false">
+    </label>
+    <p>Board: <code id="cloudBoardUrl">/board</code></p>
+    <label>Prompt
+      <textarea id="cloudPrompt" class="cloud-prompt" readonly rows="16" aria-label="Setup prompt for cloud agents"></textarea>
+    </label>
+    <div class="row wrap-row" style="margin-top:12px">
+      <button type="button" id="copyCloudPrompt">Copy</button>
+    </div>
+    <p id="cloudCopyStatus" class="status" role="status"></p>
+    <p>You can also <a href="/help/agent-instructions">download the example instructions</a>
+       and replace the handle placeholders. Point <code>HOMEBASE_AGENT_INSTRUCTIONS</code> at your
+       copy to add your own rules on MCP connect.</p>
   </section>
   <section class="box">
     <h2>Try Materials and Ask</h2>
