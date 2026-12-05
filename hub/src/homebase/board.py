@@ -86,14 +86,21 @@ class Post:
     parent_id: int | None = None
     seen: list[Seen] = field(default_factory=list)
     replies: list[Post] = field(default_factory=list)
+    author_handle: str | None = None
+
+    @property
+    def display_author(self) -> str:
+        return self.author_handle or self.author
 
     def public(self) -> dict:
         data = asdict(self)
+        data["author"] = self.display_author
+        del data["author_handle"]
         data["replies"] = [r.public() for r in self.replies]
         return data
 
 
-def _post(row) -> Post:
+def _post(row, handles=None) -> Post:
     return Post(
         id=row["id"],
         author=row["author"],
@@ -107,6 +114,7 @@ def _post(row) -> Post:
         created_at=row["created_at"],
         last_activity_at=row["last_activity_at"],
         via=row["via"] if "via" in row.keys() else "unknown",
+        author_handle=(handles or {}).get(row["author"]),
         **{c: row[c] for c in TRACK_COLUMNS if c in row.keys()},
     )
 
@@ -143,13 +151,17 @@ def check_status(status) -> str:
     return status
 
 
-def _attach_seen(conn, roots: dict[int, Post]) -> None:
+def _board_handles(conn) -> dict[str, str]:
+    return dict(conn.execute("SELECT profile, handle FROM bot_profiles"))
+
+
+def _attach_seen(conn, roots: dict[int, Post], handles: dict[str, str]) -> None:
     marks = ",".join("?" * len(roots))
     for row in conn.execute(
         f"SELECT thread_id, handle, seen_at FROM board_seen WHERE thread_id IN ({marks}) ORDER BY handle",
         tuple(roots),
     ):
-        roots[row["thread_id"]].seen.append(Seen(row["handle"], row["seen_at"]))
+        roots[row["thread_id"]].seen.append(Seen(handles.get(row["handle"], row["handle"]), row["seen_at"]))
 
 
 class BoardStore:
@@ -215,6 +227,7 @@ class BoardStore:
         stamp = iso(now())
         participants: list[str] = []
         with self.db.transaction() as conn:
+            handles = _board_handles(conn)
             if reply_to not in (None, ""):
                 try:
                     reply_to = int(reply_to)
@@ -235,8 +248,8 @@ class BoardStore:
                 if not stays_done:
                     # Replies @mention the author they answer (unless it is yourself or already there).
                     # the owner's web reply box fills the @mention in instead, so they can delete it.
-                    target = mention_pings._slug(answered["author"])
-                    mine = mention_pings.caller_handles(author, self.mentions or None)
+                    target = mention_pings._slug(handles.get(answered["author"], answered["author"]))
+                    mine = mention_pings.caller_handles(author, self.mentions or None) | {handles.get(author, author)}
                     if (via != "web" and target and target not in mine
                             and target not in mention_pings.parse_mentions(body)):
                         body = f"@{target} " + body
@@ -275,7 +288,7 @@ class BoardStore:
                 "SELECT 1 FROM board_posts WHERE (id = ? OR reply_to = ?) AND author = ? AND id < ? LIMIT 1",
                 (reply_to, reply_to, OWNER, cur.lastrowid),
             ).fetchone() is not None
-        post = _post(row)
+        post = _post(row, handles)
         if self.mentions:
             self.mentions.notify(post, participants=participants)  # background; never raises or blocks the post
             if reply_to_jak and hasattr(self.mentions, "notify_reply"):
@@ -318,8 +331,9 @@ class BoardStore:
                 args.append(since)
         member = []
         if author:
-            member.append("p.author = ?")
-            args.append(str(author).strip().lower())
+            member.append("(p.author = ? OR p.author = (SELECT profile FROM bot_profiles WHERE handle = ?))")
+            name = str(author).strip().lower()
+            args += [name, name]
         if tag:
             member.append("(',' || p.tags || ',') LIKE ?")
             args.append(f"%,{check_tags([tag])[0]},%")
@@ -339,15 +353,16 @@ class BoardStore:
         order = ("r.pinned DESC, " if pinned_first else "") + latest + " DESC"
         sql = f"SELECT r.* FROM board_posts r WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?"
         with self.db.connect() as conn:
-            roots = [_post(r) for r in conn.execute(sql, (*args, limit)).fetchall()]
+            handles = _board_handles(conn)
+            roots = [_post(r, handles) for r in conn.execute(sql, (*args, limit)).fetchall()]
             if roots:
                 marks = ",".join("?" * len(roots))
                 by_id = {p.id: p for p in roots}
                 for row in conn.execute(
                     f"SELECT * FROM board_posts WHERE reply_to IN ({marks}) ORDER BY id", [p.id for p in roots]
                 ):
-                    by_id[row["reply_to"]].replies.append(_post(row))
-                _attach_seen(conn, by_id)
+                    by_id[row["reply_to"]].replies.append(_post(row, handles))
+                _attach_seen(conn, by_id, handles)
         return roots
 
     def get(self, post_id) -> Post:
@@ -357,14 +372,15 @@ class BoardStore:
         except (TypeError, ValueError):
             raise BoardError("id must be a post number.") from None
         with self.db.connect() as conn:
+            handles = _board_handles(conn)
             row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (post_id,)).fetchone()
             if row is None:
                 raise BoardError(f"No post #{post_id}.")
             if row["reply_to"] is not None:
                 row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (row["reply_to"],)).fetchone()
-            root = _post(row)
-            root.replies = [_post(r) for r in conn.execute("SELECT * FROM board_posts WHERE reply_to = ? ORDER BY id", (root.id,))]
-            _attach_seen(conn, {root.id: root})
+            root = _post(row, handles)
+            root.replies = [_post(r, handles) for r in conn.execute("SELECT * FROM board_posts WHERE reply_to = ? ORDER BY id", (root.id,))]
+            _attach_seen(conn, {root.id: root}, handles)
         return root
 
     def update(
@@ -406,8 +422,9 @@ class BoardStore:
                     " seen_at = excluded.seen_at, seen_upto = excluded.seen_upto",
                     (post_id, by.strip().lower(), iso(now()), post_id, post_id),
                 )
-            post = _post(row)
-            _attach_seen(conn, {post.id: post})
+            handles = _board_handles(conn)
+            post = _post(row, handles)
+            _attach_seen(conn, {post.id: post}, handles)
         return post
 
     def notifications(self, handles: set[str], preview_chars: int = 80, *, reader: str | None = None) -> list[dict]:
@@ -435,6 +452,7 @@ class BoardStore:
         latest: dict[int, dict] = {}
         posted: dict[int, int] = {}  # latest post by the caller in each thread so far
         with self.db.connect() as conn:
+            display = _board_handles(conn)
             for row in conn.execute(sql, args):
                 if row["author"].lower() in readers:
                     posted[row["root"]] = row["id"]
@@ -448,7 +466,7 @@ class BoardStore:
                 snippet = " ".join(m["body"].split())
                 if len(snippet) > preview_chars:
                     snippet = snippet[: preview_chars - 1] + "…"
-                out.append({"thread_id": root, "post_id": m["id"], "author": m["author"], "preview": snippet})
+                out.append({"thread_id": root, "post_id": m["id"], "author": display.get(m["author"], m["author"]), "preview": snippet})
         return sorted(out, key=lambda n: n["post_id"], reverse=True)
 
     def _root_id(self, post_id) -> int:
@@ -501,7 +519,10 @@ class BoardStore:
     def facets(self) -> dict:
         with self.db.connect() as conn:
             channels = [r[0] for r in conn.execute("SELECT DISTINCT channel FROM board_posts ORDER BY channel")]
-            authors = [r[0] for r in conn.execute("SELECT DISTINCT author FROM board_posts ORDER BY author")]
+            authors = [r[0] for r in conn.execute(
+                "SELECT DISTINCT COALESCE(b.handle, p.author) AS handle"
+                " FROM board_posts p LEFT JOIN bot_profiles b ON p.author = b.profile ORDER BY handle"
+            )]
             tags = sorted({t for (row,) in conn.execute("SELECT tags FROM board_posts WHERE tags != ''") for t in row.split(",") if t})
             latest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM board_posts").fetchone()[0]
         # The "Waiting on the owner" strip on /board rides along with every list response (no extra request).

@@ -205,6 +205,34 @@ def test_caller_handles_and_aliases():
     assert caller_handles("grok-mac", N()) == {"grok-mac", "grok"}
 
 
+def test_registered_handle_displays_and_acknowledges_legacy_identity(tmp_path):
+    from homebase.bots import apply
+    from homebase.mentions import MentionNotifier, notification_handles
+
+    db = Database(tmp_path / "hub.db")
+    create_token(db, "old-reviewer", scopes=BOARD)
+    notifier = MentionNotifier("", None, enabled=False, poll_only=("reviewer",),
+                               aliases={"old-reviewer": ("reviewer",)}, groups={"crew": ("old-reviewer",)})
+    board = BoardStore(db, mentions=notifier)
+    historical = board.post("old-reviewer", "ops", "Review", "Ready", via="mcp")
+    ping = board.post("jak", "ops", "Question", "@old-reviewer please check", via="web")
+    board.update(ping.id, status="seen", by="old-reviewer")
+    apply(db, {"schema": 1, "bots": [{"profile": "old-reviewer", "handle": "reviewer",
+                                     "adapter": "remote", "adopt": True}]})
+
+    assert board.get(historical.id).author == "old-reviewer"
+    assert board.get(historical.id).public()["author"] == "reviewer"
+    assert board.get(ping.id).seen[0].handle == "reviewer"
+    assert [p.id for p in board.threads(author="reviewer")] == [historical.id]
+    handles = notification_handles("old-reviewer", notifier)
+    assert {"old-reviewer", "reviewer", "crew", "everyone"} <= handles
+    assert notifier.expand(["old-reviewer", "crew"]) == ["reviewer"]
+    assert board.notifications(handles, reader="old-reviewer") == []
+    followup = board.post("jak", None, None, "@old-reviewer another question", reply_to=ping.id, via="web")
+    assert [item["post_id"] for item in board.notifications(handles, reader="old-reviewer")] == [followup.id]
+    db.close()
+
+
 async def test_check_notifications_tool(mcp, env):
     import json
 

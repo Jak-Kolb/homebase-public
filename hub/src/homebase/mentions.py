@@ -114,10 +114,19 @@ class MentionNotifier:
     _reply_pending: dict = field(default_factory=dict, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
+    def target_handle(self, handle: str) -> str:
+        """Resolve a mention alias to the configured webhook or polling handle."""
+        handle = _slug(handle)
+        targets = (*self.allow, *self.poll_only)
+        if handle in targets:
+            return handle
+        alternatives = caller_handles(handle, self)
+        return next((name for name in targets if name in alternatives), handle)
+
     def group_members(self) -> dict[str, list[str]]:
         """Group handle -> members, with @everyone = every webhook and poll-only handle."""
-        out = {_slug(g): [_slug(m) for m in ms] for g, ms in (self.groups or {}).items()}
-        out[EVERYONE] = list(dict.fromkeys([*(_slug(a) for a in self.allow), *(_slug(a) for a in self.poll_only)]))
+        out = {_slug(g): list(dict.fromkeys(self.target_handle(m) for m in ms)) for g, ms in self.groups.items()}
+        out[EVERYONE] = list(dict.fromkeys(self.target_handle(m) for m in (board_mod.OWNER, *self.allow, *self.poll_only)))
         return out
 
     def expand(self, handles: list[str]) -> list[str]:
@@ -125,7 +134,7 @@ class MentionNotifier:
         groups = self.group_members()
         out: list[str] = []
         for h in handles:
-            for m in groups.get(_slug(h), [_slug(h)]):
+            for m in groups.get(_slug(h), [self.target_handle(h)]):
                 if m not in out:
                     out.append(m)
         return out
@@ -384,7 +393,13 @@ def caller_handles(agent: str, notifier: MentionNotifier | None = None) -> set[s
     me = _slug(agent)
     aliases = dict(DEFAULT_ALIASES)
     aliases.update(getattr(notifier, "aliases", None) or {})
-    return {me, *(_slug(a) for a in aliases.get(me, ()))}
+    if me in aliases:
+        return {me, *(_slug(a) for a in aliases[me])}
+    for profile, names in aliases.items():
+        group = {_slug(a) for a in names}
+        if me in group:
+            return {profile, *group}
+    return {me}
 
 
 def notification_handles(agent: str, notifier: MentionNotifier | None = None) -> set[str]:

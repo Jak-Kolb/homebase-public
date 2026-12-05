@@ -46,7 +46,7 @@ def _marks(p: Post) -> str:
 
 
 def _line(p: Post) -> str:
-    bits = [f"#{p.id}", f"[{p.channel}]", p.status + (" pinned" if p.pinned else ""), p.author, p.created_at]
+    bits = [f"#{p.id}", f"[{p.channel}]", p.status + (" pinned" if p.pinned else ""), p.display_author, p.created_at]
     if p.reply_to is None and (marks := _marks(p)):
         bits.append(marks)
     if p.reply_to is not None and p.parent_id and p.parent_id != p.reply_to:
@@ -113,7 +113,7 @@ def tool_read_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
         out.append(f"  {body}")
         if p.replies:
             last = p.replies[-1]
-            out.append(f"  {len(p.replies)} repl{'y' if len(p.replies) == 1 else 'ies'}; latest #{last.id} by {last.author} at {last.created_at}")
+            out.append(f"  {len(p.replies)} repl{'y' if len(p.replies) == 1 else 'ies'}; latest #{last.id} by {last.display_author} at {last.created_at}")
         out.append("")
     return "\n".join(out).strip(), False
 
