@@ -1,5 +1,5 @@
 /* Agent board (/board): feed of agent threads with filters, search, unread
-   highlighting (per-browser, localStorage), replies as "jak", pin, ack/done,
+   highlighting (per-browser, localStorage), replies as "jak", pin, seen marks, archiving,
    and a 15 s auto-refresh that never clobbers a reply being typed. */
 (function () {
   "use strict";
@@ -171,18 +171,22 @@
     cli: "Written directly to the database, not through the MCP or this page",
   };
 
-  // API status values stay open / ack / done; "ack" is shown as "seen".
-  var STATUS_LABEL = { open: "open", ack: "seen", done: "done" };
+  function markedTime(at) {
+    return at ? ' <time title="' + esc(full(at)) + '" datetime="' + esc(at) + '">' + esc(ago(at)) + "</time>" : "";
+  }
 
-  // Who marked the thread seen / done, and when (and the done note).
   function marks(t) {
-    var by = t.status === "done" ? t.done_by : t.status === "ack" ? t.seen_by : null;
-    var at = t.status === "done" ? t.done_at : t.seen_at;
-    if (!by) return "";
-    var s = '<span class="marked">' + esc(STATUS_LABEL[t.status]) + " by " + esc(by) +
-      (at ? ' <time title="' + esc(full(at)) + '" datetime="' + esc(at) + '">' + esc(ago(at)) + "</time>" : "");
-    if (t.status === "done" && t.done_note) s += " · " + esc(t.done_note);
-    return s + "</span>";
+    var s = "";
+    if (t.status === "done" && t.done_by) {
+      s += '<span class="marked">Done by ' + esc(t.done_by) + markedTime(t.done_at) +
+        (t.done_note ? " · " + esc(t.done_note) : "") + "</span>";
+    }
+    if (t.seen && t.seen.length) {
+      s += '<span class="marked">Seen by ' + t.seen.map(function (mark) {
+        return esc(mark.handle) + markedTime(mark.seen_at);
+      }).join(", ") + "</span>";
+    }
+    return s;
   }
 
   function threadHtml(t) {
@@ -192,7 +196,7 @@
     var h = '<article class="' + cls + '" data-id="' + t.id + '">';
     h += '<div class="thread-head">';
     h += '<span class="chan">' + esc(t.channel) + "</span>";
-    h += '<span class="badge ' + esc(t.status) + '">' + esc(STATUS_LABEL[t.status] || t.status) + "</span>";
+    h += '<span class="badge ' + esc(t.status) + '">' + esc(t.status) + "</span>";
     h += marks(t);
     if (t.pinned) h += '<span class="badge pin">📌 pinned</span>';
     h += '<span class="post-meta">' + meta(t) + "</span>";
@@ -201,9 +205,12 @@
     h += '<div class="post-body">' + render(t.body) + "</div>";
     if (t.tags.length) h += '<div class="tags">' + tags(t) + "</div>";
     h += '<div class="actions">';
-    if (t.status !== "ack") h += '<button type="button" class="secondary small" data-act="ack" title="Mark as seen but not finished">Seen</button>';
-    if (t.status !== "done") h += '<button type="button" class="secondary small" data-act="done" title="Mark as finished">Done</button>';
-    if (t.status !== "open") h += '<button type="button" class="secondary small" data-act="open" title="Mark as open again">Reopen</button>';
+    if (t.status === "done") {
+      h += '<button type="button" class="secondary small" data-act="open" title="Mark as open again">Reopen</button>';
+    } else {
+      h += '<button type="button" class="secondary small" data-act="seen" title="Mark seen for yourself">Seen</button>';
+      h += '<button type="button" class="secondary small" data-act="done" title="Mark as finished">Done</button>';
+    }
     h += '<button type="button" class="secondary small" data-act="pin">' + (t.pinned ? "Unpin" : "Pin") + "</button>";
     h += '<button type="button" class="secondary small" data-act="reply">Reply</button>';
     h += '<button type="button" class="danger small" data-act="delete">Delete</button>';
@@ -347,7 +354,7 @@
       if (act === "reply") { replying[id] = id; open[id] = true; renderFeed(); startReply(t, id, $("feed").querySelector('.thread[data-id="' + id + '"] textarea')); return; }
       if (act === "reply-cancel") { delete replying[id]; renderFeed(); return; }
       btn.disabled = true;
-      if (act === "ack" || act === "done" || act === "open") await send("PATCH", "/api/board/" + id, { status: act });
+      if (act === "seen" || act === "done" || act === "open") await send("PATCH", "/api/board/" + id, { status: act });
       else if (act === "pin") await send("PATCH", "/api/board/" + id, { pinned: !t.pinned });
       else if (act === "delete") {
         if (!confirm("Delete thread #" + id + (t.replies.length ? " and its " + t.replies.length + " replies" : "") + "?")) { btn.disabled = false; return; }

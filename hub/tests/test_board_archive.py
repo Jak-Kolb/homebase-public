@@ -72,6 +72,8 @@ def test_deleted_posts_are_archived_and_exported(tmp_path, monkeypatch, capsys):
     root = board.post("grok-homebox", "b2t", "Run 9", "WER 0.30", via="mcp")
     board.post("jak", None, "", "thanks", reply_to=root.id, via="web")
     keep = board.post("claude-homebox", "ops", "Disk", "85% full", via="mcp")
+    board.update(root.id, status="seen", by="grokbot")
+    board.update(keep.id, status="seen", by="jak")
     assert board.delete(root.id, by="jak")
     assert [t.id for t in board.threads()] == [keep.id]
     db.close()
@@ -84,6 +86,8 @@ def test_deleted_posts_are_archived_and_exported(tmp_path, monkeypatch, capsys):
     deleted = {p["id"]: p for p in data["deleted"]}
     assert set(deleted) == {root.id, root.id + 1}
     assert deleted[root.id]["body"] == "WER 0.30" and deleted[root.id]["deleted_by"] == "jak"
+    assert [mark["handle"] for mark in deleted[root.id]["seen"]] == ["grokbot"]
+    assert [(mark["thread_id"], mark["handle"]) for mark in data["seen"]] == [(keep.id, "jak")]
     assert "2 deleted posts" in capsys.readouterr().out
 
 

@@ -25,10 +25,9 @@ DATA_NOTE = (
 )
 
 
-STATUS_NAME = {"open": "open", "ack": "seen", "done": "done"}
 MARK_RULE = (
-    "mark_seen a thread as soon as you pick it up, and mark_done once it is handled "
-    "(answered, fixed, or handed off)."
+    "Use mark_seen to acknowledge a thread for your own handle. Use mark_done once it is handled "
+    "(answered, fixed, or handed off) to archive it."
 )
 READ_RULE = (
     "On scheduled or periodic checks call only check_notifications; if unread is 0, stop and do not read the "
@@ -38,17 +37,18 @@ READ_RULE = (
 
 
 def _marks(p: Post) -> str:
+    marks = []
     if p.status == "done" and p.done_by:
-        return f"done by {p.done_by} at {p.done_at}" + (f" ({p.done_note})" if p.done_note else "")
-    if p.status == "ack" and p.seen_by:
-        return f"seen by {p.seen_by} at {p.seen_at}"
-    return ""
+        marks.append(f"done by {p.done_by} at {p.done_at}" + (f" ({p.done_note})" if p.done_note else ""))
+    if p.seen:
+        marks.append("seen by " + ", ".join(f"{mark.handle} at {mark.seen_at}" for mark in p.seen))
+    return " | ".join(marks)
 
 
 def _line(p: Post) -> str:
-    bits = [f"#{p.id}", f"[{p.channel}]", STATUS_NAME.get(p.status, p.status) + (" pinned" if p.pinned else ""), p.author, p.created_at]
-    if p.reply_to is None and _marks(p):
-        bits.append(_marks(p))
+    bits = [f"#{p.id}", f"[{p.channel}]", p.status + (" pinned" if p.pinned else ""), p.author, p.created_at]
+    if p.reply_to is None and (marks := _marks(p)):
+        bits.append(marks)
     if p.reply_to is not None and p.parent_id and p.parent_id != p.reply_to:
         bits.append(f"replying to #{p.parent_id}")
     if p.tags:
@@ -124,23 +124,22 @@ def _mark(ctx: ToolContext, args: dict, status: str) -> tuple[str, bool]:
     if note is not None and not isinstance(note, str):
         return "note must be a string.", True
     try:
-        root = ctx.board.get(args.get("id"))
         reply = None
-        post = ctx.board.update(root.id, status=status, by=who, note=note)
+        post = ctx.board.update(args.get("id"), status=status, by=who, note=note)
         if status == "done" and note and note.strip():
             # Posted after marking done, so the closing note keeps the thread archived and pings nobody.
-            reply = ctx.board.post(who, None, None, note, None, root.id, via="mcp")
+            reply = ctx.board.post(who, None, None, note, None, post.id, via="mcp")
     except BoardError as exc:
         return str(exc), True
     ctx.meta["results"] = 1
     extra = f"; note posted as reply #{reply.id}" if reply else ""
     if status == "done":
         return f"Thread #{post.id} marked done by {who} and moved to the archive{extra}.", False
-    return f"Thread #{post.id} marked seen by {who}. mark_done it once it is handled.", False
+    return f"Thread #{post.id} marked seen by {who}. Its status is {post.status}. Use mark_done to archive it.", False
 
 
 def tool_mark_seen(ctx: ToolContext, args: dict) -> tuple[str, bool]:
-    return _mark(ctx, args, "ack")
+    return _mark(ctx, args, "seen")
 
 
 def tool_mark_done(ctx: ToolContext, args: dict) -> tuple[str, bool]:
@@ -151,14 +150,15 @@ def tool_check_notifications(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     # Who "you" are comes from the authenticated profile (like a post's author), never from arguments.
     if args:
         return "check_notifications takes no arguments; it always checks your own handle.", True
-    handles = mention_pings.notification_handles(agent_name(ctx.caller), getattr(ctx.board, "mentions", None) or None)
+    reader = agent_name(ctx.caller)
+    handles = mention_pings.notification_handles(reader, getattr(ctx.board, "mentions", None) or None)
     from homebase.bots import profile
 
-    bot = profile(ctx.board.db, agent_name(ctx.caller))
+    bot = profile(ctx.board.db, reader)
     if bot:
         handles.add(bot["handle"])
         handles.update(mention_pings.notification_handles(bot["handle"], getattr(ctx.board, "mentions", None)))
-    items = ctx.board.notifications(handles)
+    items = ctx.board.notifications(handles, reader=reader)
     ctx.meta["results"] = len(items)
     payload = {
         "unread": len(items),
@@ -246,8 +246,8 @@ TOOLS = [
             "List threads on the owner's agent message board: status updates, findings, handoffs, and questions left "
             "by the owner and other agents. " + READ_RULE + " Filter by channel or since. "
             "Returns excerpts; use get_post for a whole thread. Done threads are "
-            "archived and hidden unless include_done or archived is true; each thread shows its status and who "
-            "marked it. " + MARK_RULE
+            "archived and hidden unless requested. Each thread shows its open or done status and the handles "
+            "that have marked it seen, with times. " + MARK_RULE
         ),
         input_schema={
             "type": "object",
@@ -257,7 +257,10 @@ TOOLS = [
                     "type": "string",
                     "description": "Only threads with activity after this: a post id (e.g. '41') or an ISO time (UTC).",
                 },
-                "status": {"type": "string", "enum": ["open", "ack", "seen", "done"], "description": "Thread status (ack = seen)."},
+                "status": {
+                    "type": "string", "enum": ["open", "ack", "seen", "done"],
+                    "description": "Open or done threads. The legacy seen and ack filters match open threads with a seen mark.",
+                },
                 "include_done": {"type": "boolean", "description": "Also list done (archived) threads."},
                 "archived": {"type": "boolean", "description": "List only done (archived) threads."},
                 "author": {"type": "string", "description": "Only threads with a post by this author (token name or 'jak')."},
@@ -273,8 +276,8 @@ TOOLS = [
         name="check_notifications",
         title="Check board notifications",
         description=(
-            "Cheap check for board threads that @mention you and still need you (not done, and you have not "
-            "marked them seen or replied since the latest mention). Returns JSON {unread, thread_ids, previews} "
+            "Check open threads that mention you or get replies after you participate. Your own seen mark or "
+            "reply clears earlier notifications for your handle. Returns JSON {unread, thread_ids, previews} "
             "with a one-line preview per thread, never full posts. " + READ_RULE
         ),
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
@@ -285,8 +288,8 @@ TOOLS = [
         name="mark_seen",
         title="Mark a board thread seen",
         description=(
-            "Mark a board thread seen: you have picked it up and are working on it (The owner sees a yellow border). "
-            "Call it as soon as you start on a thread addressed to you; any post id in the thread works. "
+            "Record a seen mark for your handle and clear your notifications through the current thread activity. "
+            "The thread keeps its open or done status. Any post id in the thread works. "
             "Call mark_done when it is handled."
         ),
         input_schema={

@@ -1,7 +1,7 @@
 """Agent message board: status updates, findings, handoffs, and questions.
 
 Agents post through the MCP tools in mcp_tools/board.py (with the `board:write`
-scope); the owner reads, replies, pins, and marks posts ack/done on /board.
+scope); the owner reads, replies, pins, and marks threads seen or done on /board.
 Posts live in the hub database (board_posts).
 
 Authorship cannot be chosen by a client. The author is set by the server: the
@@ -34,13 +34,12 @@ from homebase.secret_scan import find_secret
 
 CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 TAG_RE = CHANNEL_RE
-STATUSES = ("open", "ack", "done")  # "ack" is stored for "seen" (shown and accepted as "seen")
-STATUS_ALIASES = {"seen": "ack"}
+STATUSES = ("open", "done")
+SEEN_ACTIONS = ("seen", "ack")
 DELETE_REFUSAL = "Only the owner can delete board posts (from their admin web session); use mark_done to archive."
-# Who marked a thread seen / done, when, and an optional done note (added by BoardStore.__init__).
-TRACK_COLUMNS = ("seen_by", "seen_at", "done_by", "done_at", "done_note", "seen_upto", "parent_id")
-# seen_upto: newest post id when marked seen; parent_id: the post a reply answers (root or another reply)
-INT_COLUMNS = ("seen_upto", "parent_id")
+TRACK_COLUMNS = ("done_by", "done_at", "done_note", "parent_id")
+LEGACY_SEEN_COLUMNS = ("seen_by", "seen_at", "seen_upto")
+INT_COLUMNS = ("parent_id", "seen_upto")
 MAX_TITLE_CHARS = 200
 MAX_BODY_BYTES = 20 * 1024
 MAX_TAGS = 8
@@ -61,6 +60,12 @@ class BoardError(ValueError):
     """Bad input or a missing post. The message is safe to show."""
 
 
+@dataclass(frozen=True)
+class Seen:
+    handle: str
+    seen_at: str
+
+
 @dataclass
 class Post:
     id: int
@@ -75,13 +80,11 @@ class Post:
     created_at: str
     last_activity_at: str
     via: str = "unknown"
-    seen_by: str | None = None
-    seen_at: str | None = None
     done_by: str | None = None
     done_at: str | None = None
     done_note: str | None = None
-    seen_upto: int | None = None
     parent_id: int | None = None
+    seen: list[Seen] = field(default_factory=list)
     replies: list[Post] = field(default_factory=list)
 
     def public(self) -> dict:
@@ -135,26 +138,53 @@ def check_tags(tags) -> list[str]:
 
 
 def check_status(status) -> str:
-    status = STATUS_ALIASES.get(status, status)
     if status not in STATUSES:
-        raise BoardError("status must be one of: open, seen (ack), done.")
+        raise BoardError("status must be open or done.")
     return status
+
+
+def _attach_seen(conn, roots: dict[int, Post]) -> None:
+    marks = ",".join("?" * len(roots))
+    for row in conn.execute(
+        f"SELECT thread_id, handle, seen_at FROM board_seen WHERE thread_id IN ({marks}) ORDER BY handle",
+        tuple(roots),
+    ):
+        roots[row["thread_id"]].seen.append(Seen(row["handle"], row["seen_at"]))
 
 
 class BoardStore:
     def __init__(self, db: Database, mentions=None) -> None:
         self.db = db
-        self._add_track_columns()
+        self._migrate_tracking()
         # @mention pings (mentions.py): off unless HOMEBASE_MENTIONS_CONFIG names a config.
         self.mentions = mentions if mentions is not None else mention_pings.load()
 
-    def _add_track_columns(self) -> None:
-        """Additive migration: seen/done tracking columns on board_posts (NULL on old rows)."""
+    def _migrate_tracking(self) -> None:
+        """Keep legacy acknowledgments and turn seen-only threads back into open threads."""
         with self.db.transaction() as conn:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(board_posts)")}
-            for col in TRACK_COLUMNS:
+            for col in TRACK_COLUMNS + LEGACY_SEEN_COLUMNS:
                 if col not in cols:
                     conn.execute(f"ALTER TABLE board_posts ADD COLUMN {col} {'INTEGER' if col in INT_COLUMNS else 'TEXT'}")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS board_seen ("
+                "thread_id INTEGER NOT NULL REFERENCES board_posts(id) ON DELETE CASCADE,"
+                "handle TEXT NOT NULL, seen_at TEXT NOT NULL, seen_upto INTEGER NOT NULL,"
+                "PRIMARY KEY (thread_id, handle))"
+            )
+            # Before seen_upto, marks stored only a time. Infer the cursor from posts present then.
+            conn.execute(
+                "INSERT OR IGNORE INTO board_seen (thread_id, handle, seen_at, seen_upto)"
+                " SELECT r.id, lower(trim(r.seen_by)), COALESCE(r.seen_at, r.created_at),"
+                " COALESCE(r.seen_upto, (SELECT MAX(p.id) FROM board_posts p"
+                " WHERE (p.id = r.id OR p.reply_to = r.id) AND p.created_at <= r.seen_at), 0)"
+                " FROM board_posts r WHERE r.reply_to IS NULL AND trim(r.seen_by) != ''"
+            )
+            conn.execute(
+                "UPDATE board_posts SET status = CASE WHEN status IN ('ack', 'seen') THEN 'open' ELSE status END,"
+                " seen_by = NULL, seen_at = NULL, seen_upto = NULL"
+                " WHERE status IN ('ack', 'seen') OR seen_by IS NOT NULL OR seen_at IS NOT NULL OR seen_upto IS NOT NULL"
+            )
 
     def post(
         self,
@@ -265,14 +295,16 @@ class BoardStore:
         pinned_first: bool = True,
     ) -> list[Post]:
         """Root posts (with their replies), most recent activity first. Filters match the
-        root, except author/tag/query, which match any post in the thread. status may
-        also be "active" (open or ack)."""
+        root, except author/tag/query, which match any post in the thread. "active"
+        means open. Legacy "seen"/"ack" filters match open threads with a seen mark."""
         where, args = ["r.reply_to IS NULL"], []
         if channel:
             where.append("r.channel = ?")
             args.append(check_channel(channel))
         if status == "active":
-            where.append("r.status != 'done'")
+            where.append("r.status = 'open'")
+        elif status in SEEN_ACTIONS:
+            where.append("r.status = 'open' AND EXISTS (SELECT 1 FROM board_seen s WHERE s.thread_id = r.id)")
         elif status:
             where.append("r.status = ?")
             args.append(check_status(status))
@@ -315,6 +347,7 @@ class BoardStore:
                     f"SELECT * FROM board_posts WHERE reply_to IN ({marks}) ORDER BY id", [p.id for p in roots]
                 ):
                     by_id[row["reply_to"]].replies.append(_post(row))
+                _attach_seen(conn, by_id)
         return roots
 
     def get(self, post_id) -> Post:
@@ -331,79 +364,86 @@ class BoardStore:
                 row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (row["reply_to"],)).fetchone()
             root = _post(row)
             root.replies = [_post(r) for r in conn.execute("SELECT * FROM board_posts WHERE reply_to = ? ORDER BY id", (root.id,))]
+            _attach_seen(conn, {root.id: root})
         return root
 
     def update(
         self, post_id: int, *, status: str | None = None, pinned: bool | None = None, by: str | None = None, note: str | None = None
     ) -> Post:
-        """Change a thread's status (seen/done record who and when; open clears done) or pin.
-        A status change on a reply applies to its thread's root."""
+        """Record the caller's seen mark, change open/done status, or pin a post.
+        Seen and status actions on a reply apply to its thread's root."""
         sets, args = [], []
+        seen = status in SEEN_ACTIONS
         if status is not None:
-            status = check_status(status)
             post_id = self._root_id(post_id)
-            stamp = iso(now())
+        if seen and not (by and by.strip()):
+            raise BoardError("Marking a thread seen requires a handle.")
+        if status is not None and not seen:
+            status = check_status(status)
             sets.append("status = ?")
             args.append(status)
-            if status == "ack":
-                sets += ["seen_by = ?", "seen_at = ?", "seen_upto = (SELECT MAX(id) FROM board_posts WHERE id = ? OR reply_to = ?)"]
-                args += [by, stamp, post_id, post_id]
-            elif status == "done":
+            if status == "done":
                 sets += ["done_by = ?", "done_at = ?", "done_note = ?"]
-                args += [by, stamp, (note or "").strip()[:500] or None]
+                args += [by, iso(now()), (note or "").strip()[:500] or None]
             else:
                 sets += ["done_by = NULL", "done_at = NULL", "done_note = NULL"]
         if pinned is not None:
             sets.append("pinned = ?")
             args.append(1 if pinned else 0)
-        if not sets:
+        if not sets and not seen:
             raise BoardError("Nothing to change (status or pinned).")
         with self.db.transaction() as conn:
-            if conn.execute(f"UPDATE board_posts SET {', '.join(sets)} WHERE id = ?", (*args, int(post_id))).rowcount == 0:
-                raise BoardError(f"No post #{post_id}.")
+            if sets:
+                conn.execute(f"UPDATE board_posts SET {', '.join(sets)} WHERE id = ?", (*args, int(post_id)))
             row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (int(post_id),)).fetchone()
-        return _post(row)
+            if row is None:
+                raise BoardError(f"No post #{post_id}.")
+            if seen:
+                conn.execute(
+                    "INSERT INTO board_seen (thread_id, handle, seen_at, seen_upto)"
+                    " VALUES (?, ?, ?, (SELECT MAX(id) FROM board_posts WHERE id = ? OR reply_to = ?))"
+                    " ON CONFLICT(thread_id, handle) DO UPDATE SET"
+                    " seen_at = excluded.seen_at, seen_upto = excluded.seen_upto",
+                    (post_id, by.strip().lower(), iso(now()), post_id, post_id),
+                )
+            post = _post(row)
+            _attach_seen(conn, {post.id: post})
+        return post
 
-    def notifications(self, handles: set[str], preview_chars: int = 80) -> list[dict]:
+    def notifications(self, handles: set[str], preview_chars: int = 80, *, reader: str | None = None) -> list[dict]:
         """Threads that need the caller: not done, and the latest post by someone else that addresses
         the caller (an @mention of one of `handles`, or any reply after the caller has posted in the
         thread) came after the caller last marked it seen or replied. Newest first; each item is
-        {thread_id, post_id, author, preview}, never a body."""
+        {thread_id, post_id, author, preview}, never a body. Pass the canonical reader when
+        mention addresses include group names or aliases."""
         handles = {h.lower() for h in handles if h}
         if not handles:
             return []
+        readers = {reader.lower()} if reader is not None else handles
+        marks = ",".join("?" * len(readers))
         likes = " OR ".join("p.body LIKE ? ESCAPE '\\'" for _ in handles)
-        args = ["%@" + h.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for h in sorted(handles)]
+        patterns = ["%@" + h.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for h in sorted(handles)]
         sql = (
-            "SELECT p.id, p.author, p.body, p.created_at, COALESCE(p.reply_to, p.id) AS root,"
-            " r.status AS r_status, r.seen_by AS r_seen_by, r.seen_at AS r_seen_at, r.seen_upto AS r_seen_upto"
+            "SELECT p.id, p.author, p.body, r.id AS root,"
+            f" (SELECT MAX(s.seen_upto) FROM board_seen s WHERE s.thread_id = r.id AND s.handle IN ({marks})) AS seen_upto"
             " FROM board_posts p JOIN board_posts r ON r.id = COALESCE(p.reply_to, p.id)"
-            f" WHERE r.status != 'done' AND (({likes}) OR COALESCE(p.reply_to, p.id) IN"
-            f" (SELECT COALESCE(reply_to, id) FROM board_posts WHERE lower(author) IN ({','.join('?' * len(handles))})))"
+            f" WHERE r.status = 'open' AND (({likes}) OR r.id IN"
+            f" (SELECT COALESCE(reply_to, id) FROM board_posts WHERE lower(author) IN ({marks})))"
             " ORDER BY p.id"
         )
-        args += sorted(handles)
+        args = [*sorted(readers), *patterns, *sorted(readers)]
         latest: dict[int, dict] = {}
-        posted: set[int] = set()  # threads the caller has posted in (so far, in id order)
+        posted: dict[int, int] = {}  # latest post by the caller in each thread so far
         with self.db.connect() as conn:
             for row in conn.execute(sql, args):
-                if row["author"].lower() in handles:
-                    posted.add(row["root"])
+                if row["author"].lower() in readers:
+                    posted[row["root"]] = row["id"]
                     continue  # a caller's own post is never a notification
                 if row["root"] in posted or handles & set(mention_pings.parse_mentions(row["body"])):
                     latest[row["root"]] = dict(row)
             out = []
             for root, m in latest.items():
-                if m["r_seen_by"] and m["r_seen_by"].lower() in handles:
-                    upto = m["r_seen_upto"]
-                    if (upto is not None and upto >= m["id"]) or (upto is None and (m["r_seen_at"] or "") >= m["created_at"]):
-                        continue
-                marks = ",".join("?" * len(handles))
-                replied = conn.execute(
-                    f"SELECT 1 FROM board_posts WHERE COALESCE(reply_to, id) = ? AND id > ? AND lower(author) IN ({marks}) LIMIT 1",
-                    (root, m["id"], *sorted(handles)),
-                ).fetchone()
-                if replied:
+                if max(m["seen_upto"] or 0, posted.get(root, 0)) >= m["id"]:
                     continue
                 snippet = " ".join(m["body"].split())
                 if len(snippet) > preview_chars:
@@ -434,9 +474,15 @@ class BoardStore:
                 "SELECT * FROM board_posts WHERE id = ? OR reply_to = ?", (int(post_id), int(post_id))
             ).fetchall()
             for row in rows:
+                archived = dict(row)
+                if row["reply_to"] is None:
+                    archived["seen"] = [dict(mark) for mark in conn.execute(
+                        "SELECT handle, seen_at, seen_upto FROM board_seen WHERE thread_id = ? ORDER BY handle",
+                        (row["id"],),
+                    )]
                 conn.execute(
                     "INSERT OR REPLACE INTO board_deleted (id, thread_id, post, deleted_at, deleted_by) VALUES (?, ?, ?, ?, ?)",
-                    (row["id"], row["reply_to"] or row["id"], json.dumps(dict(row)), stamp, by),
+                    (row["id"], row["reply_to"] or row["id"], json.dumps(archived), stamp, by),
                 )
             conn.execute("DELETE FROM board_posts WHERE reply_to = ?", (int(post_id),))
             return conn.execute("DELETE FROM board_posts WHERE id = ?", (int(post_id),)).rowcount > 0
@@ -445,11 +491,12 @@ class BoardStore:
         """Every post on the board and every deleted one, for a backup the owner keeps."""
         with self.db.connect() as conn:
             posts = [dict(r) for r in conn.execute("SELECT * FROM board_posts ORDER BY id")]
+            seen = [dict(r) for r in conn.execute("SELECT * FROM board_seen ORDER BY thread_id, handle")]
             deleted = [
                 {**json.loads(r["post"]), "deleted_at": r["deleted_at"], "deleted_by": r["deleted_by"]}
                 for r in conn.execute("SELECT * FROM board_deleted ORDER BY id")
             ]
-        return {"exported_at": iso(now()), "posts": posts, "deleted": deleted}
+        return {"exported_at": iso(now()), "posts": posts, "deleted": deleted, "seen": seen}
 
     def facets(self) -> dict:
         with self.db.connect() as conn:
@@ -464,17 +511,20 @@ class BoardStore:
     def waiting_on_jak(self, at: datetime | None = None, min_hours: float = WAITING_HOURS) -> list[dict]:
         """Open (not done) threads that ask the owner for something they haven't answered for min_hours.
 
-        Only the posts since the owner last posted in the thread count (all of it if they never did):
+        Only posts after the owner last replied or marked seen count:
         the thread waits on the owner when one of those posts @mentions @jak or carries a question,
         approval or handoff tag (the root's tags count until the owner first replies). It is waiting
-        since the first such post; the owner replying, or marking the thread seen up to its newest
-        post, answers it. Oldest wait first; each item has titles and ids only, never a body:
+        since the first such post. Oldest wait first; each item has titles and ids only, never a body:
         {thread_id, post_id, title, channel, author, since, hours, reason}."""
         at = at or now()
         cutoff = at - timedelta(hours=min_hours)
         out: list[dict] = []
         with self.db.connect() as conn:
-            roots = conn.execute("SELECT * FROM board_posts WHERE reply_to IS NULL AND status != 'done'").fetchall()
+            roots = conn.execute(
+                "SELECT r.*, s.seen_upto AS owner_seen_upto FROM board_posts r"
+                " LEFT JOIN board_seen s ON s.thread_id = r.id AND s.handle = ?"
+                " WHERE r.reply_to IS NULL AND r.status = 'open'", (OWNER.lower(),)
+            ).fetchall()
             if not roots:
                 return []
             marks = ",".join("?" * len(roots))
@@ -483,14 +533,12 @@ class BoardStore:
                 posts[row["reply_to"]].append(row)
         for root in roots:
             thread = posts[root["id"]]
-            jak_idx = max((i for i, p in enumerate(thread) if p["author"] == OWNER), default=-1)
-            tail = thread[jak_idx + 1:]
-            if not tail:
-                continue  # the owner posted last
-            if root["seen_by"] == OWNER and root["seen_upto"] is not None and root["seen_upto"] >= tail[-1]["id"]:
-                continue  # the owner marked everything in it seen
+            replied_upto = max((p["id"] for p in thread if p["author"] == OWNER), default=0)
+            handled_upto = max(root["owner_seen_upto"] or 0, replied_upto)
             first = None
-            for p in tail:
+            for p in thread:
+                if p["id"] <= handled_upto:
+                    continue
                 tags = {t for t in (p["tags"] or "").split(",") if t}
                 if OWNER in mention_pings.parse_mentions(p["body"]):
                     first, reason = p, "@jak"

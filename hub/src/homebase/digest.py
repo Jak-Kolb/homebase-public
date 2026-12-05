@@ -301,7 +301,7 @@ def _default_ask(item: dict) -> str:
     if item.get("reason") == "#handoff" or "handoff" in (item.get("tags") or []):
         return "Review this handoff and reply or mark it done."
     if item.get("waiting"):
-        return "Reply to this question, or mark the thread seen or done."
+        return "Reply, mark it seen for yourself, or mark it done to archive it."
     return ""
 
 
@@ -332,6 +332,8 @@ def _thread_item(board: BoardStore, waiting: dict | None, thread_id: int, at: da
     jak_idx = max((i for i, p in enumerate(posts) if p.author == board_mod.OWNER), default=-1)
     tail = posts[jak_idx + 1 :]
     unanswered = tail or posts
+    if waiting:
+        unanswered = [p for p in unanswered if p.id >= waiting["post_id"]]
     about = _safe_text(_body_of(root), ABOUT_CHARS, sentences=2)
     excerpt = _safe_text(_body_of(last), EXCERPT_CHARS, sentences=2) if last.id != root.id else ""
     hours = since.get("hours")

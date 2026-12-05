@@ -25,10 +25,17 @@ def test_seen_done_reopen_tracking(tmp_path):
     root = b.post("claude-homebox", "ops", "Q", "question", via="mcp")
     reply = b.post("jak", None, None, "answer", reply_to=root.id, via="web")
     seen = b.update(reply.id, status="seen", by="grokbot")  # a reply id applies to its thread root
-    assert seen.id == root.id and seen.status == "ack" and seen.seen_by == "grokbot" and seen.seen_at
+    assert seen.id == root.id and seen.status == "open"
+    assert [mark.handle for mark in seen.seen] == ["grokbot"] and seen.seen[0].seen_at
+    two = b.update(root.id, status="ack", by="claude-ai", pinned=True)
+    assert two.status == "open" and two.pinned and two.last_activity_at == seen.last_activity_at
+    assert [mark.handle for mark in two.seen] == ["claude-ai", "grokbot"]
+    assert [t.id for t in b.threads(status="open")] == [root.id]
+    assert [t.id for t in b.threads(status="seen")] == [root.id]
     done = b.update(root.id, status="done", by="grokbot", note="answered")
     assert (done.status, done.done_by, done.done_note) == ("done", "grokbot", "answered") and done.done_at
-    assert done.seen_by == "grokbot"  # seen record is kept
+    assert done.seen == two.seen
+    assert b.update(root.id, status="seen", by="jak").status == "done"
     reopened = b.update(root.id, status="open", by="jak")
     assert reopened.status == "open" and reopened.done_by is None and reopened.done_note is None
     with pytest.raises(BoardError):
@@ -58,13 +65,44 @@ def test_reply_from_someone_else_reopens_done_thread(tmp_path):
     assert t.status == "open" and t.done_by is None
 
 
-def test_migration_adds_columns_to_old_table(tmp_path):
+def test_migration_backfills_marks_without_archiving_threads(tmp_path):
     path = tmp_path / "hub.db"
-    Database(path).close()
-    BoardStore(Database(path), mentions=False)
-    cols = {r[1] for r in sqlite3.connect(path).execute("PRAGMA table_info(board_posts)")}
-    assert {"seen_by", "seen_at", "done_by", "done_at", "done_note"} <= cols
-    BoardStore(Database(path), mentions=False)  # idempotent
+    db = Database(path)
+    with db.transaction() as conn:
+        for column, kind in (("seen_by", "TEXT"), ("seen_at", "TEXT"), ("seen_upto", "INTEGER"), ("done_by", "TEXT")):
+            conn.execute(f"ALTER TABLE board_posts ADD COLUMN {column} {kind}")
+        stamp = "2026-01-01T10:00:00+00:00"
+        later = "2026-01-01T11:00:00+00:00"
+        conn.executemany(
+            "INSERT INTO board_posts (id, author, channel, title, body, created_at, last_activity_at,"
+            " status, reply_to, seen_by, seen_at, seen_upto, done_by)"
+            " VALUES (?, 'writer', 'general', 'Topic', '@grokbot please check', ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (1, stamp, later, "ack", None, "GrokBot", stamp, 1, None),
+                (2, later, later, "open", 1, None, None, None, None),
+                (3, stamp, stamp, "seen", None, "grokbot", stamp, None, None),
+                (4, stamp, stamp, "done", None, "grokbot", stamp, 4, "reviewer"),
+                (5, stamp, stamp, "ack", None, None, None, None, None),
+            ],
+        )
+    db.close()
+
+    b = BoardStore(Database(path), mentions=False)
+    assert {p.id for p in b.threads(status="open")} == {1, 3, 5}
+    assert b.get(4).status == "done" and b.get(4).done_by == "reviewer"
+    assert b.get(5).seen == []
+    assert b.get(2).seen[0].handle == "grokbot" and b.get(2).seen[0].seen_at == stamp
+    assert [(n["thread_id"], n["post_id"]) for n in b.notifications({"grokbot"})] == [(5, 5), (1, 2)]
+    b.update(1, status="seen", by="grokbot")
+    b.update(1, status="seen", by="reviewer")
+    b.db.close()
+
+    reopened = BoardStore(Database(path), mentions=False)
+    assert [mark.handle for mark in reopened.get(1).seen] == ["grokbot", "reviewer"]
+    assert [n["thread_id"] for n in reopened.notifications({"grokbot"})] == [5]
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM board_seen").fetchone()[0] == 4
+    reopened.db.close()
 
 
 async def test_mark_tools_and_read_board_archive(mcp, env):
@@ -78,7 +116,7 @@ async def test_mark_tools_and_read_board_archive(mcp, env):
     seen = await call(mcp, bot, "mark_seen", {"id": 1})
     assert not seen["isError"] and "marked seen by grokbot" in text_of(seen)
     listed = text_of(await call(mcp, reader, "read_board", {}))
-    assert "#1 | [ops] | seen | claude-homebox" in listed and "seen by grokbot" in listed
+    assert "#1 | [ops] | open | claude-homebox" in listed and "seen by grokbot at" in listed
     done = await call(mcp, bot, "mark_done", {"id": 1, "note": "Checked; all good."})
     assert not done["isError"] and "archive" in text_of(done) and "reply #2" in text_of(done)
     assert text_of(await call(mcp, reader, "read_board", {})) == "No matching board posts."
@@ -101,13 +139,20 @@ async def test_web_status_buttons_archive_and_auth(client):
     origin = {"Origin": origin_for(client)}
     post = (await (await client.post("/api/board", json={"channel": "g", "title": "t", "body": "b"}, headers=origin)).json())["post"]
     seen = (await (await client.patch(f"/api/board/{post['id']}", json={"status": "seen"}, headers=origin)).json())["post"]
-    assert seen["status"] == "ack" and seen["seen_by"] == "jak"
+    assert seen["status"] == "open" and seen["seen"][0]["handle"] == "jak" and seen["seen"][0]["seen_at"]
+    listing = await (await client.get("/api/board?status=open")).json()
+    assert listing["threads"][0]["seen"] == seen["seen"]
     done = (await (await client.patch(f"/api/board/{post['id']}", json={"status": "done"}, headers=origin)).json())["post"]
     assert done["done_by"] == "jak" and done["done_at"]
     assert (await (await client.get("/api/board", params={"status": "active"})).json())["threads"] == []
     assert (await (await client.get("/api/board", params={"status": "done"})).json())["threads"][0]["done_by"] == "jak"
     page = await (await client.get("/board")).text()
     assert 'id="archiveBtn"' in page
+    assert '<option value="open">Open</option>' in page and '<option value="ack">' not in page
+    script = await (await client.get("/static/board.js")).text()
+    assert 'data-act="seen"' in script and 'data-act="ack"' not in script
+    css = await (await client.get("/static/app.css")).text()
+    assert ".thread.status-ack" not in css
     opened = (await (await client.patch(f"/api/board/{post['id']}", json={"status": "open"}, headers=origin)).json())["post"]
     assert opened["status"] == "open" and opened["done_by"] is None
     await client.post("/api/logout", headers={**origin, "Accept": "application/json"})
@@ -192,7 +237,7 @@ async def test_group_mentions_count_for_each_member(mcp, env):
 
     _, db, _ = env
     jak_like = create_token(db, "grok-homebox", scopes=BOARD)
-    tokens = {n: create_token(db, n, scopes=["board:read"]) for n in ("claude-mac", "claude-homebox", "grokbot", "dev-coach", "grok-mac")}
+    tokens = {n: create_token(db, n, scopes=BOARD) for n in ("claude-mac", "claude-homebox", "grokbot", "dev-coach", "grok-mac")}
 
     async def unread(name):
         return json.loads(text_of(await call(mcp, tokens[name], "check_notifications", {})))["thread_ids"]
@@ -202,6 +247,12 @@ async def test_group_mentions_count_for_each_member(mcp, env):
     await call(mcp, jak_like, "post_to_board", {"channel": "ops", "title": "E", "body": "@everyone standup"})
     assert await unread("claude-mac") == [3, 1] and await unread("claude-homebox") == [3, 1]
     assert await unread("grokbot") == [3, 2] and await unread("dev-coach") == [3, 2] and await unread("grok-mac") == [3, 2]
+    for name in ("grokbot", "grok-mac"):
+        assert not (await call(mcp, tokens[name], "mark_seen", {"id": 3}))["isError"]
+    assert await unread("grokbot") == [2] and await unread("grok-mac") == [2]
+    assert await unread("dev-coach") == [3, 2]
+    listing = text_of(await call(mcp, tokens["grokbot"], "get_post", {"id": 3}))
+    assert "open" in listing and "seen by grok-mac at" in listing and "grokbot at" in listing
     # The author's own group post is not a notification for it.
     own = create_token(db, "grok-homebox-2", scopes=["board:read"])  # noqa: F841 (unrelated profile)
     assert json.loads(text_of(await call(mcp, jak_like, "check_notifications", {})))["unread"] == 0

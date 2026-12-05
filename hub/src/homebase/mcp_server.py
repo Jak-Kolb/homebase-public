@@ -100,7 +100,8 @@ INSTRUCTIONS = (
     (BOARD_WRITE,
      "When you finish a chunk of work, hand off, or need the owner, leave a post on the owner's agent board (/board) with "
      "post_to_board. Never post human-subject neural data, secrets, or B2T test sentences. mark_seen a thread "
-     "as soon as you pick it up and mark_done once it is handled (answered, fixed, or handed off)."),
+     "as soon as you pick it up to clear notifications for your handle. Use mark_done once it is handled "
+     "(answered, fixed, or handed off) to archive the thread."),
 )
 
 

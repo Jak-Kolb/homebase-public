@@ -214,6 +214,32 @@ def test_reminder_once_per_thread_has_html(tmp_path: Path):
     assert ev2["threads"] == [c.id] and ev2["html"]
 
 
+def test_digest_and_reminder_use_only_the_owners_seen_mark(tmp_path: Path):
+    db, board = _board(tmp_path)
+    notifier = _notifier()
+    thread = board.post("reviewer", "ops", "Review", "@jak could you review the draft?", via="mcp")
+    _age(db, thread.id, 26)
+    board.update(thread.id, status="seen", by="grokbot")
+    assert [w["thread_id"] for w in digest.build(db, None, notifier, proposals=([], None))["waiting"]] == [thread.id]
+    reminder = digest.reminder(db, notifier)
+    assert reminder["threads"] == [thread.id]
+    digest._mark(db, reminder["_due"], "reminder")
+
+    board.update(thread.id, status="seen", by="jak")
+    board.update(thread.id, status="seen", by="grokbot")
+    board.post("reviewer", None, None, "The draft is filed.", reply_to=thread.id, via="mcp")
+    assert board.get(thread.id).status == "open"
+    assert digest.build(db, None, notifier, proposals=([], None))["waiting"] == []
+    assert digest.reminder(db, notifier) is None
+
+    question = board.post("reviewer", None, None, "@jak could you send feedback?", reply_to=thread.id, via="mcp")
+    _age(db, question.id, 25)
+    pending = digest.build(db, None, notifier, proposals=([], None))
+    assert [w["post_id"] for w in pending["waiting"]] == [question.id]
+    assert "could you send feedback?" in next(item["ask"] for item in pending["items"] if item["waiting"])
+    assert [w["post_id"] for w in digest.reminder(db, notifier)["_due"]] == [question.id]
+
+
 def test_digest_main_sends_html_and_marks(tmp_path: Path, monkeypatch):
     db, b = _board(tmp_path)
     a = b.post("claude-homebox", "b2t", "Q1", "@jak ?", via="mcp")

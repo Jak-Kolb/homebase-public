@@ -680,7 +680,6 @@ textarea.short { min-height: 0; font: inherit; }
 .chan { padding: 1px 8px; border-radius: 6px; background: var(--chip); color: var(--accent); font-weight: 700; font-size: 0.8rem; }
 .badge { padding: 1px 7px; border-radius: 999px; font-size: 0.72rem; font-weight: 750; text-transform: uppercase; letter-spacing: 0.04em; background: var(--button-2); color: var(--text); }
 .badge.open { background: var(--warn-bg); color: var(--warn); }
-.badge.ack { background: var(--info-bg); color: var(--accent); }
 .badge.done { background: var(--ok-bg); color: var(--ok); }
 .badge.pin { background: transparent; color: var(--muted); text-transform: none; letter-spacing: 0; }
 .author { color: var(--text); font-weight: 650; }
@@ -725,9 +724,7 @@ button.toggle { margin: 8px 0 0; padding: 4px 0; }
 .mention-menu .mention-label { color: var(--muted); }
 .mention-menu li.active .mention-label, .mention-menu li:hover .mention-label { color: inherit; opacity: .8; }
 
-/* Board: seen threads (being worked on) get a soft amber border; done threads live in the archive */
-.thread.status-ack { border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
-.thread.status-ack:not(.unread) { border-left-color: color-mix(in srgb, var(--warn) 65%, transparent); }
+/* Board: per-handle seen marks and archive details */
 .marked { color: var(--muted); font-size: 0.8rem; }
 
 /* Board: replies to a reply (parent_id) are indented under a "replying to #N" line */
