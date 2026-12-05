@@ -5,6 +5,7 @@ import json
 import re
 import time
 
+from homebase import longpoll
 from homebase.api_tokens import agent_name
 from homebase.mcp_tools import McpTool
 from homebase.secret_scan import find_secret
@@ -157,6 +158,8 @@ def read(conn, target, who, mid=None):
 
 def handle(action, ctx, args, *, legacy=False):
     who = agent_name(ctx.caller)
+    if action == "wait_for_bot_reply":
+        return wait(ctx, args, who)
     try:
         with ctx.board.db.transaction() as conn:
             if action in {"receive_channel", "reply_on_channel"} and is_paused(conn, who):
@@ -177,9 +180,34 @@ def handle(action, ctx, args, *, legacy=False):
         return str(exc), True
 
 
+def wait(ctx, args, who):
+    """Hold the call until message #id has its final reply (or timeout_s passes), then read like check_bot_reply."""
+    try:
+        timeout = longpoll.timeout_arg(args)
+        bot, mid = args.get("bot"), number(args.get("id"))
+        if not isinstance(bot, str):
+            raise ValueError("Provide the recipient handle.")
+        with ctx.board.db.transaction() as conn:
+            target = target_for(conn, who, bot)
+            if not conn.execute("SELECT 1 FROM channel_messages WHERE target=? AND id=?", (target, mid)).fetchone():
+                raise ValueError("Unknown message number.")
+
+        def final_reply():  # interim replies don't count; a final reply closes the message
+            with ctx.board.db.transaction() as conn:
+                row = conn.execute("SELECT closed FROM channel_messages WHERE target=? AND id=?", (target, mid)).fetchone()
+            return row is None or row["closed"] is not None
+
+        if not longpoll.wait(final_reply, timeout):
+            return f"pending: no final reply to #{mid} within {timeout} s. Wait again or use check_bot_reply.", False
+        return handle("check_bot_reply", ctx, {"bot": bot, "id": mid})
+    except (ValueError, longpoll.Busy) as exc:
+        return str(exc), True
+
+
 def _tool(name, description, fields, required, scope):
     types = {"bot": "string", "request_id": "string", "id": "integer", "text": "string", "final": "boolean"}
-    schema = {"type": "object", "properties": {key: {"type": types[key]} for key in fields},
+    props = {key: longpoll.TIMEOUT_SCHEMA if key == "timeout_s" else {"type": types[key]} for key in fields}
+    schema = {"type": "object", "properties": props,
               "required": required, "additionalProperties": False}
     return McpTool(name, name.replace("_", " ").capitalize(), description, schema,
                    lambda ctx, args: handle(name, ctx, args), scope, read_only=False, audit_args=False)
@@ -190,6 +218,9 @@ TOOLS = [
           "Queued means stored in its mailbox. Check acceptance with check_bot_reply. Reuse the same request_id when retrying.",
           ["bot", "text", "request_id"], ["bot", "text", "request_id"], SEND),
     _tool("check_bot_reply", "Read new replies to one message and advance your cursor.", ["bot", "id"], ["bot", "id"], SEND),
+    _tool("wait_for_bot_reply", "Wait (up to timeout_s, default 600, max 900) until one message has its final reply, "
+          "then return its unread replies like check_bot_reply. Interim replies don't end the wait. On timeout "
+          "returns 'pending'; wait again or use check_bot_reply.", ["bot", "id", "timeout_s"], ["bot", "id"], SEND),
     _tool("read_bot_inbox", "Read the next page of unread replies for an allowed recipient.", ["bot"], ["bot"], SEND),
     _tool("receive_channel", "List outstanding message IDs, or accept and read one by id.", ["id"], [], REPLY),
     _tool("reply_on_channel", "Answer an open request in your own mailbox.", ["id", "text", "final"], ["id", "text"], REPLY),

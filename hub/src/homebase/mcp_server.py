@@ -34,7 +34,7 @@ from urllib.parse import urlparse
 
 from aiohttp import web
 
-from homebase import plugins
+from homebase import longpoll, plugins
 from homebase.api_tokens import (
     BOARD_READ,
     BOARD_WRITE,
@@ -398,6 +398,14 @@ PUBLIC_CSP = (
 )
 
 
+async def _allow_waits(_app: web.Application) -> None:
+    longpoll.reset()
+
+
+async def _release_waits(_app: web.Application) -> None:
+    longpoll.stop_all()
+
+
 def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore | None = None) -> web.Application:
     if not cfg.mcp_enabled:
         raise ValueError("The MCP server is off; set HOMEBASE_MCP=1 to turn it on")
@@ -470,6 +478,9 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
     app[TOKEN_LIMITER] = SlidingWindowLimiter(cfg.mcp_rate_token_per_min)
     app[IP_LIMITER] = SlidingWindowLimiter(cfg.mcp_rate_ip_per_min)
     app[AUTH_LIMITER] = SlidingWindowLimiter(cfg.mcp_rate_auth_per_min)
+    # Long-poll waits (longpoll.py) return at once when the hub stops, so a restart never waits on them.
+    app.on_startup.append(_allow_waits)
+    app.on_shutdown.append(_release_waits)
     app.add_routes(
         [
             web.post("/mcp", mcp_post),

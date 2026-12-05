@@ -158,3 +158,50 @@ async def test_owner_pause_holds_one_mailbox_and_keeps_others(mailbox, capsys):
     assert "@worker mailbox open" in capsys.readouterr().out
     assert [m["id"] for m in json.loads((await call("worker", "receive_channel"))[0])] == [1]
     assert (await call("writer", "message_bot", bot="worker", text="during pause", request_id="p-2")) == ("Queued message #2.", False)
+
+
+async def _queue_one(call):
+    args = {"bot": "worker", "text": "fixture request", "request_id": "wait-1"}
+    assert (await call("writer", "message_bot", **args)) == ("Queued message #1.", False)
+
+
+async def test_wait_for_bot_reply_returns_once_the_final_reply_arrives(mailbox, monkeypatch):
+    import asyncio
+
+    from homebase import longpoll
+
+    monkeypatch.setattr(longpoll, "POLL_S", 0.02)
+    longpoll.reset()  # an earlier test's MCP app shutdown may have released all waits
+    _, _, call, _ = mailbox
+    await _queue_one(call)
+    waiting = asyncio.create_task(call("writer", "wait_for_bot_reply", bot="worker", id=1, timeout_s=10))
+    await asyncio.sleep(0.2)
+    assert not waiting.done()
+    assert not (await call("worker", "reply_on_channel", id=1, text="working on it", final=False))[1]
+    await asyncio.sleep(0.2)
+    assert not waiting.done()  # an interim reply doesn't end the wait
+    assert not (await call("worker", "reply_on_channel", id=1, text="all done"))[1]
+    text, err = await asyncio.wait_for(waiting, 5)
+    assert not err and "all done" in text and "working on it" in text and not text.startswith("pending")
+    assert (await call("writer", "check_bot_reply", bot="worker", id=1))[0].startswith("done")  # cursor advanced
+
+
+async def test_wait_for_bot_reply_times_out_pending_with_only_interim_replies(mailbox, monkeypatch):
+    from homebase import longpoll
+
+    monkeypatch.setattr(longpoll, "POLL_S", 0.02)
+    longpoll.reset()  # an earlier test's MCP app shutdown may have released all waits
+    _, _, call, _ = mailbox
+    await _queue_one(call)
+    assert not (await call("worker", "reply_on_channel", id=1, text="working on it", final=False))[1]
+    text, err = await call("writer", "wait_for_bot_reply", bot="worker", id=1, timeout_s=1)
+    assert not err and text.startswith("pending")
+    assert "working on it" in (await call("writer", "check_bot_reply", bot="worker", id=1))[0]  # still unread
+
+
+async def test_wait_for_bot_reply_checks_its_arguments(mailbox):
+    _, _, call, _ = mailbox
+    await _queue_one(call)
+    assert (await call("writer", "wait_for_bot_reply", bot="worker", id=7, timeout_s=1))[1]
+    assert (await call("writer", "wait_for_bot_reply", bot="worker", id=1, timeout_s=0))[1]
+    assert (await call("outside", "wait_for_bot_reply", bot="worker", id=1, timeout_s=1))[1]
