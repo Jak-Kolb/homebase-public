@@ -1,33 +1,84 @@
 #!/usr/bin/env bash
-# ./setup: get homebase running on this machine. Three questions (model, then owner name and
-# password), then it writes .env (mode 0600), runs `homebase doctor` and starts the hub on
-# 127.0.0.1. Safe to run again: it keeps an existing .env unless you choose to replace it.
+# ./setup: get homebase running on this machine. Asks where to keep data, an optional model, and
+# the owner's name and password; writes .env (mode 0600), runs `homebase doctor`, turns on the
+# background service and the daily update check, and starts the hub on 127.0.0.1. Every question
+# has a flag, so install-homebase.sh (or you) can run it without questions: ./setup --help.
+# Safe to run again: it keeps an existing .env unless you choose to replace it.
 set -euo pipefail
-SKIP_MODEL=0
-for arg in "$@"; do
-  case "$arg" in
-    -h|--help)
-      cat <<'EOF'
-Usage: ./setup [--skip-model]
+YES=0 SKIP_MODEL=0 NO_START=0
+DATA_DIR_OPT="" OWNER_OPT="" PASSWORD_FILE="" MODEL_OPT="" LLM_URL_OPT="" LLM_MODEL_OPT="" LLM_KEY_FILE=""
+SERVICE_OPT="" LINGER_OPT="" AUTOUPDATE=notify
+usage() {
+  cat <<'EOF'
+Usage: ./setup [options]
 Install and start homebase on this machine. Needs uv.
 
 Asks where to keep data, an optional model (skippable — you can also set up a
 personal chatbot later from any Ask panel), your username and a password. Writes
-.env (mode 0600), runs homebase doctor, and starts the hub on 127.0.0.1
-(port HOMEBASE_PORT, default 8080). Safe to run again: it keeps an existing
-.env unless you choose to replace it.
+.env (mode 0600), runs homebase doctor, keeps homebase running in the background
+(a systemd user service, no root) and starts it on 127.0.0.1 (port HOMEBASE_PORT,
+default 8080). Safe to run again: it keeps an existing .env unless you choose to
+replace it.
+
+Options (each one answers a question; --yes uses the defaults for the rest):
+  -y, --yes               don't ask anything
+  --data-dir DIR          where homebase keeps its data (default: HOMEBASE_DATA_DIR
+                          or ~/.local/share/homebase)
+  --owner NAME            the owner's username (default: your login name)
+  --password-file FILE    read the owner's password from FILE instead of asking
+  --model CHOICE          skip (default), ollama:MODEL (a model already in Ollama),
+                          or url (with --llm-url, --llm-model, --llm-key-file)
+  --skip-model            the same as --model skip
+  --llm-url URL           an OpenAI-compatible chat completions URL
+  --llm-model NAME        the model name at that URL
+  --llm-key-file FILE     its API key (copied to ~/.config/homebase/llm_api_key, mode 600)
+  --service on|off        keep running in the background (default: ask; on with --yes)
+  --linger yes|no         keep running while you're logged out (default: ask; no with --yes)
+  --autoupdate MODE       notify (default: check daily, never install by itself),
+                          on (install new releases automatically) or off
+  --no-start              set up only; don't start homebase at the end
 EOF
-      exit 0
-      ;;
-    --skip-model)
-      SKIP_MODEL=1
-      ;;
+}
+need() { [[ $# -ge 2 && -n $2 ]] || { echo "./setup: $1 needs a value" >&2; exit 2; }; }
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -y|--yes) YES=1 ;;
+    --skip-model) SKIP_MODEL=1 ;;
+    --no-start) NO_START=1 ;;
+    --data-dir) need "$@"; DATA_DIR_OPT=$2; shift ;;
+    --owner) need "$@"; OWNER_OPT=$2; shift ;;
+    --password-file) need "$@"; PASSWORD_FILE=$2; shift ;;
+    --model) need "$@"; MODEL_OPT=$2; shift ;;
+    --llm-url) need "$@"; LLM_URL_OPT=$2; shift ;;
+    --llm-model) need "$@"; LLM_MODEL_OPT=$2; shift ;;
+    --llm-key-file) need "$@"; LLM_KEY_FILE=$2; shift ;;
+    --service) need "$@"; SERVICE_OPT=$2; shift ;;
+    --linger) need "$@"; LINGER_OPT=$2; shift ;;
+    --autoupdate) need "$@"; AUTOUPDATE=$2; shift ;;
+    *) echo "./setup: unknown option $1 (see ./setup --help)" >&2; exit 2 ;;
   esac
+  shift
 done
+[[ -z $SERVICE_OPT || $SERVICE_OPT =~ ^(on|off)$ ]] || { echo "./setup: --service is on or off" >&2; exit 2; }
+[[ -z $LINGER_OPT || $LINGER_OPT =~ ^(yes|no)$ ]] || { echo "./setup: --linger is yes or no" >&2; exit 2; }
+[[ $AUTOUPDATE =~ ^(off|notify|on)$ ]] || { echo "./setup: --autoupdate is off, notify or on" >&2; exit 2; }
+(( SKIP_MODEL )) && MODEL_OPT=skip
+[[ -n $PASSWORD_FILE ]] && PASSWORD_FILE=$(readlink -f "$PASSWORD_FILE")
+[[ -n $LLM_KEY_FILE ]] && LLM_KEY_FILE=$(readlink -f "$LLM_KEY_FILE")
+if [[ -n $PASSWORD_FILE && ! -r $PASSWORD_FILE ]]; then echo "./setup: can't read $PASSWORD_FILE" >&2; exit 2; fi
+
 cd "$(dirname "$(readlink -f "$0")")"
 ROOT=$PWD
+PORT=${HOMEBASE_PORT:-8080}
 say() { printf '\n== %s\n' "$*"; }
-ask() { local prompt=$1 default=${2:-} reply; read -r -p "$prompt${default:+ [$default]}: " reply; echo "${reply:-$default}"; }
+# ask PROMPT [DEFAULT]: the answer, or the default without asking under --yes.
+ask() {
+  local prompt=$1 default=${2:-} reply
+  if (( YES )); then echo "$default"; return; fi
+  read -r -p "$prompt${default:+ [$default]}: " reply
+  echo "${reply:-$default}"
+}
 
 # 1. How to run --------------------------------------------------------------------------------
 if command -v uv >/dev/null 2>&1; then
@@ -43,66 +94,118 @@ else
 fi
 say "Installing homebase's Python packages ($RUNNER)"
 (cd hub && uv sync --quiet)
-HB() { (cd "$ROOT/hub" && HOMEBASE_ENV_FILE="$ROOT/.env" uv run --quiet "$@"); }
+HB() { (cd "$ROOT/hub" && HOMEBASE_ENV_FILE="$ROOT/.env" uv run --quiet homebase "$@"); }
 
+FRESH=1
 if [[ -f .env ]]; then
   keep=$(ask "A .env already exists. Keep it (k) or set up again (r)?" k)
-  [[ $keep == r ]] || { say "Checking"; HB homebase doctor || true; say "Starting"; exec env HOMEBASE_ENV_FILE="$ROOT/.env" bash -c 'cd hub && uv run homebase'; }
+  [[ $keep == r ]] || FRESH=0
 fi
 
-DATA_DIR=$(ask "Where should homebase keep its data?" "$HOME/.local/share/homebase")
+if (( FRESH )); then
+  DATA_DIR=${DATA_DIR_OPT:-$(ask "Where should homebase keep its data?" "${HOMEBASE_DATA_DIR:-$HOME/.local/share/homebase}")}
 
-# 2. Model (optional) ----------------------------------------------------------------------------
-say "Model (for Ask — optional)"
-LLM_URL="" LLM_MODEL=""
-if (( SKIP_MODEL )); then
-  echo "Skipping model setup (--skip-model). You can set up a personal chatbot later from any Ask panel."
-  pick=s
-else
-  models=$(curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags 2>/dev/null \
-    | python3 -c 'import json,sys; print("\n".join(m["name"] for m in json.load(sys.stdin).get("models", [])))' 2>/dev/null || true)
-  if [[ -n $models ]]; then
-    echo "Ollama is running here with these models:"
-    nl -w2 -s') ' <<<"$models"
-    pick=$(ask "Pick a number, u for another OpenAI-compatible URL, or s to skip (set up later in Ask)" s)
-  else
-    echo "No Ollama found on this machine (http://127.0.0.1:11434)."
-    pick=$(ask "u for an OpenAI-compatible URL, or s to skip (set up later in Ask)" s)
+  # 2. Model (optional) --------------------------------------------------------------------------
+  say "Model (for Ask — optional)"
+  LLM_URL="" LLM_MODEL="" pick=""
+  case "$MODEL_OPT" in
+    skip) echo "Skipping model setup. You can set up a personal chatbot later from any Ask panel."; pick=s ;;
+    ollama:?*) LLM_MODEL=${MODEL_OPT#ollama:}; LLM_URL=http://127.0.0.1:11434/v1/chat/completions; pick=done ;;
+    url) pick=u ;;
+    "") ;;
+    *) echo "./setup: --model is skip, ollama:MODEL or url" >&2; exit 2 ;;
+  esac
+  if [[ -z $pick ]] && (( YES )); then
+    pick=s
+    echo "Skipping model setup. Install Ollama or add an API key later from any Ask panel."
+  elif [[ -z $pick ]]; then
+    models=$(curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags 2>/dev/null \
+      | python3 -c 'import json,sys; print("\n".join(m["name"] for m in json.load(sys.stdin).get("models", [])))' 2>/dev/null || true)
+    if [[ -n $models ]]; then
+      echo "Ollama is running here with these models:"
+      nl -w2 -s') ' <<<"$models"
+      pick=$(ask "Pick a number, u for another OpenAI-compatible URL, or s to skip (set up later in Ask)" s)
+    else
+      echo "No Ollama found on this machine (http://127.0.0.1:11434). The Ask panel can install it for you later."
+      pick=$(ask "u for an OpenAI-compatible URL, or s to skip (set up later in Ask)" s)
+    fi
   fi
-fi
-if [[ $pick =~ ^[0-9]+$ ]]; then
-  LLM_MODEL=$(sed -n "${pick}p" <<<"$models")
-  LLM_URL=http://127.0.0.1:11434/v1/chat/completions
-elif [[ $pick == u ]]; then
-  LLM_URL=$(ask "Chat completions URL (e.g. https://api.example.com/v1/chat/completions)")
-  LLM_MODEL=$(ask "Model name")
-  read -r -s -p "API key (input hidden; empty for none): " key; echo
-  if [[ -n $key ]]; then
-    install -d -m 700 "$HOME/.config/homebase"
-    (umask 077; printf '%s\n' "$key" > "$HOME/.config/homebase/llm_api_key")
-    echo "Saved the key to ~/.config/homebase/llm_api_key (mode 600). It is never shown again."
+  if [[ $pick =~ ^[0-9]+$ ]]; then
+    LLM_MODEL=$(sed -n "${pick}p" <<<"$models")
+    LLM_URL=http://127.0.0.1:11434/v1/chat/completions
+  elif [[ $pick == u ]]; then
+    LLM_URL=${LLM_URL_OPT:-$(ask "Chat completions URL (e.g. https://api.example.com/v1/chat/completions)")}
+    LLM_MODEL=${LLM_MODEL_OPT:-$(ask "Model name")}
+    [[ -n $LLM_URL && -n $LLM_MODEL ]] || { echo "./setup: a URL model needs --llm-url and --llm-model" >&2; exit 2; }
+    key=""
+    if [[ -n $LLM_KEY_FILE ]]; then
+      key=$(head -n1 "$LLM_KEY_FILE")
+    elif (( ! YES )); then
+      read -r -s -p "API key (input hidden; empty for none): " key; echo
+    fi
+    if [[ -n $key ]]; then
+      install -d -m 700 "$HOME/.config/homebase"
+      (umask 077; printf '%s\n' "$key" > "$HOME/.config/homebase/llm_api_key")
+      echo "Saved the key to ~/.config/homebase/llm_api_key (mode 600). It is never shown again."
+    fi
   fi
-fi
 
-# 3. Settings and owner ----------------------------------------------------------------------------
-say "Writing .env"
-(umask 077; cat > .env <<ENV
-# Written by ./setup. Settings for homebase; see README for the rest.
+  # 3. Settings and owner --------------------------------------------------------------------------
+  say "Writing .env"
+  (umask 077; cat > .env <<ENV
+# Written by ./setup. Settings for homebase; see docs/configuration.md for the rest.
 HOMEBASE_DATA_DIR=$DATA_DIR
 HOMEBASE_BIND=127.0.0.1
-HOMEBASE_PORT=${HOMEBASE_PORT:-8080}
+HOMEBASE_PORT=$PORT
 HOMEBASE_LLM_URL=$LLM_URL
 HOMEBASE_LLM_MODEL=$LLM_MODEL
 ENV
-)
-echo "Wrote $ROOT/.env (mode 600)"
+  )
+  echo "Wrote $ROOT/.env (mode 600)"
 
-say "Owner account (the admin; there is never a web page that can claim it)"
-OWNER=$(ask "Owner username (lowercase letters, digits, _ or -)" "$(id -un | tr 'A-Z' 'a-z')")
-HB homebase create-owner "$OWNER" || echo "(Keeping the existing owner.)"
+  say "Owner account (the admin; there is never a web page that can claim it)"
+  OWNER=${OWNER_OPT:-$(ask "Owner username (lowercase letters, digits, _ or -)" "$(id -un | tr 'A-Z' 'a-z')")}
+  if [[ -n $PASSWORD_FILE ]]; then
+    HB create-owner "$OWNER" --password-stdin < "$PASSWORD_FILE" || echo "(Keeping the existing owner.)"
+  elif (( YES )) && [[ ! -t 0 ]]; then
+    echo "./setup: --yes without a terminal needs --password-file for the owner's password" >&2
+    exit 2
+  else
+    HB create-owner "$OWNER" || echo "(Keeping the existing owner.)"
+  fi
+else
+  OWNER=${OWNER_OPT:-your owner account}
+fi
+PORT=$(sed -n 's/^HOMEBASE_PORT=//p' .env | tail -n1)
+PORT=${PORT:-8080}
+URL="http://127.0.0.1:$PORT/"
 
-# 4. Check and start -----------------------------------------------------------------------------------
+# 4. Check, background service, updates, start -------------------------------------------------------
 say "Checking"
-HB homebase doctor || echo "Fix the problems above, then run: cd hub && uv run homebase doctor"
-say "Starting homebase: open http://127.0.0.1:${HOMEBASE_PORT:-8080}/ and sign in as $OWNER (Ctrl+C stops it)"
-exec env HOMEBASE_ENV_FILE="$ROOT/.env" bash -c 'cd hub && uv run homebase'
+HB doctor || echo "Fix the problems above, then run: cd hub && uv run homebase doctor"
+
+SERVICE=$SERVICE_OPT
+if [[ -z $SERVICE ]]; then
+  answer=$(ask "Keep homebase running in the background (starts at login, no root)? [Y/n]" y)
+  [[ $answer =~ ^[Nn] ]] && SERVICE=off || SERVICE=on
+fi
+RUNNING=0
+if [[ $SERVICE == on ]]; then
+  say "Background service"
+  LINGER=${LINGER_OPT:-$( (( YES )) && echo no || echo ask)}
+  if HB service on --linger "$LINGER"; then RUNNING=1; else echo "Starting it in this terminal instead."; fi
+fi
+
+say "Updates"
+HB autoupdate "$AUTOUPDATE" || echo "(Couldn't set up the daily check; run homebase update --check now and then.)"
+
+if (( RUNNING )); then
+  say "homebase is running: open $URL and sign in as $OWNER"
+  echo "It keeps running after you close this terminal. Stop or start it from Settings, or with:"
+  echo "  cd $ROOT/hub && uv run homebase service off|on"
+elif (( NO_START )); then
+  say "Set up. Start homebase with: cd $ROOT/hub && uv run homebase"
+else
+  say "Starting homebase: open $URL and sign in as $OWNER (Ctrl+C stops it)"
+  exec env HOMEBASE_ENV_FILE="$ROOT/.env" bash -c 'cd hub && uv run homebase'
+fi

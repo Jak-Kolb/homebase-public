@@ -160,6 +160,9 @@ def test_cli_on_reports_and_offers_linger(tmp_path, monkeypatch, capsys, config)
     assert "background service: on: running" in out
     assert "still running in a terminal" in out and "Ctrl+C" in out
     assert "Run: sudo loginctl enable-linger someone" in out
+    asked = []
+    assert service.main(["on", "--linger", "no"], service=svc, cfg=config, ask=asked.append) == 0
+    assert asked == [] and "To keep it running after logout: sudo loginctl" in capsys.readouterr().out
     assert service.main(["status"], service=svc, cfg=config) == 0
     assert "on: running" in capsys.readouterr().out
     assert service.main(["off"], service=svc, cfg=config) == 0

@@ -232,8 +232,9 @@ def main(argv: list[str] | None = None, *, service: Service | None = None, cfg=N
     parser = argparse.ArgumentParser(prog="homebase service",
                                      description="Keep homebase running in the background (systemd user unit, no root).")
     parser.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
-    parser.add_argument("--linger", action="store_true",
-                        help="with on: also keep it running while you're logged out (loginctl enable-linger)")
+    parser.add_argument("--linger", choices=["ask", "yes", "no"], default="ask",
+                        help="with on: keep it running while you're logged out (loginctl enable-linger); "
+                             "ask (the default, in a terminal), yes or no")
     args = parser.parse_args(argv)
     if cfg is None:
         from homebase.updater import _load
@@ -256,8 +257,8 @@ def main(argv: list[str] | None = None, *, service: Service | None = None, cfg=N
             print("homebase is still running in a terminal. Stop it there (Ctrl+C); the service takes over "
                   "the port within a few seconds.")
         if not status["linger"]:
-            interactive = ask is not None or sys.stdin.isatty()
-            want = args.linger or (interactive and (ask or _ask)(
+            interactive = args.linger == "ask" and (ask is not None or sys.stdin.isatty())
+            want = args.linger == "yes" or (interactive and (ask or _ask)(
                 "Keep homebase running while you're logged out? [y/N] "))
             if want:
                 ok, command = svc.enable_linger()
