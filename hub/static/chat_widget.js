@@ -665,6 +665,7 @@
       refreshWizardStatus();
     });
 
+    var manage = ollama.manage || {};
     if (ollama.running) {
       ollamaStateBox.replaceChildren(
         el("div", { class: "sh-chat-ollama-row" }, [
@@ -672,18 +673,41 @@
           recheckBtn,
         ])
       );
+    } else if (manage.can_install) {
+      var installBtn = el("button", { type: "button", class: "sh-chat-wiz-primary", text: "Install Ollama" });
+      installBtn.addEventListener("click", function () { offerOllamaInstall(false); });
+      ollamaStateBox.replaceChildren(
+        el("div", { class: "sh-chat-ollama-row" }, [
+          el("span", { text: "Ollama runs models on this machine. It isn't installed yet." }),
+          installBtn,
+        ]),
+        el("p", { class: "sh-chat-hw-note", text: "It installs for your user in " + manage.folder +
+          " and runs in the background, reachable from this machine only. No administrator password is needed. " +
+          "Prefer Ollama's own system-wide installer? Run it in a terminal: " + manage.system_command +
+          ", then click Re-check." }),
+        el("div", { class: "sh-chat-ollama-row" }, [recheckBtn])
+      );
     } else {
       var list = el("ol", { class: "sh-chat-install-steps" });
       (ollama.install_steps || []).forEach(function (step) {
         list.appendChild(el("li", { text: step }));
       });
+      var stateText = manage.managed === "ours" ? "Ollama (installed by homebase) isn't answering yet."
+        : ollama.installed ? "Ollama is installed, but not running." : "Ollama was not found on this machine.";
       ollamaStateBox.replaceChildren(
-        el("div", { class: "sh-chat-ollama-row" }, [
-          el("span", { text: ollama.installed ? "Ollama is installed, but not running." : "Ollama was not found on this machine." }),
-          recheckBtn,
-        ]),
-        list
+        el("div", { class: "sh-chat-ollama-row" }, [el("span", { text: stateText }), recheckBtn]),
+        manage.reason ? el("p", { class: "sh-chat-hw-note", text: manage.reason }) : list
       );
+    }
+    if (manage.can_upgrade) {
+      var upgradeBtn = el("button", { type: "button", class: "sh-chat-wiz-secondary", text: "Upgrade Ollama" });
+      var removeBtn = el("button", { type: "button", class: "sh-chat-wiz-secondary", text: "Uninstall" });
+      upgradeBtn.addEventListener("click", function () { offerOllamaInstall(true); });
+      removeBtn.addEventListener("click", function () { uninstallOllama(manage); });
+      ollamaStateBox.appendChild(el("div", { class: "sh-chat-ollama-row" }, [
+        el("span", { class: "sh-chat-hw-note", text: "Installed by homebase in " + manage.folder + "." }),
+        upgradeBtn, removeBtn,
+      ]));
     }
 
     ollamaModelsBox.replaceChildren();
@@ -855,6 +879,127 @@
       setWizardStatus("Could not enable local model.", true);
     } finally {
       wizardBusy = false;
+    }
+  }
+
+  function formatBytes(n) {
+    if (typeof n !== "number") return "size unknown";
+    return n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(n / 1e6)) + " MB";
+  }
+
+  async function offerOllamaInstall(upgrade) {
+    if (wizardBusy) return;
+    setWizardStatus("Checking the Ollama download…", false);
+    var info;
+    try {
+      var resp = await fetch("/api/ollama/install", { credentials: "same-origin" });
+      info = await resp.json().catch(function () { return {}; });
+      if (!resp.ok) { setWizardStatus(info.error || "Couldn't check the Ollama download.", true); return; }
+    } catch (_) {
+      setWizardStatus("Couldn't reach homebase.", true);
+      return;
+    }
+    setWizardStatus("", false);
+    var go = el("button", { type: "button", class: "sh-chat-wiz-primary",
+      text: upgrade ? "Download and upgrade" : "Download and install" });
+    var cancel = el("button", { type: "button", class: "sh-chat-wiz-secondary", text: "Cancel" });
+    var box = el("div", { class: "sh-chat-install-confirm" }, [
+      el("p", { text: (upgrade ? "Upgrade Ollama: download " : "Install Ollama: download ") + formatBytes(info.size) +
+        " from " + info.url + " into " + info.folder + ". It runs in the background for your user, on this machine " +
+        "only. Models are downloaded separately, and each one's size is shown before it is." }),
+      el("div", { class: "sh-chat-ollama-row" }, [go, cancel]),
+    ]);
+    cancel.addEventListener("click", function () { box.remove(); });
+    go.addEventListener("click", function () { box.remove(); runOllamaInstall(upgrade); });
+    ollamaStateBox.appendChild(box);
+  }
+
+  async function runOllamaInstall(upgrade) {
+    wizardBusy = true;
+    setWizardStatus("", false);
+    ollamaPullBox.hidden = false;
+    ollamaPullText.textContent = "Starting the download…";
+    ollamaPullBar.removeAttribute("value");
+    var finished = false;
+    var STAGES = { verify: "Checking the download…", unpack: "Unpacking…", service: "Starting the Ollama service…" };
+    try {
+      var resp = await fetch("/api/ollama/install", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ upgrade: Boolean(upgrade) }),
+      });
+      if (!resp.ok || !resp.body) {
+        var err = await resp.json().catch(function () { return {}; });
+        setWizardStatus(err.error || "Couldn't start installing Ollama.", true);
+        return;
+      }
+      var reader = resp.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = "";
+      var handleLine = function (line) {
+        if (!line.trim()) return;
+        var ev;
+        try { ev = JSON.parse(line); } catch (_) { return; }
+        if (ev.stage === "download") {
+          if (typeof ev.percent === "number") {
+            ollamaPullBar.value = ev.percent;
+            ollamaPullText.textContent = "Downloading Ollama (" + ev.percent + "% of " + formatBytes(ev.total) + ")";
+          } else {
+            ollamaPullText.textContent = "Downloading Ollama (" + formatBytes(ev.completed) + ")";
+          }
+        } else if (STAGES[ev.stage]) {
+          ollamaPullBar.removeAttribute("value");
+          ollamaPullText.textContent = STAGES[ev.stage];
+        } else if (ev.stage === "done") {
+          finished = true;
+          setWizardStatus("Ollama " + (ev.version || "") + " is running. Pick a model below.", false);
+        } else if (ev.stage === "error") {
+          setWizardStatus(ev.error || "Installing Ollama failed.", true);
+        }
+      };
+      while (true) {
+        var step = await reader.read();
+        if (step.done) break;
+        buf += decoder.decode(step.value, { stream: true });
+        var lines = buf.split("\n");
+        buf = lines.pop();
+        lines.forEach(handleLine);
+      }
+      buf += decoder.decode();
+      if (buf.trim()) handleLine(buf);
+    } catch (_) {
+      setWizardStatus("Lost connection while installing Ollama.", true);
+    } finally {
+      wizardBusy = false;
+      ollamaPullBox.hidden = true;
+      if (wizardOpen) refreshWizardStatus().then(function () {
+        if (finished) setWizardStatus("Ollama is running. Pick a model below.", false);
+      });
+    }
+  }
+
+  async function uninstallOllama(manage) {
+    if (wizardBusy || !window.confirm("Uninstall Ollama? Its background service stops and " + manage.folder +
+      " is removed. Ask stops working until you set up a chatbot again.")) return;
+    var deleteModels = window.confirm("Also delete the downloaded models in " + manage.models +
+      "? Cancel keeps them, so a reinstall doesn't download them again.");
+    wizardBusy = true;
+    try {
+      var resp = await fetch("/api/ollama/uninstall", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delete_models: deleteModels }),
+      });
+      var data = await resp.json().catch(function () { return {}; });
+      setWizardStatus(resp.ok ? "Ollama was uninstalled" + (deleteModels ? ", with its models." : "; its models were kept.")
+        : (data.error || "Uninstalling failed."), !resp.ok);
+    } catch (_) {
+      setWizardStatus("Couldn't reach homebase.", true);
+    } finally {
+      wizardBusy = false;
+      if (wizardOpen) refreshWizardStatus();
     }
   }
 

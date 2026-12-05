@@ -543,3 +543,11 @@ html.sh-chat-resizing iframe { pointer-events: none; }
 .sh-chat-model-meta { font-size: 12px; color: #c4c9d0; }
 .sh-chat-model-notes { font-size: 12px; color: #9aa0a6; line-height: 1.4; }
 .sh-chat-model-act { margin-top: 4px; }
+
+.sh-chat-install-confirm {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #2a3442);
+  border-radius: 8px;
+}
+.sh-chat-install-confirm p { margin: 0 0 8px; }

@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 import aiohttp
 from aiohttp import web
 
+from homebase import ollama_web
 from homebase.config import Config
 
 log = logging.getLogger("homebase.chatbot_setup")
@@ -469,6 +470,8 @@ async def handle_setup_status(request: web.Request, cfg: Config) -> web.Response
     session = await chat._http(request.app, cfg)
     hw = await asyncio.to_thread(detect_hardware)
     ollama = await detect_ollama(session)
+    ollama["manage"] = await asyncio.to_thread(
+        lambda: request.app[ollama_web.INSTALLER]().state(ollama_present=ollama["installed"] or ollama["running"]))
     recommended = recommend_models(hw, set(ollama["installed_models"]))
     saved = chat.load_api_settings(cfg)
     active = chat.resolve_ask_backend(cfg)

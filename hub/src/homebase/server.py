@@ -1348,6 +1348,8 @@ def make_app(config: Config | None = None) -> web.Application:
     bots_web.routes(app)
     from homebase import service_web
     service_web.routes(app)
+    from homebase import ollama_web
+    ollama_web.routes(app)
     from homebase import health
     health.routes(app)
 
