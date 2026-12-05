@@ -189,6 +189,13 @@
         return esc(mark.handle) + markedTime(mark.seen_at);
       }).join(", ") + "</span>";
     }
+    if (t.group_acks && t.group_acks.length) {
+      var acked = t.group_acks.filter(function (ack) { return ack.acknowledged; });
+      var pending = t.group_acks.filter(function (ack) { return !ack.acknowledged; });
+      function names(list) { return list.map(function (ack) { return esc(ack.handle); }).join(", "); }
+      if (acked.length) s += '<span class="marked">Group replies: ' + names(acked) + "</span>";
+      if (pending.length) s += '<span class="marked">Awaiting group replies: ' + names(pending) + "</span>";
+    }
     return s;
   }
 

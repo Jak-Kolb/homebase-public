@@ -36,6 +36,7 @@ CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 TAG_RE = CHANNEL_RE
 STATUSES = ("open", "done")
 SEEN_ACTIONS = ("seen", "ack")
+REPLY_GROUPS = ("everyone", "grok", "claude")
 DELETE_REFUSAL = "Only the owner can delete board posts (from their admin web session); use mark_done to archive."
 TRACK_COLUMNS = ("done_by", "done_at", "done_note", "parent_id")
 LEGACY_SEEN_COLUMNS = ("seen_by", "seen_at", "seen_upto")
@@ -74,6 +75,12 @@ class Version:
     body: str
 
 
+@dataclass(frozen=True)
+class GroupAck:
+    handle: str
+    acknowledged: bool
+
+
 @dataclass
 class Post:
     id: int
@@ -97,6 +104,7 @@ class Post:
     author_handle: str | None = None
     edited_at: str | None = None
     versions: list[Version] = field(default_factory=list)
+    group_acks: list[GroupAck] = field(default_factory=list)
 
     @property
     def display_author(self) -> str:
@@ -191,9 +199,55 @@ def _attach_seen(conn, roots: dict[int, Post], handles: dict[str, str]) -> None:
 class BoardStore:
     def __init__(self, db: Database, mentions=None) -> None:
         self.db = db
-        self._migrate_tracking()
         # @mention pings (mentions.py): off unless HOMEBASE_MENTIONS_CONFIG names a config.
         self.mentions = mentions if mentions is not None else mention_pings.load()
+        self._migrate_tracking()
+
+    def _reply_groups(self) -> dict[str, list[str]]:
+        if self.mentions:
+            members = self.mentions.group_members()
+        else:
+            members = dict(mention_pings.DEFAULT_GROUPS)
+            members["everyone"] = (OWNER, *mention_pings.DEFAULT_ALLOW, *(
+                handle for group in members.values() for handle in group
+            ))
+        return {group: list(dict.fromkeys(members.get(group, ()))) for group in REPLY_GROUPS}
+
+    def _record_group_pings(self, conn, post_id, author, author_handle, mentioned, posted_upto) -> None:
+        mine = mention_pings.caller_handles(author, self.mentions or None) | {author_handle}
+        records = [
+            (post_id, group, handle, posted_upto)
+            for group, members in self._reply_groups().items() if group in mentioned
+            for handle in members if handle not in mine
+        ]
+        conn.executemany("INSERT INTO board_group_pings VALUES (?, ?, ?, ?)", records)
+
+    def _mention_targets(self, mentions) -> set[str]:
+        if self.mentions:
+            return set(self.mentions.expand(mentions))
+        groups = self._reply_groups()
+        return {handle for mention in mentions for handle in groups.get(mention, [mention])}
+
+    def _attach_group_acks(self, conn, roots: dict[int, Post], handles: dict[str, str]) -> None:
+        marks = ",".join("?" * len(roots))
+        last_reply: dict[int, dict[str, int]] = {}
+        for tid, root in roots.items():
+            last_reply[tid] = {}
+            for reply in root.replies:
+                aliases = mention_pings.caller_handles(reply.author, self.mentions or None) | {reply.display_author}
+                for handle in aliases:
+                    last_reply[tid][handle] = reply.id
+        rows = conn.execute(
+            "SELECT r.id AS root, g.handle, MAX(g.posted_upto) AS posted_upto"
+            " FROM board_group_pings g JOIN board_posts p ON p.id = g.post_id"
+            " JOIN board_posts r ON r.id = COALESCE(p.reply_to, p.id)"
+            f" WHERE r.status = 'open' AND r.id IN ({marks}) GROUP BY r.id, g.handle ORDER BY g.handle",
+            tuple(roots),
+        )
+        for row in rows:
+            tid, handle = row["root"], row["handle"]
+            acked = last_reply[tid].get(handle, 0) > row["posted_upto"]
+            roots[tid].group_acks.append(GroupAck(handles.get(handle, handle), acked))
 
     def _migrate_tracking(self) -> None:
         """Keep legacy acknowledgments and turn seen-only threads back into open threads."""
@@ -237,6 +291,20 @@ class BoardStore:
                 "version_id INTEGER NOT NULL REFERENCES board_post_versions(id) ON DELETE CASCADE,"
                 "handle TEXT NOT NULL, PRIMARY KEY (version_id, handle))"
             )
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'board_group_pings'").fetchone():
+                conn.execute(
+                    "CREATE TABLE board_group_pings (post_id INTEGER NOT NULL REFERENCES board_posts(id) ON DELETE CASCADE,"
+                    " group_name TEXT NOT NULL, handle TEXT NOT NULL, posted_upto INTEGER NOT NULL,"
+                    " PRIMARY KEY (post_id, group_name, handle))"
+                )
+                conn.execute("CREATE INDEX idx_board_group_handle ON board_group_pings(handle)")
+                handles = _board_handles(conn)
+                for row in conn.execute(
+                    "SELECT id, author, body FROM board_posts"
+                    " WHERE body LIKE '%@everyone%' OR body LIKE '%@grok%' OR body LIKE '%@claude%'"
+                ):
+                    self._record_group_pings(conn, row["id"], row["author"], handles.get(row["author"], row["author"]),
+                                             mention_pings.parse_mentions(row["body"]), row["id"])
 
     def post(
         self,
@@ -312,6 +380,9 @@ class BoardStore:
                         (reply_to,),
                     )
             row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (cur.lastrowid,)).fetchone()
+            groups = set(mention_pings.parse_mentions(body)) & set(REPLY_GROUPS)
+            if groups:
+                self._record_group_pings(conn, row["id"], author, handles.get(author, author), groups, row["id"])
             # A reply to the owner: someone else replying in a thread the owner started or has posted in (replies do
             # not nest, so "replied to the owner's post" means their thread). The owner's posts are author "jak"
             # (admin web session only; tokens cannot use that name).
@@ -348,17 +419,28 @@ class BoardStore:
                 return _post(row, labels)
             previous = mention_pings.parse_mentions(row["body"])
             current = mention_pings.parse_mentions(body)
-            before = set(self.mentions.expand(previous) if self.mentions else previous)
-            after = set(self.mentions.expand(current) if self.mentions else current)
+            before = self._mention_targets(previous)
+            after = self._mention_targets(current)
             added = after - before - mention_pings.caller_handles(row["author"], self.mentions or None)
+            before_direct = self._mention_targets([h for h in previous if h not in REPLY_GROUPS])
+            after_direct = self._mention_targets([h for h in current if h not in REPLY_GROUPS])
             stamp = iso(now())
             version = conn.execute(
                 "INSERT INTO board_post_versions(post_id, editor, edited_at, title, body, posted_upto)"
                 " VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM board_posts))",
                 (post_id, by, stamp, row["title"], row["body"]),
             ).lastrowid
-            conn.executemany("INSERT INTO board_edit_mentions VALUES (?, ?)", [(version, handle) for handle in sorted(added)])
-            for handle in before - after:
+            conn.executemany("INSERT INTO board_edit_mentions VALUES (?, ?)",
+                             [(version, handle) for handle in sorted(added & after_direct)])
+            before_groups = set(previous) & set(REPLY_GROUPS)
+            after_groups = set(current) & set(REPLY_GROUPS)
+            conn.executemany("DELETE FROM board_group_pings WHERE post_id = ? AND group_name = ?",
+                             [(post_id, group) for group in before_groups - after_groups])
+            if new_groups := after_groups - before_groups:
+                posted_upto = conn.execute("SELECT posted_upto FROM board_post_versions WHERE id = ?", (version,)).fetchone()[0]
+                self._record_group_pings(conn, post_id, row["author"], labels.get(row["author"], row["author"]),
+                                         new_groups, posted_upto)
+            for handle in before_direct - after_direct:
                 conn.execute(
                     "DELETE FROM board_edit_mentions WHERE handle = ? AND version_id IN"
                     " (SELECT id FROM board_post_versions WHERE post_id = ?)", (handle, post_id)
@@ -438,6 +520,7 @@ class BoardStore:
                 ):
                     by_id[row["reply_to"]].replies.append(_post(row, handles))
                 _attach_seen(conn, by_id, handles)
+                self._attach_group_acks(conn, by_id, handles)
         return roots
 
     def get(self, post_id, *, history: bool = False) -> Post:
@@ -456,6 +539,7 @@ class BoardStore:
             root = _post(row, handles)
             root.replies = [_post(r, handles) for r in conn.execute("SELECT * FROM board_posts WHERE reply_to = ? ORDER BY id", (root.id,))]
             _attach_seen(conn, {root.id: root}, handles)
+            self._attach_group_acks(conn, {root.id: root}, handles)
             if history:
                 posts = {p.id: p for p in (root, *root.replies)}
                 for version in conn.execute(
@@ -524,8 +608,9 @@ class BoardStore:
             return []
         readers = {reader.lower()} if reader is not None else handles
         marks = ",".join("?" * len(readers))
-        likes = " OR ".join("p.body LIKE ? ESCAPE '\\'" for _ in handles)
-        patterns = ["%@" + h.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for h in sorted(handles)]
+        direct = handles - set(REPLY_GROUPS)
+        likes = " OR ".join("p.body LIKE ? ESCAPE '\\'" for _ in direct) or "0"
+        patterns = ["%@" + h.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for h in sorted(direct)]
         sql = (
             "SELECT p.id, p.author, p.body, r.id AS root,"
             f" (SELECT MAX(s.seen_upto) FROM board_seen s WHERE s.thread_id = r.id AND s.handle IN ({marks})) AS seen_upto"
@@ -538,23 +623,30 @@ class BoardStore:
         latest: dict[int, dict] = {}
         order: dict[int, tuple[int, int]] = {}
         posted: dict[int, int] = {}  # latest post by the caller in each thread so far
+        by_thread = {}
         with self.db.connect() as conn:
             display = _board_handles(conn)
+
+            def consider(row, event_order):
+                root = row["root"]
+                if event_order <= order.get(root, (0, 0)):
+                    return
+                snippet = " ".join(row["body"].split())
+                if len(snippet) > preview_chars:
+                    snippet = snippet[: preview_chars - 1] + "…"
+                by_thread[root] = {"thread_id": root, "post_id": row["id"],
+                                   "author": display.get(row["author"], row["author"]), "preview": snippet}
+                order[root] = event_order
+
             for row in conn.execute(sql, args):
                 if row["author"].lower() in readers:
                     posted[row["root"]] = row["id"]
                     continue  # a caller's own post is never a notification
-                if row["root"] in posted or handles & set(mention_pings.parse_mentions(row["body"])):
+                if row["root"] in posted or direct & set(mention_pings.parse_mentions(row["body"])):
                     latest[row["root"]] = dict(row)
-            out = []
             for root, m in latest.items():
-                if max(m["seen_upto"] or 0, posted.get(root, 0)) >= m["id"]:
-                    continue
-                snippet = " ".join(m["body"].split())
-                if len(snippet) > preview_chars:
-                    snippet = snippet[: preview_chars - 1] + "…"
-                out.append({"thread_id": root, "post_id": m["id"], "author": display.get(m["author"], m["author"]), "preview": snippet})
-                order[root] = (m["id"], 0)
+                if max(m["seen_upto"] or 0, posted.get(root, 0)) < m["id"]:
+                    consider(m, (m["id"], 0))
             mention_marks = ",".join("?" * len(handles))
             edits = conn.execute(
                 "SELECT v.id AS version, v.posted_upto, p.id, p.author, p.body, r.id AS root"
@@ -568,18 +660,19 @@ class BoardStore:
                 " ORDER BY v.posted_upto DESC, v.id DESC",
                 (*sorted(handles), *sorted(readers), *sorted(readers)),
             )
-            by_thread = {item["thread_id"]: item for item in out}
             for edit in edits:
-                event_order = (edit["posted_upto"], edit["version"])
-                root = edit["root"]
-                if event_order <= order.get(root, (0, 0)):
-                    continue
-                snippet = " ".join(edit["body"].split())
-                if len(snippet) > preview_chars:
-                    snippet = snippet[: preview_chars - 1] + "…"
-                by_thread[root] = {"thread_id": root, "post_id": edit["id"],
-                                   "author": display.get(edit["author"], edit["author"]), "preview": snippet}
-                order[root] = event_order
+                consider(edit, (edit["posted_upto"], edit["version"]))
+            group_pings = conn.execute(
+                "SELECT p.id, p.author, p.body, r.id AS root, g.posted_upto"
+                " FROM board_group_pings g JOIN board_posts p ON p.id = g.post_id"
+                " JOIN board_posts r ON r.id = COALESCE(p.reply_to, p.id)"
+                f" WHERE r.status = 'open' AND g.handle IN ({mention_marks})"
+                " AND NOT EXISTS (SELECT 1 FROM board_posts reply WHERE reply.reply_to = r.id"
+                f" AND lower(reply.author) IN ({marks}) AND reply.id > g.posted_upto)",
+                (*sorted(handles), *sorted(readers)),
+            )
+            for ping in group_pings:
+                consider(ping, (ping["posted_upto"], 0))
         return sorted(by_thread.values(), key=lambda n: order[n["thread_id"]], reverse=True)
 
     def _root_id(self, post_id) -> int:

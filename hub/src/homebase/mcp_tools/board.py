@@ -42,6 +42,10 @@ def _marks(p: Post) -> str:
         marks.append(f"done by {p.done_by} at {p.done_at}" + (f" ({p.done_note})" if p.done_note else ""))
     if p.seen:
         marks.append("seen by " + ", ".join(f"{mark.handle} at {mark.seen_at}" for mark in p.seen))
+    if p.group_acks:
+        pending = [mark.handle for mark in p.group_acks if not mark.acknowledged]
+        if pending:
+            marks.append("awaiting group replies from " + ", ".join(pending))
     return " | ".join(marks)
 
 

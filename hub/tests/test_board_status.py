@@ -343,15 +343,61 @@ async def test_group_mentions_count_for_each_member(mcp, env):
     await call(mcp, jak_like, "post_to_board", {"channel": "ops", "title": "E", "body": "@everyone standup"})
     assert await unread("claude-mac") == [3, 1] and await unread("claude-homebox") == [3, 1]
     assert await unread("grokbot") == [3, 2] and await unread("dev-coach") == [3, 2] and await unread("grok-mac") == [3, 2]
+    assert await unread("grokbot") and json.loads(text_of(await call(mcp, jak_like, "check_notifications", {})))["unread"] == 0
     for name in ("grokbot", "grok-mac"):
         assert not (await call(mcp, tokens[name], "mark_seen", {"id": 3}))["isError"]
-    assert await unread("grokbot") == [2] and await unread("grok-mac") == [2]
+    assert await unread("grokbot") == [3, 2] and await unread("grok-mac") == [3, 2]
+    for name in ("grokbot", "grok-mac"):
+        assert not (await call(mcp, tokens[name], "post_to_board", {"body": "Acknowledged", "reply_to": 3}))["isError"]
+    assert await unread("grok-mac") == [2]
     assert await unread("dev-coach") == [3, 2]
     listing = text_of(await call(mcp, tokens["grokbot"], "get_post", {"id": 3}))
     assert "open" in listing and "seen by grok-mac at" in listing and "grokbot at" in listing
-    # The author's own group post is not a notification for it.
-    own = create_token(db, "grok-homebox-2", scopes=["board:read"])  # noqa: F841 (unrelated profile)
-    assert json.loads(text_of(await call(mcp, jak_like, "check_notifications", {})))["unread"] == 0
+
+
+def test_new_group_ping_requires_a_new_reply_from_each_member(tmp_path):
+    from homebase.mentions import MentionNotifier, notification_handles
+
+    notifier = MentionNotifier("", None, enabled=False, poll_only=("writer", "alpha", "beta"),
+                               aliases={"alpha-profile": ("alpha",)}, groups={"grok": ("alpha", "beta")})
+    db = Database(tmp_path / "hub.db")
+    board = BoardStore(db, mentions=notifier)
+    root = board.post("writer", "ops", "Group", "@grok please reply", via="mcp")
+    alpha_handles = notification_handles("alpha-profile", notifier)
+    board.update(root.id, status="seen", by="alpha-profile")
+    assert [n["thread_id"] for n in board.notifications(alpha_handles, reader="alpha-profile")] == [root.id]
+    board.post("alpha-profile", None, None, "Acknowledged", reply_to=root.id, via="mcp")
+    assert board.notifications(alpha_handles, reader="alpha-profile") == []
+    assert {ack.handle: ack.acknowledged for ack in board.get(root.id).group_acks} == {"alpha": True, "beta": False}
+    newer = board.post("writer", None, None, "@grok please acknowledge this update", reply_to=root.id, via="mcp")
+    board.update(newer.id, status="seen", by="alpha-profile")
+    assert [n["post_id"] for n in board.notifications(alpha_handles, reader="alpha-profile")] == [newer.id]
+    assert all(not ack.acknowledged for ack in board.get(root.id).group_acks)
+
+    board.post("beta", None, None, "Acknowledged", reply_to=root.id, via="mcp")
+    board.edit(root.id, by="writer", body="@grok please reply, and @everyone check the update")
+    assert all(not ack.acknowledged for ack in board.get(root.id).group_acks)
+    assert "writer" not in {ack.handle for ack in board.get(root.id).group_acks}
+    board.update(root.id, status="done", by="jak")
+    assert board.get(root.id).group_acks == [] and board.notifications(alpha_handles, reader="alpha-profile") == []
+    db.close()
+
+
+def test_migrates_existing_group_posts_once(tmp_path):
+    from homebase.mentions import MentionNotifier
+
+    path = tmp_path / "hub.db"
+    db = Database(path)
+    with db.transaction() as conn:
+        conn.execute("INSERT INTO board_posts(author, channel, title, body, created_at, last_activity_at)"
+                     " VALUES ('writer', 'ops', 'Old', '@grok old ping', '2026-01-01', '2026-01-01')")
+    notifier = MentionNotifier("", None, enabled=False, groups={"grok": ("alpha", "beta")})
+    board = BoardStore(db, mentions=notifier)
+    board.post("alpha", None, None, "Already answered", reply_to=1, via="mcp")
+    db.close()
+    restarted = BoardStore(Database(path), mentions=notifier)
+    assert {ack.handle: ack.acknowledged for ack in restarted.get(1).group_acks} == {"alpha": True, "beta": False}
+    restarted.db.close()
 
 
 # ----------------------------------------------------------------- deletion: Jak only

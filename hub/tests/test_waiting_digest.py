@@ -240,6 +240,14 @@ def test_digest_and_reminder_use_only_the_owners_seen_mark(tmp_path: Path):
     assert [w["post_id"] for w in digest.reminder(db, notifier)["_due"]] == [question.id]
 
 
+def test_group_reply_requirement_alone_is_not_an_owner_reminder(tmp_path):
+    db, board = _board(tmp_path)
+    thread = board.post("reviewer", "ops", "Group update", "@everyone please acknowledge", via="mcp")
+    _age(db, thread.id, 26)
+    assert any(mark.handle == "jak" and not mark.acknowledged for mark in board.get(thread.id).group_acks)
+    assert digest.build(db, None, _notifier(), proposals=([], None))["waiting"] == []
+    assert digest.reminder(db, _notifier()) is None
+
 def test_digest_main_sends_html_and_marks(tmp_path: Path, monkeypatch):
     db, b = _board(tmp_path)
     a = b.post("claude-homebox", "b2t", "Q1", "@jak ?", via="mcp")
