@@ -50,6 +50,7 @@ class FakeSystemd:
 def make(tmp_path: Path, fake: FakeSystemd, *, linger: bool = False, run=None) -> service.Service:
     root = tmp_path / "clone"
     (root / "hub" / ".venv" / "bin").mkdir(parents=True, exist_ok=True)
+    (root / ".git").mkdir(exist_ok=True)
     (root / "hub" / ".venv" / "bin" / "python").touch()
     linger_dir = tmp_path / "linger"
     linger_dir.mkdir(exist_ok=True)
@@ -125,6 +126,17 @@ def test_without_systemd_or_in_a_container_it_explains_and_changes_nothing(tmp_p
     assert not svc.path.exists()
     monkeypatch.setenv("HOMEBASE_CONTAINER", "1")
     assert "container" in make(tmp_path, FakeSystemd()).status()["reason"]
+
+
+def test_an_install_that_isnt_a_git_clone_is_left_to_its_own_tools(tmp_path, monkeypatch):
+    monkeypatch.delenv("HOMEBASE_CONTAINER", raising=False)
+    fake = FakeSystemd()
+    svc = make(tmp_path, fake)
+    (tmp_path / "clone" / ".git").rmdir()
+    assert "wasn't installed from a git clone" in svc.status()["reason"]
+    with pytest.raises(service.ServiceError, match="git clone"):
+        svc.on()
+    assert not svc.path.exists() and not any(c[0] in ("enable", "start") for c in fake.calls)
 
 
 def test_on_needs_the_virtual_environment(tmp_path, monkeypatch):

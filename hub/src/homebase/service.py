@@ -93,6 +93,9 @@ class Service:
         """Why background running can't work here, or "" when it can."""
         if os.environ.get("HOMEBASE_CONTAINER") == "1":
             return "homebase runs in a container here; the container's restart policy keeps it running."
+        if not (self.root / ".git").exists():
+            return ("homebase wasn't installed from a git clone here (a release deploy, an archive or a "
+                    "package); keep it running the way it was installed.")
         if self.systemctl("show-environment").returncode != 0:
             return ("Background running needs systemd user services, which aren't available here. "
                     f"Start homebase by hand instead: cd {self.root}/hub && uv run homebase")
