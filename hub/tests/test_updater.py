@@ -236,8 +236,12 @@ def test_doctor_and_home_page_show_the_notice(tmp_path, config):
 
     from homebase import doctor
 
-    cfg = replace(config, data_dir=tmp_path)
+    clone = tmp_path / "clone"
+    (clone / ".git").mkdir(parents=True)
+    cfg = replace(config, data_dir=tmp_path, repo_root=clone / "hub")
     assert doctor.check_update(cfg).status == doctor.OK
+    archive = replace(cfg, repo_root=tmp_path / "release" / "hub")
+    assert "not a git clone" in doctor.check_update(archive).message
     updater.write_status(tmp_path, available=True, latest_label="v9.9.9")
     row = doctor.check_update(cfg)
     assert row.status == doctor.WARN and "v9.9.9" in row.message and row.fix == "homebase update"

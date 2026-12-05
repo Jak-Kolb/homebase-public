@@ -185,6 +185,8 @@ def check_update(cfg) -> Check:
     """From the last `homebase update --check` (by hand or by the auto-update timer); never fetches."""
     from homebase import updater
 
+    if not (cfg.repo_root.parent / ".git").exists():
+        return Check(OK, "updates", "not a git clone: update this install the way it was installed")
     mode = updater.autoupdate_mode()
     status = updater.read_status(cfg.data_dir)
     text = updater.notice(cfg.data_dir)
