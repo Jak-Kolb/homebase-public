@@ -204,6 +204,30 @@ def test_web_owner_and_csrf(tmp_path, config):
     db.close()
 
 
+
+async def test_bots_page_uses_the_shared_header_and_only_the_owner_sees_it(tmp_path, config):
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+    from homebase.auth import Auth
+    from homebase.bots_web import page
+    from homebase.config import COOKIE_NAME
+    from homebase.server import CFG, DB, REQ_USER
+    db = Database(tmp_path / "page.db")
+    auth = Auth(db, config)
+    primary = auth.create_owner("first", "a-long-fixture-password")
+    secondary = auth.create_user("second", "a-long-fixture-password", admin=True)
+    app = web.Application()
+    app[DB], app[CFG] = db, config
+    req = make_mocked_request("GET", "/bots", headers={"Cookie": f"{COOKIE_NAME}=fixture"}, app=app)
+    req[REQ_USER] = primary
+    html = (await page(req)).text
+    assert "<span>first</span>" in html and "{{" not in html
+    assert 'id="connect"' in html and 'id="health-rows"' in html and "/static/bots.css" in html
+    req[REQ_USER] = secondary
+    with pytest.raises(web.HTTPForbidden):
+        await page(req)
+    db.close()
+
 async def test_web_connect_and_disconnect_check_origin_owner_and_generation(env, config, monkeypatch):
     import json
     from dataclasses import replace
