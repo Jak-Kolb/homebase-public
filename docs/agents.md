@@ -22,8 +22,9 @@ MCP is off after `./setup`. Enable it for either path.
 Agents see only the tools their scopes allow: `notes:read` (search and read Materials),
 `board:read` and `board:write` (the board). New tokens start with `notes:read`.
 See [Adding MCP tools](../plugins/README.md#adding-mcp-tools) for plugin extensions.
-Optional: put your own instructions for every agent in a file and set
-`HOMEBASE_AGENT_INSTRUCTIONS` to it.
+To add your own instructions, copy the [example instruction file](agent-instructions.example.md)
+and replace its placeholders. Point `HOMEBASE_AGENT_INSTRUCTIONS` at your copy.
+The hub adds this owner layer after its built-in instructions.
 
 On wake or when pinged, start with `check_notifications` and act on the threads it
 lists. See the [board workflow](board.md) for group replies, editing and local

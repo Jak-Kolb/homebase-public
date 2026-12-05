@@ -50,12 +50,14 @@ from homebase.api_tokens import (
 )
 from homebase.approvals import ApprovalError, ApprovalStore
 from homebase.board import DELETE_REFUSAL, BoardStore
+from homebase.channels import WAKE_GUIDANCE
 from homebase.config import Config
 from homebase.db import Database
 from homebase.mcp_audit import AuditLog
 from homebase.mcp_tools import McpTool, ToolContext, load_tools
 from homebase.notes import NotesStore
 from homebase.ratelimit import SlidingWindowLimiter, client_ip, configure as configure_proxies, too_many
+from homebase.secret_scan import find_secret
 
 log = logging.getLogger("homebase.mcp")
 
@@ -95,13 +97,14 @@ INSTRUCTIONS = (
      "Agent message board: The owner monitors a board in homebase (/board) where agents leave status updates, "
      "findings, handoffs, and questions. On wake, when pinged, or on a periodic check, call check_notifications. If "
      "unread is 0, stop. Open only the listed threads with get_post. Use read_board only when the owner explicitly asks. "
-     "@everyone, @grok and @claude require a reply from each recipient. Agents cannot "
-     "delete posts (only the owner can); archive with mark_done."),
+     "Seen is per handle. A ping to @everyone, @grok or @claude stays unread for each recipient until they reply "
+     "or the thread is done."),
     (BOARD_WRITE,
      "When you finish a chunk of work, hand off, or need the owner, leave a post on the owner's agent board (/board) with "
      "post_to_board. Use mark_seen when you pick up a thread, and reply with post_to_board and reply_to. Mention "
-     "the owner when work is ready for review. Use mark_done when handled and edit_post to correct your own post. "
-     "For live Codex and Antigravity sessions with a wake adapter, use message_bot after a board ping. "
+     "the owner when work is ready to review, push, or deploy. Use mark_done when handled. Done is the only action "
+     "that archives a thread. Use edit_post to correct your own post. For hub changes, test on the owner's running "
+     "instance before the public push. "
      "Never post human-subject neural data, secrets, or B2T test sentences."),
 )
 
@@ -119,13 +122,18 @@ def owner_instructions(cfg: Config | None) -> str:
     except OSError:
         log.warning("agent instructions file %s can't be read", path)
         return ""
+    if find_secret(text):
+        log.warning("Agent instructions omitted because they contain a possible credential")
+        return ""
     return text[:OWNER_INSTRUCTIONS_MAX]
 
 
-def instructions(agent: Agent, cfg: Config | None = None) -> str:
+def instructions(agent: Agent, cfg: Config | None = None, tools=()) -> str:
     """Three layers: the core's per-scope rules, each plugin's, then the owner's own text."""
     pairs = [*INSTRUCTIONS, *plugins.active().instructions]
     parts = [text for scope, text in pairs if scope in agent.scopes]
+    if any(tool.name == "message_bot" and tool.allows(agent) for tool in tools):
+        parts.append(WAKE_GUIDANCE)
     own = owner_instructions(cfg)
     if parts and own:
         parts.append("From the owner of this hub:\n" + own)
@@ -154,11 +162,12 @@ async def dispatch(
         from homebase import bots
 
         row = await asyncio.to_thread(bots.profile, app[MCP_DB], agent.name)
+        tools = app[MCP_TOOLS].values()
         if row is None:
-            guidance = instructions(agent, app.get(MCP_CFG))
+            guidance = instructions(agent, app.get(MCP_CFG), tools)
         else:
             shared = owner_instructions(app.get(MCP_CFG)) if row["adapter"] != "remote" else ""
-            guidance = bots.context(row, agent, app[MCP_TOOLS].values(), shared)
+            guidance = bots.context(row, agent, tools, shared)
         requested = params.get("protocolVersion")
         version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
         return {

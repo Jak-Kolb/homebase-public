@@ -266,6 +266,17 @@ async def page_help(request: web.Request) -> web.Response:
     return web.Response(text=render("help.html", quiz=quiz, samples=samples), content_type="text/html")
 
 
+async def download_agent_instructions(request: web.Request) -> web.Response:
+    require_admin(request)
+    source = request.app[CFG].repo_root.parent / "docs" / "agent-instructions.example.md"
+    if not source.is_file():
+        raise web.HTTPNotFound()
+    return web.Response(
+        body=source.read_bytes(), content_type="text/markdown", charset="utf-8",
+        headers={"Content-Disposition": 'attachment; filename="agent-instructions.example.md"'},
+    )
+
+
 async def api_notes_samples(request: web.Request) -> web.Response:
     """Copy the sample materials into the library (admin; files that exist are left alone)."""
     require_admin(request)
@@ -1233,6 +1244,7 @@ def make_app(config: Config | None = None) -> web.Application:
         [
             web.get("/", page_home),
             web.get("/help", page_help),
+            web.get("/help/agent-instructions", download_agent_instructions),
             web.get("/login", page_login),
             web.get("/health", api_health),
             web.post("/api/signup", api_signup),

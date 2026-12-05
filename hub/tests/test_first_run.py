@@ -25,6 +25,12 @@ async def test_existing_tools_have_help_in_settings_without_a_first_run_card(qui
     help_page = await (await client.get("/help")).text()
     for guidance in ("Help / Tutorials", "tool.toml", "Connect a sandboxed bot", "addExampleQuiz", "addSamples"):
         assert guidance in help_page
+    assert "/help/agent-instructions" in help_page
+    assert "/help/agent-instructions" not in home
+    download = await client.get("/help/agent-instructions")
+    text = await download.text()
+    assert download.status == 200 and "attachment" in download.headers["Content-Disposition"]
+    assert "{owner}" in text and "{bot}" in text and "Optional development workflow" in text
 
     added = await (await client.post("/api/notes/samples", json={}, headers={"Origin": origin_for(client)})).json()
     assert sorted(added["added"]) == ["Sample/about-homebase.md", "Sample/gettysburg-address.md"]
@@ -41,6 +47,7 @@ async def test_help_and_first_run_are_admin_only(quiz_config, aiohttp_client, tm
     home = await (await client.get("/")).text()
     assert "firstRun" not in home and "/help" not in home
     assert (await client.get("/help")).status == 403
+    assert (await client.get("/help/agent-instructions")).status == 403
     assert (await client.post("/api/notes/samples", json={}, headers={"Origin": origin_for(client)})).status == 403
     assert (await client.post("/api/tools/example-quiz/dismiss", headers={"Origin": origin_for(client)})).status == 403
 

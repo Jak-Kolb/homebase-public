@@ -10,6 +10,7 @@ COPY hub/pyproject.toml hub/uv.lock hub/README.md hub/
 RUN cd hub && uv sync --frozen --no-dev --no-install-project
 COPY hub/ hub/
 COPY examples/ examples/
+COPY docs/agent-instructions.example.md docs/
 # Keep an editable install so Path(__file__).parents[2]/static resolves to
 # /app/hub/static. Make /app world-readable: a 077 umask on the build
 # context would otherwise leave src/ as root-only.

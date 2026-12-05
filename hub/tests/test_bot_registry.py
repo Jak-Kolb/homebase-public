@@ -34,6 +34,28 @@ def test_registry_rejects_profile_and_handle_impersonation(tmp_path):
     db.close()
 
 
+def test_generated_board_context_is_tool_aware_and_keeps_owner_rules_last():
+    from homebase.api_tokens import Agent
+    from homebase.channels import SEND, TOOLS as channel_tools
+    from homebase.mcp_tools.board import TOOLS as board_tools
+
+    row = {"handle": "reviewer", "purpose": "Review requests."}
+    tools = [*board_tools, *channel_tools]
+    reader = Agent("reviewer-profile", frozenset({"board:read"}), frozenset(), (), False)
+    read_only = bots.context(row, reader, tools)
+    assert "You are @reviewer (MCP profile reviewer-profile)." in read_only
+    assert "only the listed threads" in read_only and "message_bot" not in read_only
+    assert "post_to_board" not in read_only
+
+    writer = Agent("reviewer-profile", frozenset({"board:read", "board:write", SEND}), frozenset(), (), False)
+    context = bots.context(row, writer, tools, shared="Owner rule.")
+    for rule in ("Seen applies to your handle", "@everyone, @grok or @claude must reply",
+                 "mention the owner", "only action that archives", "before the public push",
+                 "Use edit_post", "configured wake method"):
+        assert rule in context
+    assert context.endswith("Owner rule.\n")
+
+
 def test_supervisor_uses_only_its_own_socket_and_workspace(tmp_path, monkeypatch):
     import os
     from pathlib import Path

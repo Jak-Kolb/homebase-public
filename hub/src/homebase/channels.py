@@ -33,6 +33,10 @@ SCHEMA = (
         target TEXT PRIMARY KEY REFERENCES bot_profiles(profile) ON DELETE CASCADE, since INTEGER NOT NULL)""",
 )
 PAUSED = "Mailbox paused by the owner."
+WAKE_GUIDANCE = (
+    "After pinging a bot with a configured wake method, use message_bot and ask it to run check_notifications. "
+    "A queued result means the mailbox stored the request. Use check_bot_reply to check acceptance."
+)
 
 
 def install(conn):

@@ -56,3 +56,27 @@ async def test_owner_instructions_are_the_last_layer(tmp_path, aiohttp_client):
     own.write_text("Use bullet points.")  # read fresh on the next connect
     init = (await (await rpc(client, token, "initialize")).json())["result"]["instructions"]
     assert init.rstrip().endswith("Use bullet points.")
+
+
+def test_board_defaults_and_owner_instruction_safety(tmp_path):
+    from homebase.api_tokens import BOARD_READ, BOARD_WRITE, Agent
+    from homebase.channels import SEND, TOOLS
+    from homebase.mcp_server import OWNER_INSTRUCTIONS_MAX, instructions, owner_instructions
+
+    path = tmp_path / "agents.md"
+    path.write_text("Owner instruction. " * 1000)
+    cfg = replace(core_cfg(tmp_path), agent_instructions_file=path)
+    assert len(owner_instructions(cfg)) == OWNER_INSTRUCTIONS_MAX
+    agent = Agent("reviewer", frozenset({BOARD_READ, BOARD_WRITE}), frozenset(), (), False)
+    without_wake = instructions(agent, cfg, TOOLS)
+    assert "Seen is per handle" in without_wake
+    assert "stays unread for each recipient until they reply" in without_wake
+    assert "before the public push" in without_wake
+    assert "configured wake method" not in without_wake
+    assert without_wake.endswith(owner_instructions(cfg))
+
+    sender = replace(agent, scopes=agent.scopes | {SEND})
+    assert "configured wake method" in instructions(sender, cfg, TOOLS)
+    path.write_text("Credential " + "ghp_" + "x" * 36)
+    assert owner_instructions(cfg) == ""
+    assert "From the owner of this hub:" not in instructions(sender, cfg, TOOLS)
