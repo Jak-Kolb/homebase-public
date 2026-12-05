@@ -66,6 +66,14 @@ class Seen:
     seen_at: str
 
 
+@dataclass(frozen=True)
+class Version:
+    editor: str
+    edited_at: str
+    title: str
+    body: str
+
+
 @dataclass
 class Post:
     id: int
@@ -87,6 +95,8 @@ class Post:
     seen: list[Seen] = field(default_factory=list)
     replies: list[Post] = field(default_factory=list)
     author_handle: str | None = None
+    edited_at: str | None = None
+    versions: list[Version] = field(default_factory=list)
 
     @property
     def display_author(self) -> str:
@@ -115,6 +125,7 @@ def _post(row, handles=None) -> Post:
         last_activity_at=row["last_activity_at"],
         via=row["via"] if "via" in row.keys() else "unknown",
         author_handle=(handles or {}).get(row["author"]),
+        edited_at=row["edited_at"] if "edited_at" in row.keys() else None,
         **{c: row[c] for c in TRACK_COLUMNS if c in row.keys()},
     )
 
@@ -149,6 +160,19 @@ def check_status(status) -> str:
     if status not in STATUSES:
         raise BoardError("status must be open or done.")
     return status
+
+
+def _post_text(title, body) -> tuple[str, str]:
+    if not isinstance(body, str) or not body.strip():
+        raise BoardError("body is required (markdown).")
+    if len(body.encode("utf-8")) > MAX_BODY_BYTES:
+        raise BoardError(f"body is over {MAX_BODY_BYTES // 1024} KB; summarize, or link to a note.")
+    title = " ".join(str(title or "").split())
+    if len(title) > MAX_TITLE_CHARS:
+        raise BoardError(f"title is over {MAX_TITLE_CHARS} characters.")
+    if secret := find_secret(title, body):
+        raise BoardError(f"This post looks like it contains a {secret}. Remove it: credentials never go on the board.")
+    return title, body
 
 
 def _board_handles(conn) -> dict[str, str]:
@@ -197,6 +221,22 @@ class BoardStore:
                 " seen_by = NULL, seen_at = NULL, seen_upto = NULL"
                 " WHERE status IN ('ack', 'seen') OR seen_by IS NOT NULL OR seen_at IS NOT NULL OR seen_upto IS NOT NULL"
             )
+            if "edited_at" not in cols:
+                conn.execute("ALTER TABLE board_posts ADD COLUMN edited_at TEXT")
+            if "seen_edit_upto" not in {r["name"] for r in conn.execute("PRAGMA table_info(board_seen)")}:
+                conn.execute("ALTER TABLE board_seen ADD COLUMN seen_edit_upto INTEGER NOT NULL DEFAULT 0")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS board_post_versions ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, post_id INTEGER NOT NULL REFERENCES board_posts(id) ON DELETE CASCADE,"
+                "editor TEXT NOT NULL, edited_at TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,"
+                "posted_upto INTEGER NOT NULL)"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_board_versions_post ON board_post_versions(post_id, id)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS board_edit_mentions ("
+                "version_id INTEGER NOT NULL REFERENCES board_post_versions(id) ON DELETE CASCADE,"
+                "handle TEXT NOT NULL, PRIMARY KEY (version_id, handle))"
+            )
 
     def post(
         self,
@@ -213,16 +253,7 @@ class BoardStore:
         and the admin web handler (author = "jak", via="web") call this."""
         if via not in VIAS:
             raise BoardError(f"via must be one of: {', '.join(VIAS)}.")
-        if not isinstance(body, str) or not body.strip():
-            raise BoardError("body is required (markdown).")
-        if len(body.encode("utf-8")) > MAX_BODY_BYTES:
-            raise BoardError(f"body is over {MAX_BODY_BYTES // 1024} KB; summarize, or link to a note.")
-        title = " ".join(str(title or "").split())
-        if len(title) > MAX_TITLE_CHARS:
-            raise BoardError(f"title is over {MAX_TITLE_CHARS} characters.")
-        secret = find_secret(title, body)
-        if secret:
-            raise BoardError(f"This post looks like it contains a {secret}. Remove it: credentials never go on the board.")
+        title, body = _post_text(title, body)
         tag_list = check_tags(tags)
         stamp = iso(now())
         participants: list[str] = []
@@ -295,6 +326,50 @@ class BoardStore:
                 self.mentions.notify_reply(post)  # board.reply event -> the routine emails the owner
         return post
 
+    def edit(self, post_id: int, *, by: str, title=None, body=None) -> Post:
+        """Edit a post in place, authorizing against the original authenticated author."""
+        if type(post_id) is not int or not 0 < post_id < 2**63:
+            raise BoardError("id must be a post number.")
+        if title is None and body is None:
+            raise BoardError("Provide a title or body to edit.")
+        if title is not None and not isinstance(title, str):
+            raise BoardError("title must be a string.")
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM board_posts WHERE id = ?", (post_id,)).fetchone()
+            if row is None:
+                raise BoardError(f"No post #{post_id}.")
+            if by not in (OWNER, row["author"]):
+                raise BoardError("Only the author or the owner can edit this post.")
+            title, body = _post_text(row["title"] if title is None else title, row["body"] if body is None else body)
+            if not title:
+                raise BoardError("title is required.")
+            labels = _board_handles(conn)
+            if (title, body) == (row["title"], row["body"]):
+                return _post(row, labels)
+            previous = mention_pings.parse_mentions(row["body"])
+            current = mention_pings.parse_mentions(body)
+            before = set(self.mentions.expand(previous) if self.mentions else previous)
+            after = set(self.mentions.expand(current) if self.mentions else current)
+            added = after - before - mention_pings.caller_handles(row["author"], self.mentions or None)
+            stamp = iso(now())
+            version = conn.execute(
+                "INSERT INTO board_post_versions(post_id, editor, edited_at, title, body, posted_upto)"
+                " VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM board_posts))",
+                (post_id, by, stamp, row["title"], row["body"]),
+            ).lastrowid
+            conn.executemany("INSERT INTO board_edit_mentions VALUES (?, ?)", [(version, handle) for handle in sorted(added)])
+            for handle in before - after:
+                conn.execute(
+                    "DELETE FROM board_edit_mentions WHERE handle = ? AND version_id IN"
+                    " (SELECT id FROM board_post_versions WHERE post_id = ?)", (handle, post_id)
+                )
+            conn.execute("UPDATE board_posts SET title = ?, body = ?, edited_at = ? WHERE id = ?", (title, body, stamp, post_id))
+            post = _post(conn.execute("SELECT * FROM board_posts WHERE id = ?", (post_id,)).fetchone(), labels)
+            thread_status = conn.execute("SELECT status FROM board_posts WHERE id = ?", (post.reply_to or post.id,)).fetchone()[0]
+        if self.mentions and added and thread_status == "open":
+            self.mentions.notify(post, only=added, groups=set(current) - set(previous))
+        return post
+
     def threads(
         self,
         *,
@@ -365,7 +440,7 @@ class BoardStore:
                 _attach_seen(conn, by_id, handles)
         return roots
 
-    def get(self, post_id) -> Post:
+    def get(self, post_id, *, history: bool = False) -> Post:
         """A post's whole thread: the root with its replies (given any post id in it)."""
         try:
             post_id = int(post_id)
@@ -381,6 +456,16 @@ class BoardStore:
             root = _post(row, handles)
             root.replies = [_post(r, handles) for r in conn.execute("SELECT * FROM board_posts WHERE reply_to = ? ORDER BY id", (root.id,))]
             _attach_seen(conn, {root.id: root}, handles)
+            if history:
+                posts = {p.id: p for p in (root, *root.replies)}
+                for version in conn.execute(
+                    "SELECT v.* FROM board_post_versions v JOIN board_posts p ON p.id = v.post_id"
+                    " WHERE p.id = ? OR p.reply_to = ? ORDER BY v.id", (root.id, root.id)
+                ):
+                    posts[version["post_id"]].versions.append(Version(
+                        handles.get(version["editor"], version["editor"]), version["edited_at"],
+                        version["title"], version["body"],
+                    ))
         return root
 
     def update(
@@ -416,10 +501,11 @@ class BoardStore:
                 raise BoardError(f"No post #{post_id}.")
             if seen:
                 conn.execute(
-                    "INSERT INTO board_seen (thread_id, handle, seen_at, seen_upto)"
-                    " VALUES (?, ?, ?, (SELECT MAX(id) FROM board_posts WHERE id = ? OR reply_to = ?))"
+                    "INSERT INTO board_seen (thread_id, handle, seen_at, seen_upto, seen_edit_upto)"
+                    " VALUES (?, ?, ?, (SELECT MAX(id) FROM board_posts WHERE id = ? OR reply_to = ?),"
+                    " (SELECT COALESCE(MAX(id), 0) FROM board_post_versions))"
                     " ON CONFLICT(thread_id, handle) DO UPDATE SET"
-                    " seen_at = excluded.seen_at, seen_upto = excluded.seen_upto",
+                    " seen_at = excluded.seen_at, seen_upto = excluded.seen_upto, seen_edit_upto = excluded.seen_edit_upto",
                     (post_id, by.strip().lower(), iso(now()), post_id, post_id),
                 )
             handles = _board_handles(conn)
@@ -450,6 +536,7 @@ class BoardStore:
         )
         args = [*sorted(readers), *patterns, *sorted(readers)]
         latest: dict[int, dict] = {}
+        order: dict[int, tuple[int, int]] = {}
         posted: dict[int, int] = {}  # latest post by the caller in each thread so far
         with self.db.connect() as conn:
             display = _board_handles(conn)
@@ -467,7 +554,33 @@ class BoardStore:
                 if len(snippet) > preview_chars:
                     snippet = snippet[: preview_chars - 1] + "…"
                 out.append({"thread_id": root, "post_id": m["id"], "author": display.get(m["author"], m["author"]), "preview": snippet})
-        return sorted(out, key=lambda n: n["post_id"], reverse=True)
+                order[root] = (m["id"], 0)
+            mention_marks = ",".join("?" * len(handles))
+            edits = conn.execute(
+                "SELECT v.id AS version, v.posted_upto, p.id, p.author, p.body, r.id AS root"
+                " FROM board_edit_mentions m JOIN board_post_versions v ON v.id = m.version_id"
+                " JOIN board_posts p ON p.id = v.post_id JOIN board_posts r ON r.id = COALESCE(p.reply_to, p.id)"
+                f" WHERE r.status = 'open' AND m.handle IN ({mention_marks})"
+                " AND NOT EXISTS (SELECT 1 FROM board_seen s WHERE s.thread_id = r.id"
+                f" AND s.handle IN ({marks}) AND s.seen_edit_upto >= v.id)"
+                " AND NOT EXISTS (SELECT 1 FROM board_posts reply WHERE reply.reply_to = r.id"
+                f" AND lower(reply.author) IN ({marks}) AND reply.id > v.posted_upto)"
+                " ORDER BY v.posted_upto DESC, v.id DESC",
+                (*sorted(handles), *sorted(readers), *sorted(readers)),
+            )
+            by_thread = {item["thread_id"]: item for item in out}
+            for edit in edits:
+                event_order = (edit["posted_upto"], edit["version"])
+                root = edit["root"]
+                if event_order <= order.get(root, (0, 0)):
+                    continue
+                snippet = " ".join(edit["body"].split())
+                if len(snippet) > preview_chars:
+                    snippet = snippet[: preview_chars - 1] + "…"
+                by_thread[root] = {"thread_id": root, "post_id": edit["id"],
+                                   "author": display.get(edit["author"], edit["author"]), "preview": snippet}
+                order[root] = event_order
+        return sorted(by_thread.values(), key=lambda n: order[n["thread_id"]], reverse=True)
 
     def _root_id(self, post_id) -> int:
         try:
@@ -493,6 +606,11 @@ class BoardStore:
             ).fetchall()
             for row in rows:
                 archived = dict(row)
+                versions = [dict(version) for version in conn.execute(
+                    "SELECT * FROM board_post_versions WHERE post_id = ? ORDER BY id", (row["id"],)
+                )]
+                if versions:
+                    archived["versions"] = versions
                 if row["reply_to"] is None:
                     archived["seen"] = [dict(mark) for mark in conn.execute(
                         "SELECT handle, seen_at, seen_upto FROM board_seen WHERE thread_id = ? ORDER BY handle",
@@ -510,11 +628,12 @@ class BoardStore:
         with self.db.connect() as conn:
             posts = [dict(r) for r in conn.execute("SELECT * FROM board_posts ORDER BY id")]
             seen = [dict(r) for r in conn.execute("SELECT * FROM board_seen ORDER BY thread_id, handle")]
+            versions = [dict(r) for r in conn.execute("SELECT * FROM board_post_versions ORDER BY id")]
             deleted = [
                 {**json.loads(r["post"]), "deleted_at": r["deleted_at"], "deleted_by": r["deleted_by"]}
                 for r in conn.execute("SELECT * FROM board_deleted ORDER BY id")
             ]
-        return {"exported_at": iso(now()), "posts": posts, "deleted": deleted, "seen": seen}
+        return {"exported_at": iso(now()), "posts": posts, "deleted": deleted, "seen": seen, "versions": versions}
 
     def facets(self) -> dict:
         with self.db.connect() as conn:

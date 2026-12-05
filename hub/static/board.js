@@ -12,6 +12,8 @@
   var lastJson = "";
   var open = {};                 // thread id -> replies expanded
   var replying = {};             // thread id -> post id the open reply form answers (root or a reply)
+  var editingId = null;
+  var canEdit = $("feed").dataset.canEdit === "true";
   var pending = false;
 
   function readSeen() {
@@ -157,6 +159,7 @@
       '<span class="via" title="' + esc(VIA_HELP[p.via] || "Source not recorded") + '"> · via ' + esc(VIA_LABEL[p.via] || p.via || "?") + "</span>");
     bits.push('<time title="' + esc(full(p.created_at)) + '" datetime="' + esc(p.created_at) + '">' + esc(ago(p.created_at)) + "</time>");
     bits.push('<span class="pid">#' + p.id + "</span>");
+    if (p.edited_at) bits.push('<span class="marked">Edited' + markedTime(p.edited_at) + "</span>");
     if (p.id > seenAtLoad) bits.push('<span class="new-dot">new</span>');
     return bits.join(" ");
   }
@@ -213,6 +216,7 @@
     }
     h += '<button type="button" class="secondary small" data-act="pin">' + (t.pinned ? "Unpin" : "Pin") + "</button>";
     h += '<button type="button" class="secondary small" data-act="reply">Reply</button>';
+    if (canEdit) h += editButton(t);
     h += '<button type="button" class="danger small" data-act="delete">Delete</button>';
     h += "</div>";
     if (t.replies.length) {
@@ -228,6 +232,7 @@
           h += '<div class="reply' + (nested ? " nested" : "") + (r.id > seenAtLoad ? " unread" : "") + '" data-id="' + r.id + '">';
           if (nested) h += '<div class="replying-to">↳ replying to #' + r.parent_id + (answered ? " · " + esc(answered.author) : "") + "</div>";
           h += '<div class="post-meta">' + meta(r) + '<button type="button" class="text small" data-act="reply-to" data-reply="' + r.id + '">Reply</button>' +
+            (canEdit ? editButton(r) : "") +
             '<button type="button" class="text small" data-act="delete-reply" data-reply="' + r.id + '">Delete</button></div>';
           h += '<div class="post-body">' + render(r.body) + "</div>";
           if (r.tags.length) h += '<div class="tags">' + tags(r) + "</div>";
@@ -339,6 +344,27 @@
 
   // ------------------------------------------------------------- actions
 
+  function editButton(post) {
+    return '<button type="button" class="text small" data-act="edit" data-post="' + post.id + '">Edit</button>';
+  }
+
+  $("editCancel").addEventListener("click", function () { $("editDialog").close(); });
+  $("editPostForm").addEventListener("submit", async function (ev) {
+    ev.preventDefault();
+    var submit = ev.target.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    status($("editStatus"), "");
+    try {
+      await send("PATCH", "/api/board/" + editingId, {title: $("editTitle").value, body: $("editBody").value});
+      $("editDialog").close();
+      await load(true);
+    } catch (err) {
+      status($("editStatus"), err.message, "bad");
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
   $("feed").addEventListener("click", async function (ev) {
     var tagBtn = ev.target.closest("[data-tag]");
     if (tagBtn) { $("fTag").value = tagBtn.dataset.tag; load(true); return; }
@@ -349,6 +375,15 @@
     var t = find(id);
     var act = btn.dataset.act;
     try {
+      if (act === "edit") {
+        editingId = Number(btn.dataset.post);
+        var post = id === editingId ? t : t.replies.find(function (r) { return r.id === editingId; });
+        $("editTitle").value = post.title;
+        $("editBody").value = post.body;
+        status($("editStatus"), "");
+        $("editDialog").showModal();
+        return;
+      }
       if (act === "toggle") { open[id] = !open[id]; renderFeed(); return; }
       if (act === "reply-to") { replying[id] = Number(btn.dataset.reply); open[id] = true; renderFeed(); startReply(t, replying[id], $("feed").querySelector('.thread[data-id="' + id + '"] .reply-form textarea')); return; }
       if (act === "reply") { replying[id] = id; open[id] = true; renderFeed(); startReply(t, id, $("feed").querySelector('.thread[data-id="' + id + '"] textarea')); return; }

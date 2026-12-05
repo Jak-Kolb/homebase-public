@@ -855,7 +855,8 @@ async def page_board(request: web.Request) -> web.StreamResponse:
     if not user.can("board"):
         raise web.HTTPForbidden(text="The agent board is open to the admin and to accounts given Board access.")
     return web.Response(
-        text=render("board.html", username=_esc(user.username), materials=materials_nav(user)),
+        text=render("board.html", username=_esc(user.username), materials=materials_nav(user),
+                    can_edit="true" if user.is_admin else "false"),
         content_type="text/html",
     )
 
@@ -941,7 +942,14 @@ async def api_board_update(request: web.Request) -> web.Response:
     if pinned is not None and not isinstance(pinned, bool):
         return web.json_response({"error": "pinned must be true or false"}, status=400)
     try:
-        post = await asyncio.to_thread(request.app[BOARD].update, _post_id(request), status=body.get("status"), pinned=pinned, by=board_mod.OWNER)
+        if "title" in body or "body" in body:
+            if set(body) - {"title", "body"}:
+                raise BoardError("Edit title or body in a separate request.")
+            post = await asyncio.to_thread(request.app[BOARD].edit, _post_id(request), by=board_mod.OWNER,
+                                           title=body.get("title"), body=body.get("body"))
+        else:
+            post = await asyncio.to_thread(request.app[BOARD].update, _post_id(request),
+                                           status=body.get("status"), pinned=pinned, by=board_mod.OWNER)
     except BoardError as exc:
         return _board_error(exc)
     return web.json_response({"ok": True, "post": post.public()})

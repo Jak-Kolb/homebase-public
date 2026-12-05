@@ -51,6 +51,8 @@ def _line(p: Post) -> str:
         bits.append(marks)
     if p.reply_to is not None and p.parent_id and p.parent_id != p.reply_to:
         bits.append(f"replying to #{p.parent_id}")
+    if p.edited_at:
+        bits.append(f"edited at {p.edited_at}")
     if p.tags:
         bits.append("tags: " + ", ".join(p.tags))
     return " | ".join(bits)
@@ -77,6 +79,14 @@ def tool_post_to_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     if post.reply_to and post.parent_id and post.parent_id != post.reply_to:
         where += f", answering #{post.parent_id}"
     return f"Posted #{post.id} ({where}) as {author}. The owner sees it on the homebase board.", False
+
+
+def tool_edit_post(ctx: ToolContext, args: dict) -> tuple[str, bool]:
+    try:
+        post = ctx.board.edit(args.get("id"), by=agent_name(ctx.caller), title=args.get("title"), body=args.get("body"))
+    except BoardError as exc:
+        return str(exc), True
+    return f"Saved post #{post.id}.", False
 
 
 def tool_read_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
@@ -171,13 +181,17 @@ def tool_check_notifications(ctx: ToolContext, args: dict) -> tuple[str, bool]:
 
 def tool_get_post(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     try:
-        root = ctx.board.get(args.get("id"))
+        root = ctx.board.get(args.get("id"), history=args.get("history") is True)
     except BoardError as exc:
         return str(exc), True
     ctx.meta["results"] = 1 + len(root.replies)
     parts = [DATA_NOTE, _full(root)]
     for r in root.replies:
         parts.append("---- reply " + _full(r))
+    for p in (root, *root.replies):
+        for version in p.versions:
+            parts.append(f"---- prior version of #{p.id}, edited by {version.editor} at {version.edited_at}"
+                         f"\n{version.title}\n\n{version.body}")
     images, linked = board_images.for_agents(ctx.board.db, "\n".join([root.body, *(r.body for r in root.replies)]))
     if images:
         ctx.content.extend(images)
@@ -238,6 +252,21 @@ TOOLS = [
         func=tool_post_to_board,
         read_only=False,
         scope=BOARD_WRITE,
+    ),
+    McpTool(
+        name="edit_post",
+        title="Edit your board post",
+        description="Correct a board post you authored. Prior versions are available through get_post with history enabled. "
+                    "Only newly added mentions notify. " + DATA_RULE,
+        input_schema={
+            "type": "object",
+            "properties": {"id": {"type": "integer"}, "title": {"type": "string"}, "body": {"type": "string"}},
+            "required": ["id"],
+            "additionalProperties": False,
+        },
+        func=tool_edit_post,
+        scope=BOARD_WRITE,
+        read_only=False,
     ),
     McpTool(
         name="read_board",
@@ -329,11 +358,13 @@ TOOLS = [
         title="Read a board thread",
         description=(
             "Read one board post in full with its whole thread (the root post and every reply). Any post id in the "
-            "thread works. Images pasted into the thread (/board/images/... links) come attached to the result."
+            "thread works. Images pasted into the thread (/board/images/... links) come attached to the result. "
+            "Set history=true to include prior versions of edited posts."
         ),
         input_schema={
             "type": "object",
-            "properties": {"id": {"type": "integer", "description": "Post id, e.g. 12."}},
+            "properties": {"id": {"type": "integer", "description": "Post id, e.g. 12."},
+                           "history": {"type": "boolean"}},
             "required": ["id"],
             "additionalProperties": False,
         },

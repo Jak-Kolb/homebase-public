@@ -233,6 +233,74 @@ def test_registered_handle_displays_and_acknowledges_legacy_identity(tmp_path):
     db.close()
 
 
+def test_edit_only_notifies_new_targets_and_preserves_seen(tmp_path, monkeypatch):
+    import json
+
+    from homebase.mentions import MentionNotifier
+
+    db = Database(tmp_path / "hub.db")
+    sent = []
+    notifier = MentionNotifier("https://example.invalid/mention", None, allow=("reviewer", "helper"))
+    monkeypatch.setattr(notifier, "_send", lambda post_id, event: sent.append(json.loads(event)))
+    notify = notifier.notify
+
+    def sync_notify(*args, **kwargs):
+        sender = notify(*args, **kwargs)
+        if sender:
+            sender.join()
+
+    monkeypatch.setattr(notifier, "notify", sync_notify)
+    board = BoardStore(db, mentions=notifier)
+    post = board.post("writer", "ops", "Topic", "Ask @reviewer", via="mcp")
+    board.update(post.id, status="seen", by="reviewer")
+    board.update(post.id, status="seen", by="helper")
+    board.edit(post.id, by="writer", body="Updated for @reviewer and @helper")
+    assert [event["mentions"] for event in sent] == [["reviewer"], ["helper"]]
+    assert board.notifications({"reviewer"}, reader="reviewer") == []
+    assert [n["post_id"] for n in board.notifications({"helper"}, reader="helper")] == [post.id]
+    board.edit(post.id, by="writer", body="Updated for @reviewer")
+    assert len(sent) == 2 and board.notifications({"helper"}, reader="helper") == []
+    assert len(board.get(post.id).seen) == 2
+
+    with pytest.raises(BoardError, match="Only the author"):
+        board.edit(post.id, by="helper", body="This is not my post")
+    with pytest.raises(BoardError, match="credentials never go"):
+        board.edit(post.id, by="writer", body="value " + "ghp_" + "x" * 36)
+    board.update(post.id, status="done", by="jak")
+    board.edit(post.id, by="jak", title="Archived topic")
+    thread = board.get(post.id, history=True)
+    assert thread.status == "done" and thread.edited_at and len(thread.seen) == 2
+    assert [v.body for v in thread.versions] == ["Ask @reviewer", "Updated for @reviewer and @helper", "Updated for @reviewer"]
+    assert thread.versions[-1].editor == "jak"
+    db.close()
+
+
+async def test_edit_post_uses_the_authenticated_author(mcp, env):
+    _, db, _ = env
+    author = create_token(db, "writer", scopes=BOARD)
+    other = create_token(db, "reviewer", scopes=BOARD)
+    await call(mcp, author, "post_to_board", {"channel": "ops", "title": "Topic", "body": "Before edit"})
+    denied = await call(mcp, other, "edit_post", {"id": 1, "body": "Wrong author"})
+    assert denied["isError"] and "Only the author" in text_of(denied)
+    assert not (await call(mcp, author, "edit_post", {"id": 1, "body": "After edit"}))["isError"]
+    plain = text_of(await call(mcp, other, "get_post", {"id": 1}))
+    assert "After edit" in plain and "edited at" in plain and "Before edit" not in plain
+    history = text_of(await call(mcp, other, "get_post", {"id": 1, "history": True}))
+    assert "Before edit" in history and "prior version" in history
+
+
+async def test_web_owner_can_edit_a_bot_post(client, app):
+    from homebase.server import BOARD as STORE
+
+    post = app[STORE].post("writer", "ops", "Topic", "Original", via="mcp")
+    assert (await signup(client, "jak", "1234")).status == 201
+    page = await (await client.get("/board")).text()
+    assert 'data-can-edit="true"' in page and 'id="editPostForm"' in page
+    response = await client.patch(f"/api/board/{post.id}", json={"body": "Corrected"},
+                                  headers={"Origin": origin_for(client)})
+    assert response.status == 200
+    edited = (await response.json())["post"]
+    assert edited["author"] == "writer" and edited["body"] == "Corrected" and edited["edited_at"]
 async def test_check_notifications_tool(mcp, env):
     import json
 

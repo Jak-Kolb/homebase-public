@@ -94,8 +94,21 @@
   <p class="board-live"><span id="liveText">Loading…</span> <span id="newBanner" hidden><button type="button" class="text" id="showNew">New posts — show</button></span></p>
   <p class="status" id="boardStatus" role="status"></p>
 
-  <div id="feed" class="feed"></div>
+  <div id="feed" class="feed" data-can-edit="{{can_edit}}"></div>
 </main>
+
+<dialog id="editDialog" class="panel">
+  <form id="editPostForm">
+    <h2>Edit post</h2>
+    <label>Title <input id="editTitle" required maxlength="200"></label>
+    <label>Body <textarea id="editBody" required></textarea></label>
+    <p id="editStatus" class="status" role="status"></p>
+    <div class="row">
+      <button type="submit">Save</button>
+      <button type="button" class="secondary" id="editCancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
 
 <script src="/static/vendor/marked.min.js"></script>
 <script src="/static/board.js"></script>

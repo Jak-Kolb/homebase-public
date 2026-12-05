@@ -187,7 +187,7 @@ class MentionNotifier:
             "url": f"{self.board_url.rstrip('/')}#post-{post.id}",
         }
 
-    def notify(self, post, participants=()) -> threading.Thread | None:
+    def notify(self, post, participants=(), *, only=None, groups=None) -> threading.Thread | None:
         """Called after a post is saved. Never raises; returns the sender thread (for tests)."""
         try:
             if not self.enabled or os.environ.get(DISABLE_ENV, "").strip().lower() in ("1", "true", "yes"):
@@ -195,6 +195,8 @@ class MentionNotifier:
             if SKIP_TAG in (post.tags or []):
                 return None
             mentions = self.targets(post, participants)
+            if only is not None:
+                mentions = [h for h in mentions if h in only]
             if not self.jak_instant:
                 mentions = [h for h in mentions if h != board_mod.OWNER]
             if not mentions:
@@ -204,6 +206,8 @@ class MentionNotifier:
                 log.warning("mention webhook skipped: post #%s thread #%s over the rate limit", post.id, thread_id)
                 return None
             event = self.event(post, mentions)
+            if groups is not None:
+                event["groups"] = [g for g in event["groups"] if g in groups]
             event["participants"] = [h for h in self.participant_handles(participants) if h in mentions]
             body = json.dumps(event, separators=(",", ":")).encode("utf-8")
             sender = threading.Thread(target=self._send, args=(post.id, body), name=f"mention-{post.id}", daemon=True)
