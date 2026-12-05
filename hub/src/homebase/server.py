@@ -82,6 +82,18 @@ def require_admin(request: web.Request) -> User:
     return user
 
 
+def require_setup_owner(request: web.Request) -> User:
+    """The admin who set up this hub (homebase create-owner): the only one who may change the machine
+    it runs on (background service, installing Ollama)."""
+    user = require_admin(request)
+    with request.app[DB].connect() as conn:
+        row = conn.execute("SELECT user_id FROM setup_owner").fetchone()
+    if not row or row[0] != user.id:
+        raise web.HTTPForbidden(text=json.dumps({"error": "Only the hub's owner can change this machine."}),
+                                content_type="application/json")
+    return user
+
+
 def require_area(request: web.Request, area: str) -> User:
     """The signed-in user, if the admin has given them this area (Access page); 403 otherwise."""
     user = require_user(request)
@@ -191,8 +203,18 @@ def html_page(template: str) -> str:
     return version_static((STATIC_DIR / template).read_text(encoding="utf-8"))
 
 
+SERVICE_SWITCH = (
+    "<fieldset id='servicePick' hidden><legend>Background</legend>"
+    "<label><input type='checkbox' role='switch' id='serviceToggle'> Keep running in the background</label>"
+    "<p class='service-note' id='serviceNote' role='status'></p>"
+    "<button type='button' class='text' id='serviceLinger' hidden>Keep running when I'm logged out</button>"
+    "</fieldset><script defer src='/static/service.js'></script>"
+)
+
+
 def settings_menu(user: User) -> str:
-    return render("settings.html", help_link=HELP_LINK if user.is_admin else "")
+    return render("settings.html", help_link=HELP_LINK if user.is_admin else "",
+                  service=version_static(SERVICE_SWITCH) if user.is_admin else "")
 
 
 def render(template: str, *, user: User | None = None, **ctx: str) -> str:
@@ -1324,6 +1346,8 @@ def make_app(config: Config | None = None) -> web.Application:
     setup_chat(app, cfg, notes)
     from homebase import bots_web
     bots_web.routes(app)
+    from homebase import service_web
+    service_web.routes(app)
     from homebase import health
     health.routes(app)
 
@@ -1447,6 +1471,10 @@ def main(argv: list[str] | None = None) -> None:
         from homebase import doctor
 
         raise SystemExit(doctor.main(argv[1:]))
+    if argv[:1] == ["service"]:
+        from homebase import service
+
+        raise SystemExit(service.main(argv[1:]))
     if argv[:1] in (["update"], ["autoupdate"]):
         from homebase import updater
 

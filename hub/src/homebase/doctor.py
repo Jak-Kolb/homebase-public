@@ -203,10 +203,30 @@ def check_update(cfg) -> Check:
     return Check(OK, "updates", f"auto-update {mode}{when}", fix)
 
 
+def check_service(cfg) -> Check:
+    """Whether homebase keeps running in the background (homebase service on|off)."""
+    from homebase import service
+
+    svc = service.for_config(cfg)
+    status = svc.status()
+    if status["managed"] == "other":
+        return Check(OK, "background", f"{status['unit']} is managed outside homebase")
+    if not status["supported"]:
+        return Check(OK, "background", status["reason"])
+    if status["on"] and not status["active"]:
+        return Check(WARN, "background", "the service is on but not running",
+                     f"systemctl --user status {status['unit']}")
+    fix = "" if status["on"] else "homebase service on"
+    if status["on"] and not status["linger"]:
+        fix = status["linger_command"] + "  (to keep it running while you're logged out)"
+    return Check(OK, "background", service.describe(status), fix)
+
+
 def run(cfg, offline: bool = False) -> list[Check]:
     return [
         check_data_dir(cfg), check_owner(cfg), check_port(cfg), check_binding(cfg), check_model(cfg, offline),
         check_ocr(), check_libreoffice(), check_mcp(cfg), check_update(cfg),
+        check_service(cfg),
     ]
 
 
