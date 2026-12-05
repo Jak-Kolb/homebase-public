@@ -1527,6 +1527,10 @@ def main(argv: list[str] | None = None) -> None:
 
         _load_env_file()
         raise SystemExit(bots.main(argv[1:]))
+    if argv[:1] == ["idle-compact"]:
+        from homebase import idle_compact
+
+        raise SystemExit(idle_compact.main(argv[1:]))
     if argv[:1] == ["doctor"]:
         from homebase import doctor
 

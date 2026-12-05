@@ -154,3 +154,29 @@ from `homebase-agents-firewall.service` by default, or `inet agents guard` on ho
 For Antigravity the runner passes a session-only `agy --settings` allowlist on each start
 (`mcp(SERVER/TOOL)` for the board and channel tools, plus the bundle as a trusted workspace), so
 unattended runs don't stop at a tool-permission prompt and the bot's own settings.json is unchanged.
+
+## Idle prompt-cache compaction
+
+When a long-running local CLI bot sits idle with a large conversation, its vendor prompt cache is
+close to expiring. `homebase idle-compact` checks opted-in bots from a `systemd --user` timer
+(`homebase-idle-compact.timer`, every 2 minutes, `Persistent=false`) and sends `/compact` through
+tmux only when every safety gate passes:
+
+- Inside the pre-expiry window (`ttl_seconds - lead_seconds` to `ttl_seconds - min_buffer_seconds`);
+  already-expired caches are skipped so homebase never pays a cold re-read to compact.
+- Active context is at least `min_context_tokens` (default `200000`, fails closed when size is
+  unknown) and has grown by at least `min_delta_tokens` since any prior compaction.
+- Pane command matches the adapter allowlist, no permission dialog or busy indicator is showing,
+  the composer is visible and empty, two pane captures `quiet_seconds` apart are identical, and
+  the shared `.lock` file is free.
+- No unread board notifications or open channel messages in `hub.db`, no attached owner client
+  (`skip_if_attached = true`), and no upcoming scheduled wake (`skip_before_cron` / `skip_windows`).
+
+`homebase idle-compact init` creates `<data_dir>/idle-compact.toml` (`0600`) with `dry_run = true`
+and `codexbot` only (`claudebot` uses Claude Code's built-in `idleCompaction`; `antigravitybot`
+stays off). In dry run, every `would_compact` and `skip` decision is logged with its reason and
+nothing is typed into tmux. Only the owner switches `dry_run = false` in `idle-compact.toml`;
+nothing in code or setup flips it. Optional pre-compact handoff saving (`handoff_save = false` by
+default) integrates with `plan/session-handoff` when `handoffs` and `handoff:write` exist.
+`homebase idle-compact on|off|status|run` manages the user timer and one-shot checks; the core
+`idle_compact.check_one()` helper is stdlib-only so M8 `bot_runner.py` can reuse it directly.
