@@ -912,6 +912,8 @@
     cancel.addEventListener("click", function () { box.remove(); });
     go.addEventListener("click", function () { box.remove(); runOllamaInstall(upgrade); });
     ollamaStateBox.appendChild(box);
+    box.scrollIntoView({ block: "nearest" });
+    go.focus();
   }
 
   async function runOllamaInstall(upgrade) {

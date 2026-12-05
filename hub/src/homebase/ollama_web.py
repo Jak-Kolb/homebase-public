@@ -5,6 +5,7 @@ import asyncio
 import json
 from collections.abc import Callable
 
+import aiohttp
 from aiohttp import web
 
 from homebase import ollama_install
@@ -13,11 +14,10 @@ INSTALLER = web.AppKey("ollama_installer", Callable)
 LOCK = web.AppKey("ollama_install_lock", asyncio.Lock)
 
 
-async def _session(request: web.Request):
-    from homebase import chat
-    from homebase.server import CFG
-
-    return await chat._http(request.app, request.app[CFG])
+def _session() -> aiohttp.ClientSession:
+    # Its own session: no overall timeout (the download is large), and it honors HTTPS_PROXY and
+    # NO_PROXY the way curl does, for machines that reach the internet through a proxy.
+    return aiohttp.ClientSession(trust_env=True)
 
 
 async def _body(request: web.Request) -> dict:
@@ -35,7 +35,8 @@ async def info(request: web.Request) -> web.Response:
 
     require_setup_owner(request)
     try:
-        return web.json_response(await request.app[INSTALLER]().info(await _session(request)))
+        async with _session() as session:
+            return web.json_response(await request.app[INSTALLER]().info(session))
     except ollama_install.InstallError as exc:
         return web.json_response({"error": str(exc)}, status=409)
 
@@ -57,7 +58,8 @@ async def install(request: web.Request) -> web.StreamResponse:
             await resp.write((json.dumps(event) + "\n").encode())
 
         try:
-            await request.app[INSTALLER]().install(await _session(request), send, upgrade=upgrade)
+            async with _session() as session:
+                await request.app[INSTALLER]().install(session, send, upgrade=upgrade)
         except ollama_install.InstallError as exc:
             await send({"stage": "error", "error": str(exc)})
         except OSError as exc:
