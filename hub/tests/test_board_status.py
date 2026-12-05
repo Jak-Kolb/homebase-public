@@ -233,6 +233,43 @@ def test_registered_handle_displays_and_acknowledges_legacy_identity(tmp_path):
     db.close()
 
 
+def test_claude_group_uses_the_new_handle_and_keeps_legacy_mentions(tmp_path):
+    from homebase.bots import apply
+    from homebase.mentions import load, notification_handles
+
+    legacy = "claude-legacy"
+    db = Database(tmp_path / "hub.db")
+    create_token(db, legacy, scopes=BOARD)
+    mentions_file = tmp_path / "mentions.toml"
+    mentions_file.write_text(
+        'poll_only = ["claudebot"]\n'
+        '[groups]\nclaude = ["claude-legacy", "claudebot"]\n'
+        '[aliases]\nclaude-legacy = ["claudebot"]\n'
+    )
+    notifier = load(mentions_file)
+    board = BoardStore(db, mentions=notifier)
+    historical = board.post(legacy, "ops", "Review", "Ready", via="mcp")
+    direct = board.post("writer", "ops", "Old address", "@claude-legacy please check", via="mcp")
+    board.update(direct.id, status="seen", by=legacy)
+    apply(db, {"schema": 1, "bots": [{"profile": legacy, "handle": "claudebot",
+                                     "adapter": "claude", "adopt": True}]})
+
+    assert notifier.group_members()["claude"] == ["claudebot"]
+    assert notifier.expand(["claude-legacy", "claude"]) == ["claudebot"]
+    assert board.get(historical.id).public()["author"] == "claudebot"
+    assert board.get(direct.id).seen[0].handle == "claudebot"
+    handles = notification_handles(legacy, notifier)
+    assert board.notifications(handles, reader=legacy) == []
+
+    group = board.post("writer", "ops", "Group", "@claude please acknowledge", via="mcp")
+    board.update(group.id, status="seen", by=legacy)
+    assert [notice["thread_id"] for notice in board.notifications(handles, reader=legacy)] == [group.id]
+    board.post(legacy, None, None, "Acknowledged", reply_to=group.id, via="mcp")
+    assert board.notifications(handles, reader=legacy) == []
+    assert [(ack.handle, ack.acknowledged) for ack in board.get(group.id).group_acks] == [("claudebot", True)]
+    db.close()
+
+
 def test_edit_only_notifies_new_targets_and_preserves_seen(tmp_path, monkeypatch):
     import json
 
