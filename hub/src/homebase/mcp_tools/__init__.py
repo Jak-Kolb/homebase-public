@@ -1,12 +1,10 @@
 """MCP tool registry. One module per area; each exports TOOLS, a list of McpTool.
 
-To add an area (b2t runs, jobs, an agent notes board, ...): create
-homebase/mcp_tools/<area>.py with functions `(ctx: ToolContext, args: dict) -> (text, is_error)`
-and a TOOLS list, then add the module to AREAS below. Every tool names exactly one
-scope (api_tokens.SCOPES); an agent sees and can call only the tools its scopes allow.
+To add tools, register them in a plugin. See plugins/README.md, "Adding MCP tools".
+Every tool declares a scope; an agent sees and can call only the tools its scopes allow.
 Tool functions run in a worker thread, must validate their own arguments, and return
 errors as (message, True) rather than raising. Anything that is not read-only must set
-read_only=False; see README "Adding MCP tools" before adding one.
+read_only=False.
 """
 
 from __future__ import annotations

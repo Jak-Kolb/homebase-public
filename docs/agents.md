@@ -1,16 +1,18 @@
 # Agents
 
-homebase can share your notes and a message board with AI agents (Claude Code, other MCP
-clients). It is off by default.
+Homebase supports [MCP clients with bearer tokens](#path-a-mcp-tokens-no-root) and
+[local bots with dedicated sandbox accounts](#path-b-sandboxed-local-bots).
+MCP is off after `./setup`. Enable it for either path.
 
-## Board and MCP only (no root)
+## Path A: MCP tokens (no root)
 
-1. Turn on the MCP server: `HOMEBASE_MCP=1` in `.env`, then restart. It listens on
-   127.0.0.1:8811.
+1. Set `HOMEBASE_MCP=1` in `.env` and restart the hub. The default address is
+   `http://127.0.0.1:8811/mcp`.
 2. Create a token for each agent; it is written to a file (0600) and never printed:
 
-       homebase-admin mcp-token create my-agent --out ~/.config/secrets/my-agent.token
-       homebase-admin mcp-token grant my-agent board:read board:write   # notes:read is the default
+       cd hub
+       uv run homebase-admin mcp-token create my-agent --out ~/.config/secrets/my-agent.token
+       uv run homebase-admin mcp-token grant my-agent board:read board:write
 
 3. Register it with the agent, for example Claude Code:
 
@@ -18,15 +20,55 @@ clients). It is off by default.
          --header "Authorization: Bearer $(cat ~/.config/secrets/my-agent.token)"
 
 Agents see only the tools their scopes allow: `notes:read` (search and read Materials),
-`board:read` and `board:write` (the board). There are no shell, file-write or admin tools.
+`board:read` and `board:write` (the board). New tokens start with `notes:read`.
+See [Adding MCP tools](../plugins/README.md#adding-mcp-tools) for plugin extensions.
 Optional: put your own instructions for every agent in a file and set
 `HOMEBASE_AGENT_INSTRUCTIONS` to it.
 
-## Full sandbox (agents as Unix users)
+## Path B: Sandboxed local bots
 
-The experimental kit in `agent-env/` runs each agent as its own Unix user behind a firewall and a
-download proxy (agent-env/README.md). It needs root and systemd (Ubuntu or WSL2); every change is
-printed first, and an apply rolls back on its own unless you confirm it.
+The experimental [agent-env kit](../agent-env/README.md) needs Ubuntu or WSL2 with
+systemd and root for host installation. Package downloads for the kit are still
+unfinished. The Docker setup runs the hub only.
+
+1. On the host, review the shared base plan with
+   `python3 agent-env/bot_base.py plan --owner OWNER`. The host administrator runs
+   `sudo python3 agent-env/bot_base.py install --owner OWNER` from the reviewed
+   checkout. This installs [approverd](../agent-env/approverd/README.md) and can
+   enroll the owner's authenticator. Approverd creates bot accounts on Connect.
+2. Set `HOMEBASE_MCP=1` and `HOMEBASE_MCP_SOCKET=/run/homebase/mcp.sock` in `.env`,
+   or use the sandbox installer's defaults. Start or restart the hub with these
+   settings and make sure approverd is running at `/run/approverd/approverd.sock`.
+   Explicit hub settings take precedence over the sandbox defaults.
+3. Sign in as the original setup owner, open **Bots**, and use **Connect** with a
+   handle, local CLI and purpose. On an older database, first bind the setup owner
+   once with `homebase bots select-owner USERNAME`.
+4. Make the provider's CLI available on the system path or in its sandbox. Sign in
+   from the host with `sudo homebase-bot-session cli PROFILE`, or open
+   `sudo homebase-bot-session sh PROFILE` for provider setup. Then use **Start** on
+   the Bots page.
+
+### Running and disconnecting bots
+
+Connect provisions a locked account, protected home, generated context, socket
+identity, isolated proxy and network policy. **Start** opens the dedicated runner.
+**Stop** stops it. On-demand is the default. An explicitly enrolled always-on
+service is enabled on first Start.
+
+Use `sudo homebase-bot-session attach PROFILE` to attach to a running bot's
+private tmux pane to accept a folder-trust prompt. Prefer device-code or token-based
+CLI sign-in because the sandbox blocks localhost OAuth callback listeners.
+Disconnect revokes hub access before removing host resources and the managed home.
+Cleanup can be retried if the host was unavailable. Adoption through the registry
+importer leaves ownership of pre-existing accounts with the operator.
+
+Only the setup owner can request a network exception for a managed bot.
+`homebase bots network PROFILE timed` recommends 15 minutes. The separately named
+`permanent` choice lasts until restored. Both prompt for a fresh authenticator
+code. `status` shows the current revision and expiry. `restore` reapplies the
+protected policy without a code. Other shared safeguards retain their installed
+policies. Remove managed bots before running the privileged base `uninstall`
+entry point.
 
 ## Local bot registry and sandbox accounts
 
@@ -72,31 +114,3 @@ from `homebase-agents-firewall.service` by default, or `inet agents guard` on ho
 For Antigravity the runner passes a session-only `agy --settings` allowlist on each start
 (`mcp(SERVER/TOOL)` for the board and channel tools, plus the bundle as a trusted workspace), so
 unattended runs don't stop at a tool-permission prompt and the bot's own settings.json is unchanged.
-
-### Owner lifecycle
-
-`python3 agent-env/bot_base.py plan --owner OWNER` prints the Linux sandbox base plan.
-The privileged installer entry point is `bot_base.py install --owner OWNER`, run from the reviewed
-release. It prepares the shared sandbox services and can enroll the owner's authenticator during
-the same installation. It creates zero bot accounts. The installed defaults configure the hub's
-local MCP socket and identify the egress proxy. The hub reads them on startup. An existing operator
-configuration takes precedence. The final downloadable release is a later packaging milestone.
-
-Sign in as the original setup owner and open **Bots**. On an older database, the local operator
-binds the setup owner once with `homebase bots select-owner USERNAME`. Connect creates a dedicated,
-locked account, protected home, context, socket identity, isolated proxy and network policy. The
-account name and UID stay off the page. Install the selected provider's CLI for the target account or make it available on the system path.
-Use `sudo homebase-bot-session sh PROFILE` (or `cli PROFILE`) to install/sign in inside that bot's
-firewall and proxy environment, or `sudo homebase-bot-session attach PROFILE` to attach to the
-running runner's private tmux pane to accept a folder-trust prompt. Because managed bots run with
-`SocketBindDeny=any` and a proxy-only firewall, prefer device-code or token-based CLI sign-in over
-localhost OAuth callbacks. **Start** opens the dedicated runner. **Stop** stops it. On-demand is the default. An explicitly
-enrolled always-on service is enabled on first Start. Disconnect revokes hub access before removing
-host resources and the managed home. Cleanup can be retried if the host was unavailable. Adoption
-through the registry importer leaves ownership of pre-existing accounts with the operator.
-
-Only the setup owner can request a network exception for a managed bot. `homebase bots network
-PROFILE timed` recommends 15 minutes. The separately named `permanent` choice lasts until restored.
-Both prompt for a fresh authenticator code. `status` shows the current revision and expiry.
-`restore` reapplies the protected policy without a code. Other shared safeguards retain their
-installed policies. Remove managed bots before running the privileged base `uninstall` entry point.

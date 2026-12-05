@@ -23,4 +23,15 @@ Ask panel inside them.
 Pages can use `localStorage` normally: homebase stores each user's copy on the server, so progress
 follows them between devices and accounts never see each other's.
 
-`examples/tools/gettysburg-quiz` is a complete example; copy it into `hub/tools/` to try it.
+`examples/tools/gettysburg-quiz` is a complete static example. As an admin, choose
+**Try the example quiz** on the home page's first-run card. The quiz appears under
+**Your tools** immediately. You can also copy the example folder into a tool directory
+and restart the hub.
+
+Use `kind = "static"` for HTML, CSS and JavaScript served from `root`. Use
+`kind = "app"` with a trusted Python `adapter.py` when the tool needs server-side
+routes. The adapter's `mount(app, prefix, ctx_factory)` registers routes under
+`/t/<id>/`. Use `ctx_factory(request).data_dir` for per-user tool data.
+
+[Plugins](../plugins/README.md) extend the hub itself with features such as MCP
+tools, navigation links and startup hooks.

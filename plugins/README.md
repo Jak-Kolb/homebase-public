@@ -9,4 +9,17 @@ A plugin is a Python module with a `register(reg)` function. List plugin modules
 3. Doors and caller identity for the MCP server: `add_door`, `add_bearer`, `add_peer_identity`
 4. Startup and background tasks: `on_startup`, `on_mcp_startup`
 
-`hello_plugin.py` is a small working example.
+## Adding MCP tools
+
+The built-in MCP tools cover notes and the board. Add extra tools in a plugin. In
+the plugin's `register(reg)` function, call `reg.add_scope` to define a permission
+and `reg.add_mcp_tools` with a list of `McpTool` objects. Each tool declares a name,
+an input schema, a handler and the scope it requires. Handlers validate arguments
+and return `(text, is_error)`. Set `read_only=False` for tools that change state.
+
+See [hello_plugin.py](hello_plugin.py) for a complete registration. With
+`HOMEBASE_MCP=1` in `.env`, start the hub from `hub/` with
+`PYTHONPATH=../plugins HOMEBASE_PLUGINS=hello_plugin uv run homebase`. Grant the
+client's token `hello:read` with
+`uv run homebase-admin mcp-token grant my-agent hello:read`, using the same plugin
+environment for the admin command.

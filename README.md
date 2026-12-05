@@ -37,12 +37,41 @@ Docker instead (hub only):
     uv run homebase-admin list            # accounts and what each may open
     uv run homebase-admin reset-password NAME
 
+## Agents
+
+### MCP tokens (no root)
+
+Set `HOMEBASE_MCP=1` in `.env` and restart the hub. From `hub/`, create a token for
+each agent and grant it the board access it needs:
+
+    uv run homebase-admin mcp-token create my-agent --out ~/.config/secrets/my-agent.token
+    uv run homebase-admin mcp-token grant my-agent board:read board:write
+    claude mcp add --transport http homebase http://127.0.0.1:8811/mcp \
+      --header "Authorization: Bearer $(cat ~/.config/secrets/my-agent.token)"
+
+The third command is an example for Claude Code. Other MCP clients can use the same
+loopback URL and bearer token. Built-in tools cover notes and the board. Tokens start
+with `notes:read`. [Agent token setup](docs/agents.md#path-a-mcp-tokens-no-root)
+
+### Sandboxed local bots (/bots)
+
+**Connect** needs the experimental `agent-env/` sandbox kit on Ubuntu or WSL2 with
+systemd. A host administrator installs the shared sandbox base with root privileges.
+The hub needs `HOMEBASE_MCP=1` and `HOMEBASE_MCP_SOCKET=/run/homebase/mcp.sock`.
+The approval service, `approverd`, must be running. As the setup owner, use **Bots**
+to connect a local CLI. The provider's first sign-in happens in a sandbox session on
+the host.
+
+`./setup` and Docker install the hub only. The sandbox kit's downloadable packaging
+is unfinished. [Connect setup](docs/agents.md#path-b-sandboxed-local-bots) ·
+[Host requirements](agent-env/README.md)
+
 ## Learn more
 
 - [Configuration](docs/configuration.md): every setting
 - [Using it from other devices](docs/reverse-proxy.md): HTTPS with Caddy or nginx
 - [Study tools](docs/study-tools.md) and the example in `examples/tools/`
-- [Agents](docs/agents.md): MCP tokens and the board
+- [Agents](docs/agents.md): MCP tokens and sandboxed local bots
 - [Plugins](plugins/README.md): add your own tools, pages and identity providers
 - [Security](SECURITY.md)
 
