@@ -1,6 +1,8 @@
 # Plan: download one file, and homebase sets itself up
 
-Status: plan only (no feature code). Branch `plan/one-file-install`. Revised with Jak's decisions
+Status: steps 1–8 and 10 of section 5 are built on `main` (the installer, scripted `./setup`,
+`homebase service`, the Settings switch, the Ask wizard with Install Ollama, notify by default, and
+the docs). Sections 1–4 describe the starting point and the design. Revised with Jak's decisions
 (below). Written for Jak's question: *what does a new user have to do today, can it be one
 download, can the sandbox and new bots set themselves up, and does homebase show people how to make
 tools, upload material and use the board?*
@@ -278,15 +280,15 @@ whoever owns those files at the time.
 No durations. Each step is usable on its own and has its own check.
 
 1. ~~First release tag~~. Done: `v0.2.0` on 0a06353. Check: `homebase update --check` on a fresh clone finds it.
-2. **Auto-update defaults to `notify`:** `./setup` (and the installer) turn on the notify timer by default and print how to switch. Check: a fresh install shows the daily check in `homebase doctor`, and a new tag makes the home page say "new version available".
-3. **Scriptable `./setup`** (flags or environment for data folder, model and owner, plus `--no-start`), keeping the interactive flow. Check: a non-interactive run on a fresh distro gives a working hub.
-4. **`homebase service on|off|status`** (section 2c): systemd user unit with real paths, foreground-to-service handover, linger offer, no-systemd message. `./setup` ends by turning it on. Check: on and off from the command line; reboot and the hub is up; `homebase doctor` shows the state.
-5. **Background toggle in Settings:** the same code behind a switch in the shared Settings menu, with the stop confirmation on `off`. Check: toggling from the browser hands over from a foreground hub with no manual step.
-6. **Merge or rebuild the m8.8 chatbot wizard** (cloud API or local Ollama, hardware-fit models, pull with progress). Check: against a real Ollama, not only the stubs.
-7. **"Install Ollama", the owner's way** (section 2b): `~/.local/ollama`, user `ollama.service`, linger, size consent, upgrade and uninstall. Check: fresh Ubuntu, Debian and Fedora, with and without an NVIDIA GPU, go from no Ollama to a working Ask with no terminal step.
-8. **`install-homebase.sh`, attached to each GitHub Release:** consent for missing packages, user-space uv, clone at the newest tag, scripted setup, Ollama offer, service, notify, URL. Check: fresh Ubuntu, Debian and Fedora installs, one file each.
+2. ~~Auto-update defaults to `notify`~~. Built. Spec: `./setup` (and the installer) turn on the notify timer by default and print how to switch. Check: a fresh install shows the daily check in `homebase doctor`, and a new tag makes the home page say "new version available".
+3. ~~Scriptable `./setup`~~. Built. Spec: (flags or environment for data folder, model and owner, plus `--no-start`), keeping the interactive flow. Check: a non-interactive run on a fresh distro gives a working hub.
+4. ~~`homebase service on|off|status`~~. Built. Spec: (section 2c): systemd user unit with real paths, foreground-to-service handover, linger offer, no-systemd message. `./setup` ends by turning it on. Check: on and off from the command line; reboot and the hub is up; `homebase doctor` shows the state.
+5. ~~Background toggle in Settings~~. Built. Spec: the same code behind a switch in the shared Settings menu, with the stop confirmation on `off`. Check: toggling from the browser hands over from a foreground hub with no manual step.
+6. ~~Bring in the m8.8 chatbot wizard~~. Built (its two wizard commits; hybrid search stays on the branch). Spec: (cloud API or local Ollama, hardware-fit models, pull with progress). Check: against a real Ollama, not only the stubs.
+7. ~~"Install Ollama", the owner's way~~. Built. Spec: (section 2b): `~/.local/ollama`, user `ollama.service`, linger, size consent, upgrade and uninstall. Check: fresh Ubuntu, Debian and Fedora, with and without an NVIDIA GPU, go from no Ollama to a working Ask with no terminal step.
+8. ~~`install-homebase.sh`, attached to each GitHub Release~~. Built. Spec: consent for missing packages, user-space uv, clone at the newest tag, scripted setup, Ollama offer, service, notify, URL. Check: fresh Ubuntu, Debian and Fedora installs, one file each.
 9. **Web form for MCP clients (Path A):** token shown once, copyable client command, first-call tick. Check: a new token works from Claude Code, then is revoked from the page.
-10. **Sandbox docs order:** the M8 base as the main path, `agent-env/setup.sh` documented right after it as the alternative, with when to choose which. Check: README and docs/agents.md agree.
+10. ~~Sandbox docs order~~. Built. Spec: the M8 base as the main path, `agent-env/setup.sh` documented right after it as the alternative, with when to choose which. Check: README and docs/agents.md agree.
 11. **`homebase sandbox setup`:** preflight, plan, single sudo with auto-rollback, authenticator enrollment, `.env` and service wiring, doctor check. The Bots page shows status and the exact command. Check: fresh distro to Connect-ready with one root step.
 12. **Provider CLI recipes per adapter**, installed into the bot's home through its proxy. Check: Connect, then Start on a fresh sandbox with no manual install.
 13. **Automatic board instructions for new bots** (handle filled in) and a guided sign-in step that waits for the first post. Check: a new bot's first post appears and the step ticks.
