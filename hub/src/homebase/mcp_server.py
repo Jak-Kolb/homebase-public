@@ -214,11 +214,20 @@ async def dispatch(
         audit = app[AUDIT]
         if audit is not None:
             await asyncio.to_thread(
-                audit.record, caller=who, door=door, ip=ip, tool=name, args=args if tool.audit_args else {}, status=status,
+                audit.record, caller=who, door=door, ip=ip, tool=name, args=_audited(args, tool.audit_args), status=status,
                 duration_ms=elapsed_ms, results=ctx.meta.get("results"),
             )
         return {"content": [{"type": "text", "text": text}, *ctx.content], "isError": is_error}
     raise RpcError(-32601, f"Method not found: {method}")
+
+
+def _audited(args: dict, keep) -> dict:
+    """The arguments as the audit log records them (McpTool.audit_args)."""
+    if keep is True:
+        return args
+    if not keep:
+        return {}
+    return {k: (v if k in keep else "[redacted]") for k, v in args.items()}
 
 
 def rpc_error(msg_id, code: int, message: str, status: int = 200) -> web.Response:

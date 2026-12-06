@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 from tests.conftest import signup
@@ -147,9 +150,10 @@ def test_secrets_and_plugin_checks_refuse_and_change_nothing(store, monkeypatch)
 def test_search_summaries_and_optionally_the_archive(store):
     store.save("b2t-decoder-study", "a", revision=0, summary="beam width sweep for the decoder")
     store.save("homebase-handoffs", "a", revision=0, summary="the store", append="paging with next_seq")
-    assert [h["name"] for h in store.search("decoder beam")] == ["b2t-decoder-study"]
-    assert store.search("paging") == []
-    hits = store.search("paging", include_archive=True)
+    assert [h["name"] for h in store.search("decoder beam")[0]] == ["b2t-decoder-study"]
+    assert store.search("paging") == ([], True)
+    hits, complete = store.search("paging", include_archive=True)
+    assert complete
     assert hits[0]["name"] == "homebase-handoffs" and hits[0]["seq"] == 1
 
 
@@ -165,7 +169,7 @@ def test_delete_removes_everything(store):
 
 @pytest.fixture
 def mcp(tmp_path):
-    cfg = make_cfg(tmp_path)
+    cfg = make_cfg(tmp_path, mcp_audit_log=tmp_path / "audit.log")
     db = Database(cfg.db_path)
     app = make_mcp_app(cfg, db, NotesStore(cfg.notes_root, cfg.notes_cache_dir))
     api_tokens.create_token(db, "writer", scopes=["handoff:read", "handoff:write"])
@@ -300,3 +304,131 @@ def test_migration_adds_the_tables_to_an_existing_database(tmp_path):
     HandoffStore(db).save("ops-new", "a", revision=0, summary="s")
     db.close()
 
+
+
+# ------------------------------------------------------------------ review fixes (codexbot's review)
+
+
+async def test_the_audit_log_keeps_no_handoff_text(mcp, tmp_path):
+    _, call, _ = mcp
+    assert (await call("writer", "save_handoff", name="ops-audit", revision=0, summary="key " + FAKE_KEY))[1]
+    assert not (await call("writer", "save_handoff", name="ops-audit", revision=0, summary="plain words"))[1]
+    await call("writer", "rewrite_archive", name="ops-audit", revision=1, from_seq=1, to_seq=1, text=FAKE_KEY)
+    await call("reader", "search_handoffs", query="distinctivequery " + FAKE_KEY, include_archive=True)
+    await call("reader", "list_handoffs", query="anotherquery", state="all")
+    log = (tmp_path / "audit.log").read_text()
+    assert FAKE_KEY not in log and "plain words" not in log
+    assert "distinctivequery" not in log and "anotherquery" not in log
+    assert "save_handoff" in log and "[redacted]" in log and '"include_archive": true' in log
+
+
+def test_the_name_is_checked_like_the_text(store, monkeypatch):
+    with pytest.raises(HandoffError, match="Anthropic API key"):
+        store.save(FAKE_KEY, "a", revision=0, summary="s")
+    reg = plugins.Registry()
+    reg.add_text_check(lambda text: "a test sentence." if "quoted" in text else None)
+    monkeypatch.setattr(plugins, "ACTIVE", reg)
+    with pytest.raises(HandoffError, match="test sentence"):
+        store.save("ops-quoted-name", "a", revision=0, summary="s")
+    assert store.list("all") == []
+
+
+def test_backups_have_a_budget_that_refuses_the_rewrite_and_keeps_them(store, monkeypatch):
+    monkeypatch.setattr(handoffs, "BACKUP_CAP", 700)  # two backups of ~316 bytes fit
+    store.save("ops-budget", "a", revision=0, summary="s", append="x" * 200)
+    rev = 1  # creating with an append is one save
+    for _ in range(2):  # swap the entry for equally large text: backups grow, the archive doesn't
+        done = store.rewrite("ops-budget", "a", revision=rev, from_seq=1, to_seq=99, text="y" * 200)
+        rev = done["revision"]
+    kept = store.backups("ops-budget")
+    with pytest.raises(HandoffError, match="backups of ops-budget.*budget.*Nothing was changed"):
+        store.rewrite("ops-budget", "a", revision=rev, from_seq=1, to_seq=99, text="z" * 200)
+    assert store.backups("ops-budget") == kept and store.get("ops-budget")[0].revision == rev
+    assert [e.body[0] for e in store.archive("ops-budget")[0]] == ["y"]
+
+
+def test_reopening_counts_against_the_open_limit(store, monkeypatch):
+    monkeypatch.setattr(handoffs, "MAX_OPEN", 1)
+    store.save("ops-one", "a", revision=0, summary="s")
+    store.save("ops-two", "a", revision=0, summary="s", state="closed")
+    with pytest.raises(HandoffError, match="already 1 open"):
+        store.save("ops-two", "a", revision=1, state="open")
+    with pytest.raises(HandoffError, match="already 1 open"):
+        store.save("ops-three", "a", revision=0, summary="s")
+    store.save("ops-one", "a", revision=1, state="closed")
+    assert store.save("ops-two", "a", revision=1, state="open")["revision"] == 2
+
+
+async def test_archive_search_reads_a_bounded_amount_newest_first(mcp, monkeypatch):
+    db, call, _ = mcp
+    store = HandoffStore(db)
+    store.save("ops-search", "a", revision=0, summary="s")
+    store.save("ops-search", "a", append="oldneedle " + "o" * 400)
+    store.save("ops-search", "a", append="newneedle " + "n" * 400)
+    monkeypatch.setattr(handoffs, "SEARCH_SCAN_CAP", 500)
+    hits, complete = store.search("needle oldneedle newneedle", include_archive=True)
+    assert not complete and {h["seq"] for h in hits} == {2}
+    text, err = await call("reader", "search_handoffs", query="oldneedle", include_archive=True)
+    assert not err and "newest" in text and "get_archive" in text
+
+
+def test_a_rewrite_text_that_isnt_text_fails_instead_of_cutting(store):
+    store.save("ops-typed", "a", revision=0, summary="s", append="keep me")
+    for bad in (False, 0, [], {}):
+        with pytest.raises(HandoffError, match="text must be text"):
+            store.rewrite("ops-typed", "a", revision=1, from_seq=1, to_seq=1, text=bad)
+    assert [e.body for e in store.archive("ops-typed")[0]] == ["keep me"]
+    assert store.rewrite("ops-typed", "a", revision=1, from_seq=1, to_seq=1, text="")["condensed_seq"] is None
+
+
+def test_a_recreated_name_continues_its_numbers_so_old_writes_cant_touch_it(store):
+    store.save("ops-again", "a", revision=0, summary="s", append="old one")
+    store.save("ops-again", "a", append="old two")
+    old_rev = store.get("ops-again")[0].revision  # 2
+    store.delete("ops-again")
+    done = store.save("ops-again", "b", revision=0, summary="new", append="new one")
+    assert done["revision"] == old_rev + 1 and done["appended_seq"] == 3
+    with pytest.raises(StaleRevision):  # a rewrite planned against the deleted handoff
+        store.rewrite("ops-again", "a", revision=old_rev, from_seq=1, to_seq=3)
+    assert [e.body for e in store.archive("ops-again")[0]] == ["new one"]
+    store.save("ops-other", "a", revision=0, summary="s")  # other names still start at 1
+    assert store.get("ops-other")[0].revision == 1
+
+
+NODE = shutil.which("node")
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node to run the page's script")
+def test_the_handoffs_page_renders_markdown_safely(tmp_path):
+    """Run the real handoffs.js (with the vendored marked) on a stub page and look at the rendered summary."""
+    static = Path(__file__).resolve().parents[1] / "static"
+    summary = ("# Head\n**bold** <script>alert(1)</script> <img src=x onerror=alert(2)>\n"
+               "[ok](https://example.com/a) [bad](javascript:alert(3)) ![pic](https://example.com/p.png)")
+    harness = tmp_path / "run.js"
+    harness.write_text(f"""
+const vm = require("vm"), fs = require("fs");
+const els = {{}};
+const el = (id) => els[id] || (els[id] = {{ id, hidden: false, innerHTML: "", textContent: "",
+  addEventListener() {{}}, insertAdjacentHTML(_, html) {{ this.innerHTML += html; }} }});
+const handoff = {{ name: "ops-page", title: "Page", summary: {json.dumps(summary)}, revision: 1, state: "open",
+  created_by: "a", created_at: "t", updated_by: "a", updated_at: "t", waiting_on_jak: ["<b>w</b>"],
+  entries: 0, newest_seq: null, archive_bytes: 0, archive_cap: 1200000 }};
+const replies = {{ "/api/handoffs/ops-page": {{ handoff, backups: [] }},
+  "/api/handoffs/ops-page/archive?from_seq=1": {{ entries: [], next_seq: null }} }};
+const ctx = {{ document: {{ getElementById: el }}, location: {{ search: "?name=ops-page" }}, URLSearchParams,
+  fetch: async (url) => ({{ ok: true, json: async () => replies[url] }}), console }};
+ctx.globalThis = ctx; ctx.window = ctx; ctx.self = ctx;
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync({json.dumps(str(static / "vendor" / "marked.min.js"))}, "utf8"), ctx);
+vm.runInContext(fs.readFileSync({json.dumps(str(static / "handoffs.js"))}, "utf8"), ctx);
+setTimeout(() => console.log(JSON.stringify({{ summary: el("detailSummary").innerHTML,
+  waiting: el("waitingList").innerHTML, error: el("handoffError").textContent }})), 200);
+""")
+    out = subprocess.run([NODE, str(harness)], capture_output=True, text=True, timeout=30, check=True).stdout
+    page = json.loads(out)
+    html = page["summary"]
+    assert page["error"] == "" and "<h1" in html and "<strong>bold</strong>" in html
+    assert '<a href="https://example.com/a"' in html
+    assert "<script" not in html and "&lt;script&gt;" in html and "<img" not in html and "onerror=alert" not in html.replace("&lt;img src=x onerror=alert(2)&gt;", "")
+    assert "javascript:" not in html and "p.png" not in html
+    assert page["waiting"] == "<li>&lt;b&gt;w&lt;/b&gt;</li>"

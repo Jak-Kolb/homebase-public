@@ -52,7 +52,9 @@ class McpTool:
     # If set, only these agent profiles see and can call the tool, whatever scopes others hold.
     agents: frozenset[str] | None = None
 
-    audit_args: bool = True
+    # What the opt-in audit log keeps of the arguments: all (True), none (False), or only the named keys, with
+    # every other key's value replaced by "[redacted]".
+    audit_args: bool | tuple[str, ...] = True
     # Compatibility grants stay pinned to the named legacy identities.
     alternate_grants: tuple[tuple[str, frozenset[str]], ...] = ()
 

@@ -85,14 +85,16 @@ def tool_get_archive(ctx: ToolContext, args: dict) -> tuple[str, bool]:
 
 def tool_search_handoffs(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     try:
-        hits = _store(ctx).search(args.get("query"), bool(args.get("include_archive")))
+        hits, complete = _store(ctx).search(args.get("query"), bool(args.get("include_archive")))
     except HandoffError as exc:
         return str(exc), True
     ctx.meta["results"] = len(hits)
+    note = "" if complete else (f"\n(Searched the newest {store.SEARCH_SCAN_CAP // (1024 * 1024)} MiB of archive "
+                                "entries only; read older ones with get_archive.)")
     if not hits:
-        return "Nothing found. Try other distinctive words, or list_handoffs.", False
+        return "Nothing found. Try other distinctive words, or list_handoffs." + note, False
     return "\n".join(f"{h['name']}" + (f" #{h['seq']}" if h["seq"] is not None else " (summary)") + f": {h['excerpt']}"
-                     for h in hits), False
+                     for h in hits) + note, False
 
 
 def tool_save_handoff(ctx: ToolContext, args: dict) -> tuple[str, bool]:
@@ -137,6 +139,7 @@ TOOLS = [
         },
         func=tool_list_handoffs,
         scope=HANDOFF_READ,
+        audit_args=("state",),  # the query is redacted in the audit log
     ),
     McpTool(
         name="get_handoff",
@@ -177,7 +180,8 @@ TOOLS = [
         name="search_handoffs",
         title="Search session handoffs",
         description="Keyword (BM25) search over handoff names, titles and summaries, and over archive entries "
-                    "with include_archive. Returns names, seq numbers and short excerpts.",
+                    "with include_archive (the newest 8 MiB of entries). Returns names, seq numbers and short "
+                    "excerpts.",
         input_schema={
             "type": "object",
             "properties": {"query": {"type": "string", "maxLength": 500}, "include_archive": {"type": "boolean"}},
@@ -186,6 +190,7 @@ TOOLS = [
         },
         func=tool_search_handoffs,
         scope=HANDOFF_READ,
+        audit_args=("include_archive",),  # the query is redacted in the audit log
     ),
     McpTool(
         name="save_handoff",
@@ -218,6 +223,7 @@ TOOLS = [
         func=tool_save_handoff,
         scope=HANDOFF_WRITE,
         read_only=False,
+        audit_args=False,  # the text never goes to the audit log, saved or refused
     ),
     McpTool(
         name="rewrite_archive",
@@ -243,5 +249,6 @@ TOOLS = [
         func=tool_rewrite_archive,
         scope=HANDOFF_WRITE,
         read_only=False,
+        audit_args=False,
     ),
 ]

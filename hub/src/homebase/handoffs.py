@@ -25,6 +25,8 @@ ARCHIVE_CAP = 1_200_000            # bytes, about 300k tokens
 SHRINK_TARGET = 1_000_000          # bytes, about 250k tokens (guidance; only the cap is enforced)
 MAX_CALL = 512 * 1024              # bytes of text in one append or rewrite
 MAX_OPEN = 500
+BACKUP_CAP = 2 * ARCHIVE_CAP       # bytes of backups per handoff; past it a rewrite is refused (backups kept)
+SEARCH_SCAN_CAP = 8 * 1024 * 1024  # bytes of archive text one search reads, newest entries first
 MAX_WAITING = 20                   # items in waiting_on_jak
 MAX_WAITING_ITEM = 300             # characters per item
 BYTES_PER_TOKEN = 4                # the estimate behind the token figures
@@ -194,18 +196,27 @@ class HandoffStore:
             found = [h for h in found if q in h.name or q in h.title.lower()]
         return found
 
-    def search(self, query: str, include_archive: bool = False, limit: int = 10) -> list[dict]:
-        terms = tokenize(query or "")
+    def search(self, query, include_archive: bool = False, limit: int = 10) -> tuple[list[dict], bool]:
+        """BM25 hits over names, titles and summaries (and archive entries with INCLUDE_ARCHIVE), plus whether
+        every entry was searched: the archive is read newest first, at most SEARCH_SCAN_CAP bytes."""
+        terms = tokenize(query) if isinstance(query, str) else []
         if not terms:
             raise HandoffError("Give a few distinctive words to search for.")
+        complete = True
         with self.db.connect() as conn:
             docs = [(r["name"], None, f"{r['name']} {r['title']}\n{r['summary']}")
                     for r in conn.execute("SELECT name, title, summary FROM handoffs")]
             if include_archive:
-                docs += [(r["name"], r["seq"], r["body"]) for r in conn.execute(
-                    "SELECT h.name, e.seq, e.body FROM handoff_entries e JOIN handoffs h ON h.id = e.handoff_id")]
+                scanned = 0
+                for r in conn.execute("SELECT h.name, e.seq, e.body FROM handoff_entries e "
+                                      "JOIN handoffs h ON h.id = e.handoff_id ORDER BY e.id DESC"):
+                    scanned += size(r["body"])
+                    if scanned > SEARCH_SCAN_CAP:
+                        complete = False
+                        break
+                    docs.append((r["name"], r["seq"], r["body"]))
         if not docs:
-            return []
+            return [], complete
         bm25 = BM25([tokenize(text) for _, _, text in docs])
         hits = []
         for i, score in bm25.ranked(terms)[:limit]:
@@ -213,7 +224,7 @@ class HandoffStore:
                 break
             name, seq, text = docs[i]
             hits.append({"name": name, "seq": seq, "excerpt": _excerpt(text, terms)})
-        return hits
+        return hits, complete
 
     def backups(self, name: str) -> list[dict]:
         with self.db.connect() as conn:
@@ -238,14 +249,14 @@ class HandoffStore:
         if revision is not None and (type(revision) is not int or revision < 0):
             raise HandoffError("revision must be the whole number get_handoff returned (0 to create).")
         summary = _text(summary, "summary", MAX_SUMMARY)
-        append = _text(append, "append", MAX_CALL)
+        append = _text(append, "append", MAX_CALL) or None
         if title is not None:
             title = _one_line(title, "title", MAX_TITLE)
         if state is not None and state not in STATES:
             raise HandoffError("state must be open or closed.")
         if waiting_on_jak is not None:
             waiting_on_jak = _waiting(waiting_on_jak)
-        check_text(summary or "", append or "", title or "", *(waiting_on_jak or []))
+        check_text(name, summary or "", append or "", title or "", *(waiting_on_jak or []))
         changes = summary is not None or title is not None or state is not None or waiting_on_jak is not None
         if not changes and append is None:
             raise HandoffError("Nothing to save: give a summary, an append, a title, a state or waiting_on_jak.")
@@ -258,21 +269,28 @@ class HandoffStore:
                                        "summary.")
                 if not summary:
                     raise HandoffError("A new handoff needs a summary.")
-                if conn.execute("SELECT count(*) FROM handoffs WHERE state = 'open'").fetchone()[0] >= MAX_OPEN:
-                    raise HandoffError(f"There are already {MAX_OPEN} open handoffs; close some first.")
+                if (state or "open") == "open":
+                    _room_to_open(conn)
+                # A name used before continues its revision and seq numbers, so a revision or seq read from the
+                # deleted handoff can never match this one (an old rewrite can't cut the new entries).
+                old = conn.execute("SELECT revision, last_seq FROM handoff_retired WHERE name = ?", (name,)).fetchone()
+                rev, last = (old["revision"] + 1, old["last_seq"]) if old else (1, 0)
                 hid = conn.execute(
                     "INSERT INTO handoffs (name, title, summary, revision, created_by, updated_by, state, "
-                    "waiting_on_jak, last_seq, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?, 0, ?, ?)",
-                    (name, title or name, summary, who, who, state or "open", json.dumps(waiting_on_jak or []),
-                     stamp, stamp)).lastrowid
-                seq = self._append(conn, hid, 0, who, "archive", append, stamp) if append else None
-                return {"name": name, "revision": 1, "created": True, "appended_seq": seq,
+                    "waiting_on_jak, last_seq, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (name, title or name, summary, rev, who, who, state or "open", json.dumps(waiting_on_jak or []),
+                     last, stamp, stamp)).lastrowid
+                conn.execute("DELETE FROM handoff_retired WHERE name = ?", (name,))
+                seq = self._append(conn, hid, last, who, "archive", append, stamp) if append else None
+                return {"name": name, "revision": rev, "created": True, "appended_seq": seq,
                         "archive_bytes": size(append or "")}
             if revision == 0:
                 raise HandoffError(f"A handoff named {name} already exists (revision {handoff.revision}).")
             if (changes or revision is not None) and revision != handoff.revision:
                 raise StaleRevision(f"{name} is at revision {handoff.revision}, not {revision}: someone saved in "
                                     "between. Read it again with get_handoff, merge, and save with the new revision.")
+            if state == "open" and handoff.state != "open":
+                _room_to_open(conn)
             adding = []
             if summary is not None and summary != handoff.summary:
                 adding.append(("summary", handoff.summary))
@@ -316,7 +334,7 @@ class HandoffStore:
                 raise HandoffError(f"{label} must be an entry number (seq).")
         if to_seq < from_seq:
             raise HandoffError("to_seq must not be below from_seq.")
-        text = _text(text, "text", MAX_CALL) if text else None
+        text = _text(text, "text", MAX_CALL) or None  # absent or "" cuts; anything else must be text
         check_text(text or "")
         stamp = iso(now())
         with self.db.transaction() as conn:
@@ -333,9 +351,17 @@ class HandoffStore:
             if text and new_bytes > ARCHIVE_CAP:
                 raise HandoffError(f"The condensed text would leave the archive at {new_bytes:,} bytes, over its "
                                    f"{ARCHIVE_CAP:,}-byte cap. Cut more or condense further.")
+            backup = json.dumps([_entry(r).as_dict() for r in rows])
+            kept = conn.execute("SELECT coalesce(sum(length(CAST(entries AS BLOB))), 0) FROM handoff_backups "
+                                "WHERE handoff_id = ?", (handoff.id,)).fetchone()[0]
+            if kept + size(backup) > BACKUP_CAP:
+                raise HandoffError(
+                    f"The backups of {name} would be {kept + size(backup):,} bytes, over their {BACKUP_CAP:,}-byte "
+                    "budget. Ask Jak to restore or delete old backups (homebase-admin handoff restore|delete-backup). "
+                    "Nothing was changed.")
             conn.execute("INSERT INTO handoff_backups (handoff_id, revision, author, entries, created_at) "
                          "VALUES (?, ?, ?, ?, ?)",
-                         (handoff.id, handoff.revision, who, json.dumps([_entry(r).as_dict() for r in rows]), stamp))
+                         (handoff.id, handoff.revision, who, backup, stamp))
             conn.execute("DELETE FROM handoff_entries WHERE handoff_id = ? AND seq BETWEEN ? AND ?",
                          (handoff.id, from_seq, to_seq))
             seq = None
@@ -352,6 +378,10 @@ class HandoffStore:
     def delete(self, name: str) -> None:
         with self.db.transaction() as conn:
             handoff = self._get(conn, name)
+            last = conn.execute("SELECT last_seq FROM handoffs WHERE id = ?", (handoff.id,)).fetchone()[0]
+            conn.execute("INSERT INTO handoff_retired (name, revision, last_seq) VALUES (?, ?, ?) ON CONFLICT(name) "
+                         "DO UPDATE SET revision = excluded.revision, last_seq = excluded.last_seq",
+                         (handoff.name, handoff.revision, last))
             conn.execute("DELETE FROM handoffs WHERE id = ?", (handoff.id,))
 
     def restore(self, backup_id: int) -> dict:
@@ -375,6 +405,11 @@ class HandoffStore:
         with self.db.transaction() as conn:
             if not conn.execute("DELETE FROM handoff_backups WHERE id = ?", (backup_id,)).rowcount:
                 raise HandoffError(f"There is no backup {backup_id}.")
+
+
+def _room_to_open(conn) -> None:
+    if conn.execute("SELECT count(*) FROM handoffs WHERE state = 'open'").fetchone()[0] >= MAX_OPEN:
+        raise HandoffError(f"There are already {MAX_OPEN} open handoffs; close some first.")
 
 
 def _text(value, label: str, limit: int) -> str | None:

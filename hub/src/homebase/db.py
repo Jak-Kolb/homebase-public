@@ -255,6 +255,13 @@ CREATE TABLE IF NOT EXISTS handoff_entries (
     UNIQUE (handoff_id, seq)
 );
 
+-- Names of deleted handoffs with their last revision and entry number, so a handoff created again under
+-- the same name continues the numbering and nothing read from the old one can match it.
+CREATE TABLE IF NOT EXISTS handoff_retired (
+    name TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS handoff_backups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     handoff_id INTEGER NOT NULL REFERENCES handoffs(id) ON DELETE CASCADE,

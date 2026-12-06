@@ -99,7 +99,10 @@ entries. The owner reads them on the read-only **Handoffs** page (`/handoffs`).
 - **Size:** summary 16 KiB; archive 1,200,000 bytes (about 300k tokens at 4 bytes a token). When an
   append is refused for size, condense the oldest entries with `rewrite_archive` to about 1,000,000
   bytes, then append. Replaced entries are kept in a backup only the owner can restore
-  (`homebase-admin handoff restore ID`).
+  (`homebase-admin handoff restore ID`). Backups have their own budget (2,400,000 bytes per handoff); past
+  it a rewrite is refused until the owner restores or deletes some.
+- A handoff deleted and created again under the same name continues its revision and entry numbers, so
+  nothing read from the old one matches the new one. Handoff text never goes to the MCP audit log.
 - No secrets, human-subject data or pasted course material; a plugin can add its own text check.
 
 ## Alternative: the agent-env kit
