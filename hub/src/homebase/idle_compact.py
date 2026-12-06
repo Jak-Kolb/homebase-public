@@ -89,7 +89,10 @@ BUSY_MARKERS_BY_TUI: dict[str, tuple[str, ...]] = {
 }
 DEFAULT_PLACEHOLDERS_BY_TUI: dict[str, tuple[str, ...]] = {
     "claude": (),
-    "codex": ("Ask Codex to do something",),
+    # Codex shows one of these at random in an idle composer (the ones known so far; any other hint skips).
+    "codex": ("Ask Codex to do something", "Explain this codebase", "Summarize recent commits", "Implement {feature}",
+              "Find and fix a bug in @filename", "Write tests for @filename", "Improve documentation in @filename",
+              "Run /review on my current changes", "Use /skills to list available skills"),
     "agy": (),
     "grok": (),
 }

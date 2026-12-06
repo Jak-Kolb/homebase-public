@@ -564,3 +564,11 @@ def test_owner_attaching_during_the_quiet_wait_stops_the_send(tmp_path):
 
     d = ic.check_one(bot, {}, global_dry_run=False, now_ts=now, tmux_run=tmux_run, sleep=sleep)
     assert d.reason == "owner_attached" and sent == []
+
+
+def test_codex_rotating_placeholder_hints_count_as_an_empty_composer(tmp_path):
+    bot = make_bot(tmp_path)
+    for hint in ("Summarize recent commits", "Use /skills to list available skills", "Ask Codex to do something"):
+        assert ic._composer_is_empty(hint, bot, "codex")
+    assert not ic._composer_is_empty("fix the failing test", bot, "codex")
+    assert not ic._composer_is_empty("[from Duet #3] hi", bot, "codex")
