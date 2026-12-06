@@ -534,3 +534,15 @@ def test_timer_on_off_status_and_unmanaged_refusal(tmp_path):
     with pytest.raises(ic.IdleCompactError, match="systemd user services"):
         ic.timer_on(root, cfg_path, systemctl=lambda *_: 1, folder=units)
     assert not (units / f"{ic.TIMER_NAME}.timer").exists()
+
+
+def test_unreadable_duet_mailbox_counts_as_pending(tmp_path):
+    duet = tmp_path / "duet" / "codexbot"
+    duet.mkdir(parents=True)
+    (duet / "messages.jsonl").write_text('{"id": 1, "typed": "2026-12-05T10:00:00Z"}\nnot json\n', encoding="utf-8")
+    assert ic._pending_duet_file(duet)[0] is True
+    (duet / "messages.jsonl").write_text('{"id": 1}\n', encoding="utf-8")
+    (duet / "inbox.json").write_text('{"1": [{"final": true}', encoding="utf-8")  # truncated mid-write
+    assert ic._pending_duet_file(duet)[0] is True
+    (duet / "inbox.json").write_text('{"1": [{"final": true, "at": "2026-12-05T10:01:00Z"}]}', encoding="utf-8")
+    assert ic._pending_duet_file(duet)[0] is False

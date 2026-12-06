@@ -607,8 +607,8 @@ def _pending_duet_file(duet_dir: Path) -> tuple[bool, float | None]:
                     ts = _parse_iso_ts(r.get("at"))
                     if ts is not None:
                         last_ts = ts if last_ts is None else max(last_ts, ts)
-    except (OSError, json.JSONDecodeError):
-        return False, last_ts
+    except (OSError, json.JSONDecodeError, AttributeError, TypeError):
+        return True, last_ts  # fail closed: an unreadable mailbox may hold a message waiting for the bot
     for item in msgs:
         mid = str(item.get("id", ""))
         replies = inbox.get(mid, [])
