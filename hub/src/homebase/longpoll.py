@@ -13,8 +13,10 @@ import threading
 import time
 from collections.abc import Callable
 
-DEFAULT_WAIT_S = 600
-MAX_WAIT_S = 900
+# MCP clients give up on a tool call after a few minutes (claude.ai after about 240 s). A wait that returns
+# after the client has gone would have its answer lost, so the longest wait stays well inside that.
+DEFAULT_WAIT_S = 200
+MAX_WAIT_S = 200
 MAX_WAITERS = 8
 POLL_S = 1.0
 

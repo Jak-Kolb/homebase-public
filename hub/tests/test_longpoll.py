@@ -54,8 +54,8 @@ def test_stop_all_releases_a_held_wait():
 
 
 def test_timeout_argument():
-    assert longpoll.timeout_arg({}) == longpoll.DEFAULT_WAIT_S == 600
-    assert longpoll.timeout_arg({"timeout_s": 5000}) == longpoll.MAX_WAIT_S == 900
+    assert longpoll.timeout_arg({}) == longpoll.DEFAULT_WAIT_S == 200  # inside claude.ai's ~240 s call limit
+    assert longpoll.timeout_arg({"timeout_s": 5000}) == longpoll.MAX_WAIT_S == 200
     for bad in (0, -1, "60", 1.5, True):
         with pytest.raises(ValueError):
             longpoll.timeout_arg({"timeout_s": bad})

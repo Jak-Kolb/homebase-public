@@ -183,7 +183,20 @@ async def test_wait_for_bot_reply_returns_once_the_final_reply_arrives(mailbox, 
     assert not (await call("worker", "reply_on_channel", id=1, text="all done"))[1]
     text, err = await asyncio.wait_for(waiting, 5)
     assert not err and "all done" in text and "working on it" in text and not text.startswith("pending")
-    assert (await call("writer", "check_bot_reply", bot="worker", id=1))[0].startswith("done")  # cursor advanced
+    again, err = await call("writer", "check_bot_reply", bot="worker", id=1)
+    assert not err and again.startswith("done")  # cursor advanced: nothing new...
+    # ...but if that wait's answer never reached the caller, asking by id still returns the final reply
+    assert "Already read" in again and "all done" in again and "working on it" not in again
+    assert (await call("writer", "read_bot_inbox", bot="worker"))[0] == "No unread replies."  # inbox stays unread-only
+
+
+async def test_check_by_id_shows_nothing_again_until_the_message_is_done(mailbox):
+    _, _, call, _ = mailbox
+    await _queue_one(call)
+    assert not (await call("worker", "reply_on_channel", id=1, text="working on it", final=False))[1]
+    assert "working on it" in (await call("writer", "check_bot_reply", bot="worker", id=1))[0]
+    text, _ = await call("writer", "check_bot_reply", bot="worker", id=1)
+    assert "working on it" not in text and "Already read" not in text  # interim replies aren't repeated
 
 
 async def test_wait_for_bot_reply_times_out_pending_with_only_interim_replies(mailbox, monkeypatch):
