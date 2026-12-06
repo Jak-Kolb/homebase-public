@@ -546,3 +546,21 @@ def test_unreadable_duet_mailbox_counts_as_pending(tmp_path):
     assert ic._pending_duet_file(duet)[0] is True
     (duet / "inbox.json").write_text('{"1": [{"final": true, "at": "2026-12-05T10:01:00Z"}]}', encoding="utf-8")
     assert ic._pending_duet_file(duet)[0] is False
+
+
+def test_owner_attaching_during_the_quiet_wait_stops_the_send(tmp_path):
+    now = 5000.0
+    bot = make_bot(tmp_path, quiet_seconds=5.0)
+    sent: list[list[str]] = []
+    runners = {"idle": fake_tmux(activity_ts=int(now - 1500), sent=sent),
+               "attached": fake_tmux(activity_ts=int(now - 1500), attached=1, sent=sent)}
+    which = {"now": "idle"}
+
+    def tmux_run(argv, *, input_text=None):
+        return runners[which["now"]](argv, input_text=input_text)
+
+    def sleep(_seconds):
+        which["now"] = "attached"  # Jak attaches while the checker waits for a quiet screen
+
+    d = ic.check_one(bot, {}, global_dry_run=False, now_ts=now, tmux_run=tmux_run, sleep=sleep)
+    assert d.reason == "owner_attached" and sent == []

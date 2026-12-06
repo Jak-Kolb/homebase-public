@@ -1133,7 +1133,7 @@ def check_one(
         if bot.quiet_seconds > 0:
             sleep(bot.quiet_seconds)
         try:
-            pane2_lines = _capture_pane(bot, pane.pane_id, tmux_run=tmux_run)
+            pane2 = _inspect_pane(bot, tmux_run=tmux_run)  # again: the owner may have attached during the wait
         except IdleCompactError as exc:
             return _record(
                 bot_state,
@@ -1141,7 +1141,15 @@ def check_one(
                 now_ts,
                 logger,
             )
-        if pane2_lines != pane.lines:
+        if bot.skip_if_attached and pane2.session_attached > 0:
+            return _record(
+                bot_state,
+                Decision(bot.name, "skip", "owner_attached", idle_seconds=idle_seconds, est_tokens=est_tokens),
+                now_ts,
+                logger,
+            )
+        pane2_lines = pane2.lines
+        if pane2.pane_id != pane.pane_id or pane2_lines != pane.lines:
             bot_state["last_screen_hash"] = _screen_hash(pane2_lines)
             bot_state["last_screen_change_ts"] = now_ts + bot.quiet_seconds
             return _record(
