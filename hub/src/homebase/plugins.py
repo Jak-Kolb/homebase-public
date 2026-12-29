@@ -8,7 +8,9 @@ order) that defines ``register(reg: Registry) -> None``. It can use four hooks:
    tools.
 2. Web routes and navigation: ``reg.add_routes(fn)`` (fn(app) adds routes to the web app),
    ``reg.add_mcp_routes(fn)`` (the same for the MCP app) and ``reg.add_nav(label, href)`` for a
-   header link shown to the admin.
+   tab: a menu link, and an access area the admin can give other accounts on the Access page
+   (tabs.py). Until then only the admin may open href, anything under it, or the extra ``paths``;
+   the core enforces that on every request. ``admin_only=False`` makes a plain link for everyone.
 3. Doors and identity, for the MCP app: ``reg.add_door(name, description, resolver)``, where
    resolver(request) returns True when a request came through that door; ``reg.add_bearer(fn)``,
    where fn(request, token) returns a caller id such as "oauth:<client>" or None; and
@@ -35,7 +37,9 @@ ENV = "HOMEBASE_PLUGINS"
 class NavLink:
     label: str
     href: str
-    admin_only: bool = True
+    admin_only: bool = True  # True: a tab gated by its access area; False: a link for every account
+    area: str = ""  # the area id (default: href's first segment)
+    paths: tuple[str, ...] = ()  # more URL prefixes the tab owns, e.g. its /api/... routes
 
 
 @dataclass
@@ -59,6 +63,9 @@ class Registry:
     startup: list[Callable] = field(default_factory=list)
     mcp_startup: list[Callable] = field(default_factory=list)
     text_checks: list[Callable] = field(default_factory=list)
+    attach_sources: list[Callable] = field(default_factory=list)
+    deploy_lock: Callable | None = None
+    live_commits: Callable | None = None
 
     def add_scope(self, name: str, description: str, instructions: str = "", *, include_in_all: bool = True) -> None:
         """A new MCP scope; instructions (optional) go to agents holding it, in MCP initialize."""
@@ -77,8 +84,9 @@ class Registry:
     def add_mcp_routes(self, fn: Callable) -> None:
         self.mcp_routes.append(fn)
 
-    def add_nav(self, label: str, href: str, admin_only: bool = True) -> None:
-        self.nav.append(NavLink(label, href, admin_only))
+    def add_nav(self, label: str, href: str, admin_only: bool = True, *, area: str = "",
+                paths: tuple[str, ...] = ()) -> None:
+        self.nav.append(NavLink(label, href, admin_only, area, tuple(paths)))
 
     def add_door(self, name: str, description: str, resolver: Callable) -> None:
         self.doors[name] = (description, resolver)
@@ -123,6 +131,18 @@ class Registry:
         """fn(text) -> a reason to refuse it (one sentence), or None. Runs on text agents save in the
         session-handoff store (handoffs.py), after the credential check."""
         self.text_checks.append(fn)
+
+    def set_deploy_lock(self, fn: Callable) -> None:
+        """fn() -> {"locked": bool, "reason": str}: whether only the owner can change what gets deployed."""
+        self.deploy_lock = fn
+
+    def set_live_commits(self, fn: Callable) -> None:
+        """fn() -> {repo: full commit} of the release that is running now. Empty when it cannot be read."""
+        self.live_commits = fn
+
+    def add_attach_source(self, fn: Callable) -> None:
+        """fn() -> rows the owner can attach to: handle, state (running or stopped), and argv."""
+        self.attach_sources.append(fn)
 
 
 _LOADED: dict[tuple[str, ...], Registry] = {}

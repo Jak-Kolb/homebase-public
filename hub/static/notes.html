@@ -4,81 +4,82 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>homebase — Materials</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/chat_widget.css">
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/static/vendor/highlight-github-dark.min.css">
+<link rel="stylesheet" href="/static/layout.css">
+<link rel="stylesheet" href="/static/look.css">
 </head>
 <body class="{{body_class}}">
-<header class="top">
-  <a class="brand" href="/">homebase</a>
-  <div class="who">
-    {{materials}}
-    <span>{{username}}</span> {{role_pill}}
-    {{settings}}
-  </div>
-</header>
+{{header}}
 
-<main class="wrap wide" id="libraryView">
-  <p class="crumbs"><a href="/">← Your tools</a></p>
+<main class="page" id="libraryView">
   <h1>Materials</h1>
-  <p class="lede">Markdown, text, and PDF notes by subject. Claude's notes connector searches and reads this same library.</p>
+  <p class="lede">{{lede}}</p>
+  <div class="lib-cols">
+    <section class="box" id="addNotes" {{add_hidden}}>
+      <h2><button type="button" id="addToggle" aria-expanded="false">Add notes</button></h2>
 
-  <section class="box" id="addNotes" {{add_hidden}}>
-    <h2>Add notes</h2>
+      <div class="subject-picker" id="subjectPicker">
+        <label for="uploadSubject">Folder
+          <select id="uploadSubject" required></select>
+        </label>
+        <button type="button" class="secondary" id="newSubjectBtn">New folder</button>
+      </div>
 
-    <div class="subject-picker" id="subjectPicker">
-      <label for="uploadSubject">Subject
-        <select id="uploadSubject" required></select>
-      </label>
-      <button type="button" class="secondary" id="newSubjectBtn">+ New subject</button>
+      <p class="hint" id="noSubjectHint" hidden>No folders yet. Name one to start adding notes.</p>
+
+      <div id="newSubjectRow" hidden>
+        <label for="newSubjectName">New folder name
+          <input id="newSubjectName" maxlength="64" placeholder="e.g. SCI 101" autocomplete="off">
+        </label>
+        <div class="row">
+          <button type="button" id="newSubjectCreate">Create</button>
+          <button type="button" class="secondary" id="newSubjectCancel">Cancel</button>
+        </div>
+        <p class="status" id="newSubjectStatus" role="status"></p>
+      </div>
+
+      <form id="uploadForm">
+        <div id="dropZone" class="dropzone" tabindex="0" role="button" aria-controls="uploadFiles" aria-label="Drop files here, or click to browse">
+          <input id="uploadFiles" type="file" multiple tabindex="-1" aria-hidden="true" accept=".md,.markdown,.txt,.pdf,.docx,.doc,.pptx,.ppt,.xlsx,.xls,.csv,.html,.htm,.rtf,.odt,.odp,.ods,.png,.jpg,.jpeg,.webp,.heic,.gif,.tif,.tiff,.json,.py,.js,.ts,.css,.yml,.yaml,.toml,.xml,.ipynb,.svg">
+          <p class="drop-title">Drop files here, or click to browse</p>
+          <p class="drop-meta">PDF, Office files, images, text or code, up to 100 MB each</p>
+          <ul id="fileList" class="file-list" hidden></ul>
+          <div id="uploadProgress" class="progress" hidden><span></span></div>
+        </div>
+        <div class="row">
+          <button type="submit" id="uploadBtn">Upload</button>
+          <button type="button" class="secondary" data-action="new">Write a note</button>
+        </div>
+        <p class="status" id="uploadStatus" role="status"></p>
+      </form>
+      <datalist id="subjectList"></datalist>
+    </section>
+
+    <div class="lib-main">
+      <section class="lib-search" aria-label="Search">
+        <form id="searchForm" class="searchbar">
+          <input type="search" id="searchQuery" placeholder="Search notes" aria-label="Search notes">
+          <select id="searchSubject" aria-label="Folder"><option value="">All folders</option></select>
+          <button type="submit">Search</button>
+        </form>
+        <div id="searchResults"></div>
+      </section>
+
+      <p class="status" id="libraryStatus" role="status"></p>
+      <div id="library"></div>
+      <section id="sharedWithMe" class="shared-section" hidden></section>
     </div>
-
-    <p class="hint" id="noSubjectHint" hidden>No subjects yet. Name one to start adding notes.</p>
-
-    <div id="newSubjectRow" hidden>
-      <label for="newSubjectName">New subject name
-        <input id="newSubjectName" maxlength="64" placeholder="e.g. SCI 101" autocomplete="off">
-      </label>
-      <div class="row">
-        <button type="button" id="newSubjectCreate">Create</button>
-        <button type="button" class="secondary" id="newSubjectCancel">Cancel</button>
-      </div>
-      <p class="status" id="newSubjectStatus" role="status"></p>
-    </div>
-
-    <form id="uploadForm">
-      <div id="dropZone" class="dropzone" tabindex="0" role="button" aria-controls="uploadFiles" aria-label="Drop files here, or click to browse">
-        <input id="uploadFiles" type="file" multiple accept=".md,.markdown,.txt,.pdf,.docx,.doc,.pptx,.ppt,.xlsx,.xls,.csv,.html,.htm,.rtf,.odt,.odp,.ods,.png,.jpg,.jpeg,.webp,.heic,.gif,.tif,.tiff,.json,.py,.js,.ts,.css,.yml,.yaml,.toml,.xml,.ipynb,.svg">
-        <p class="drop-title">Drop files here, or click to browse</p>
-        <p class="drop-meta">PDF, Word, PowerPoint, Excel, Markdown, images, HTML, and text or code · up to 100 MB · goes into <strong id="uploadTarget">a subject</strong></p>
-        <ul id="fileList" class="file-list" hidden></ul>
-        <div id="uploadProgress" class="progress" hidden><span></span></div>
-      </div>
-      <div class="row">
-        <button type="submit" id="uploadBtn">Upload</button>
-        <button type="button" class="secondary" data-action="new">Write a note</button>
-      </div>
-      <p class="status" id="uploadStatus" role="status"></p>
-    </form>
-    <datalist id="subjectList"></datalist>
-  </section>
-
-  <section class="box">
-    <h2>Search</h2>
-    <form id="searchForm" class="searchbar">
-      <input type="search" id="searchQuery" placeholder="Search notes" aria-label="Search notes">
-      <select id="searchSubject" aria-label="Subject"><option value="">All subjects</option></select>
-      <button type="submit">Search</button>
-    </form>
-    <div id="searchResults"></div>
-  </section>
-
-  <div id="library"></div>
+  </div>
 </main>
 
-<main class="wrap wide" id="noteView" hidden>
+<main class="page" id="noteView" hidden>
   <p class="crumbs"><a href="#">← Materials</a></p>
   <div class="viewer-head">
     <div>
@@ -88,26 +89,61 @@
     <div class="row" id="viewActions"></div>
   </div>
   <p class="status" id="viewStatus" role="status"></p>
-  <article class="note-body" id="viewBody"></article>
-  <article class="note-body" id="agentBody" hidden></article>
+  <div class="note-box">
+    <div class="note-cols">
+      <nav class="note-files" id="noteFiles" aria-label="Files in this folder"></nav>
+      <div class="note-main">
+        <article class="note-body" id="viewBody"></article>
+        <article class="note-body" id="agentBody" hidden></article>
+      </div>
+      <nav class="note-outline" id="noteOutline" aria-label="On this page" hidden></nav>
+    </div>
+  </div>
 </main>
+<dialog id="shareDialog" class="box share-dialog" aria-labelledby="shareTitle">
+  <h2 id="shareTitle">Share</h2>
+  <p class="meta" id="shareWhat"></p>
+  <p class="meta">View only lets them read the live document with your edits. Collaborative lets them edit and comment too.</p>
+  <form id="shareForm" class="share-form">
+    <select id="shareUser" aria-label="Account"></select>
+    <select id="shareAccess" aria-label="Permission">
+      <option value="view">View only</option>
+      <option value="edit">Collaborative</option>
+    </select>
+    <button type="submit" id="shareAddBtn">Share</button>
+  </form>
+  <div id="shareListWrap" class="share-list-wrap">
+    <h3>People with access</h3>
+    <ul id="shareList" class="share-list"></ul>
+  </div>
+  <p class="status" id="shareStatus" role="status"></p>
+  <div class="row share-foot">
+    <button type="button" class="secondary" data-action="share-close">Done</button>
+  </div>
+</dialog>
 
-<main class="wrap wide" id="editView" hidden>
+<main class="page" id="editView" hidden>
   <p class="crumbs"><a href="#">← Materials</a></p>
   <h1 id="editTitle">New note</h1>
   <p class="meta" id="editPath"></p>
   <form id="editForm">
     <div class="split" id="editNameRow">
-      <label>Subject
+      <label>Folder
         <input id="editSubject" list="subjectList" maxlength="64" placeholder="e.g. CHEM 201" autocomplete="off">
       </label>
       <label>File name
         <input id="editName" maxlength="128" placeholder="lecture-05.md" autocomplete="off">
       </label>
     </div>
-    <label>Markdown
-      <textarea id="editText" rows="22"></textarea>
-    </label>
+    <div class="edit-cols">
+      <label>Markdown
+        <textarea id="editText" rows="22"></textarea>
+      </label>
+      <section class="edit-preview" aria-label="Preview">
+        <p class="edit-label">Preview</p>
+        <div class="note-body" id="editPreview"></div>
+      </section>
+    </div>
     <div class="row">
       <button type="submit">Save</button>
       <a class="button secondary" href="#">Cancel</a>

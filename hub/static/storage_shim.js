@@ -100,14 +100,4 @@
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "hidden") push();
   });
-
-  const link = document.createElement("a");
-  link.href = "/";
-  link.textContent = "← homebase";
-  link.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483646;background:#1a1f27;color:#8ab4ff;padding:6px 10px;border-radius:999px;font:600 13px system-ui,sans-serif;text-decoration:none;border:1px solid #2a313c;box-shadow:0 2px 8px rgba(0,0,0,.35)";
-  function attach() {
-    if (document.body) document.body.appendChild(link);
-    else document.addEventListener("DOMContentLoaded", attach);
-  }
-  attach();
 })();

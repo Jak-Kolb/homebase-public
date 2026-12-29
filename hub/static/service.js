@@ -2,7 +2,7 @@
    `homebase service on|off`. Loads its state the first time the menu opens; only the hub's
    owner sees it (anyone else gets 403 and the switch stays hidden). */
 (function () {
-  var pick, toggle, note, lingerBtn, loaded = false;
+  var pick, toggle, note, lingerBtn, loaded = false, shown = {};
 
   function say(text) { note.textContent = text || ""; }
 
@@ -21,13 +21,18 @@
   }
 
   function show(status) {
+    shown = status;
     pick.hidden = false;
     toggle.checked = Boolean(status.on);
     toggle.disabled = !status.supported;
+    toggle.parentNode.hidden = !status.supported; // can't be managed from here: only say why
     lingerBtn.hidden = !(status.on && status.linger === false);
     if (!status.supported) say(status.reason);
-    else if (status.on) say(status.active ? "On: starts at login and restarts if it stops." : "On, but not running yet.");
-    else say("Off: homebase stops when you close the terminal it runs in.");
+    else if (!status.on) say(status.active ? "Off: homebase is running now, but won't start by itself." :
+      "Off: homebase stops when you close the terminal it runs in.");
+    else if (!status.active) say("On, but not running yet.");
+    else say(status.managed === "other" ? "On: starts at login. This service was set up outside homebase." :
+      "On: starts at login and restarts if it stops.");
   }
 
   function load() {
@@ -48,7 +53,9 @@
 
   function change() {
     var on = toggle.checked;
-    if (!on && !window.confirm(
+    if (!on && !window.confirm(shown.managed === "other" ?
+      "Stop homebase?\n\nhomebase stops now on every device, and bots lose their connection. It won't start at " +
+      "login. Its setup stays in place.\n\nTo start it again, run on this computer:\n\n  " + shown.start_command :
       "Turn off background running?\n\nIf homebase is running as the background service, it stops now and this " +
       "page stops working. To start it again, run in a terminal:\n\n  homebase service on\n\nor start it by hand " +
       "with ./setup or `uv run homebase` in the hub folder.")) {
@@ -65,7 +72,8 @@
         return;
       }
       if (status.stopping) {
-        say("Off. homebase is stopping. Start it again with: " + status.start_by_hand);
+        say("Off. homebase is stopping. Start it again with: " +
+          (status.managed === "other" ? status.start_command : status.start_by_hand));
         return;
       }
       show(status);

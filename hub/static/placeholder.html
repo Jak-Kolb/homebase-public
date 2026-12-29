@@ -4,22 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{name}} — homebase</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/layout.css">
+<link rel="stylesheet" href="/static/look.css">
 <script src="/static/theme.js"></script>
 </head>
 <body>
-<header class="top">
-  <a class="brand" href="/">← homebase</a>
-  <div class="who">
-    {{materials}}
-    <span>{{username}}</span>
-    {{settings}}
-  </div>
-</header>
-<main class="wrap">
+{{header}}
+<main class="page" id="main">
   <h1>{{name}}</h1>
-  <p class="lede">{{description}}</p>
-  <p>This tool is registered but not mounted yet. A later update will connect it so each user gets their own progress and chat.</p>
+  <p>{{description}}</p>
+  <p class="muted">This tool is listed but not mounted yet, so there is nothing to open.</p>
 </main>
 </body>
 </html>

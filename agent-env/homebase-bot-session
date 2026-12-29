@@ -5,6 +5,9 @@ Usage:
   sudo homebase-bot-session attach PROFILE   # attach to the running bot's private tmux session
   sudo homebase-bot-session cli PROFILE      # run the bot's configured CLI interactively in its sandbox
   sudo homebase-bot-session sh PROFILE       # open a shell in the bot's workspace to install/sign in its CLI
+  sudo homebase-bot-session probe PROFILE    # print what the bot can reach, as JSON (reads only)
+
+One bot is one session, so cli and sh are refused while the bot is running.
 
 Never touches the default tmux server, arbitrary accounts, or bot-writable metadata as root:
 resolves PROFILE and adapter strictly from approverd's root-owned journal, verifies Unix identity
@@ -28,7 +31,12 @@ APPROVERD_DB = Path("/var/lib/approverd/approverd.db")
 BASE = Path("/etc/homebase-bots")
 HOMES = Path("/var/lib/homebase-bots/homes")
 RUN = Path("/run")
-PROGRAMS = {"codex": "codex", "claude": "claude", "antigravity": "agy", "grok": "grok"}
+RUNNER = "/usr/local/libexec/homebase-bot.py"
+PROBE = "/usr/local/libexec/homebase-bot-access.py"
+UNIT = Path("/etc/systemd/system/homebase-bot@.service")
+# Lines of the bot's unit that a session replaces with its own. All others are its sandbox.
+UNIT_OWN = {"User", "RuntimeDirectory", "RuntimeDirectoryMode", "ExecStartPre", "ExecStart", "Restart", "RestartSec"}
+ADAPTERS = {"codex", "claude", "antigravity", "grok"}
 PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 TERM_RE = re.compile(r"^[A-Za-z0-9._+-]{1,40}$")
 
@@ -39,7 +47,7 @@ class SessionError(ValueError):
 
 def verify_caller(cfg_path: Path = APPROVERD_CFG, *, euid: int | None = None, sudo_user: str | None = None) -> str:
     if (os.geteuid() if euid is None else euid) != 0:
-        raise SessionError("Run with sudo: sudo homebase-bot-session <attach|cli|sh> PROFILE")
+        raise SessionError("Run with sudo: sudo homebase-bot-session <attach|cli|sh|probe> PROFILE")
     cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
     owner = str(cfg.get("jak_user") or "")
     if not owner:
@@ -82,6 +90,13 @@ def verify_firewall(instance: str, runner=subprocess.run) -> None:
             raise SessionError(f"Network policy table inet/{table} is not loaded; refusing to start session.")
 
 
+def verify_not_running(action: str, instance: str, runner=subprocess.run) -> None:
+    """One bot, one session: the CLI or a shell can't be opened beside the bot's own running session."""
+    if action in {"cli", "sh"} and runner(["systemctl", "is-active", "--quiet", f"homebase-bot@{instance}.service"],
+                                     check=False).returncode == 0:
+        raise SessionError("This bot is running. Stop it on the Bots page first, or use attach to see its session.")
+
+
 def verify_env_file(instance: str, *, owner_uid: int = 0) -> Path:
     env_file = BASE / "instances" / instance / "environment"
     if env_file.is_symlink() or not env_file.is_file():
@@ -92,12 +107,33 @@ def verify_env_file(instance: str, *, owner_uid: int = 0) -> Path:
     return env_file
 
 
+def sandbox(instance: str, env_file: Path, rw_paths: list[str]) -> list[str]:
+    """The sandbox lines of the bot's own installed unit, so a session can never have more or less than the bot."""
+    try:
+        text = UNIT.read_text()
+    except OSError:
+        text = ""
+    lines = [line for line in text.partition("[Service]\n")[2].partition("[Install]")[0].splitlines() if "=" in line]
+    if not {"UMask", "MemoryMax", "SocketBindDeny", "EnvironmentFile"} <= {line.split("=")[0] for line in lines}:
+        raise SessionError("The bot's unit is missing or has no sandbox; refusing to start a session.")
+    props = []
+    for line in lines:
+        key = line.split("=")[0]
+        if key == "ReadWritePaths":
+            props += [f"ReadWritePaths={path}" for path in rw_paths]
+        elif key == "EnvironmentFile" and "%i" in line:
+            props.append(f"EnvironmentFile={env_file}")
+        elif key not in UNIT_OWN:
+            props.append(line.replace("%i", instance))
+    return props
+
+
 def build_command(
     action: str, row: dict, account, env_file: Path, *, term: str | None = None
 ) -> list[str]:
-    """Build a hardened transient systemd service matching BOT_UNIT protections and enrollment lifetime."""
-    if action not in {"attach", "cli", "sh"}:
-        raise SessionError("Action must be attach, cli, or sh.")
+    """Build a transient systemd service with the bot unit's own sandbox and the enrollment's lifetime."""
+    if action not in {"attach", "cli", "sh", "probe"}:
+        raise SessionError("Action must be attach, cli, sh, or probe.")
     instance = row["instance"]
     home = Path(account.pw_dir)
     workspace = home / "runner"
@@ -120,13 +156,18 @@ def build_command(
         binds.append(f"homebase-bot@{instance}.service")
         rw_paths.append(str(sock.parent))
         target = ["tmux", "-S", str(sock), "-f", "/dev/null", "attach-session", "-t", "=bot"]
+    elif action in {"cli", "probe"} and row.get("adapter") not in ADAPTERS:
+        raise SessionError("Root journal has no recognized local CLI adapter for this bot.")
+    elif action == "probe":
+        if not (BASE / "access.toml").is_file():
+            raise SessionError("Bots stay strict on this machine; there is no shared access to check.")
+        target = ["/usr/bin/python3", "-I", PROBE, "probe", row["adapter"]]
     elif action == "cli":
-        program = PROGRAMS.get(row.get("adapter") or "")
-        if not program:
-            raise SessionError("Root journal has no recognized local CLI adapter for this bot.")
-        target = [program]
+        # The runner takes the bot's one-session lock, then runs its CLI in the foreground.
+        target = ["/usr/bin/python3", "-I", RUNNER, str(workspace)]
     else:
-        target = ["/bin/bash", "--noprofile", "--norc"]
+        # The same lock, so the bot can't start beside this shell.
+        target = ["/usr/bin/flock", "--nonblock", "--no-fork", str(workspace), "/bin/bash", "--noprofile", "--norc"]
 
     props = [
         f"BindsTo={' '.join(binds)}",
@@ -134,31 +175,23 @@ def build_command(
         f"User={account.pw_name}",
         f"Group={account.pw_name}",
         f"WorkingDirectory={workspace}",
-        f"EnvironmentFile={env_file}",
         "Environment=LANG=C.UTF-8",
         f"Environment=TERM={safe_term}",
-        "UMask=0077",
-        "MemoryHigh=8G",
-        "MemoryMax=10G",
-        "TasksMax=2048",
-        "SocketBindDeny=any",
-        "NoNewPrivileges=yes",
-        "PrivateTmp=yes",
-        "PrivateIPC=yes",
-        "PrivateDevices=yes",
-        "ProtectSystem=strict",
-        "ProtectHome=yes",
-        *(f"ReadWritePaths={p}" for p in rw_paths),
-        "RestrictSUIDSGID=yes",
-        "RestrictNamespaces=yes",
-        "CapabilityBoundingSet=",
-        "KillMode=control-group",
-        f"ExecStartPre=+/usr/sbin/nft list table inet {instance}",
-        "ExecStartPre=+/usr/sbin/nft list table inet homebase_agents",
+        *sandbox(instance, env_file, rw_paths),
+        # Silent, or nobody sees the program: once anything was printed, systemd-run --pty stops relaying the terminal
+        # as soon as no process has it open, and that happens between these checks and the program itself.
+        *(f'ExecStartPre=+/bin/sh -c "/usr/sbin/nft list table inet {table} >/dev/null"'
+          for table in (instance, "homebase_agents")),
     ]
+    unit = f"homebase-bot-session-{instance}"
+    if action == "probe":  # beside the bot's own session, and beside another check
+        unit = f"homebase-bot-probe-{instance}-{os.getpid()}"
+        props.append("RuntimeMaxSec=60")
+    else:
+        props.append("SendSIGHUP=yes")  # an interactive shell ignores a plain stop
     argv = [
-        "systemd-run", "--pty", "--quiet", "--wait", "--collect",
-        f"--unit=homebase-bot-session-{instance}",
+        "systemd-run", "--pipe" if action == "probe" else "--pty", "--quiet", "--wait", "--collect",
+        f"--unit={unit}",
         f"--description=homebase bot {row['profile']} ({action})",
     ]
     for prop in props:
@@ -169,7 +202,7 @@ def build_command(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="homebase-bot-session", description="Reach a managed local bot sandbox.")
-    parser.add_argument("action", choices=("attach", "cli", "sh"))
+    parser.add_argument("action", choices=("attach", "cli", "sh", "probe"))
     parser.add_argument("profile")
     args = parser.parse_args(argv)
     try:
@@ -177,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
         row = load_bot(args.profile)
         account = verify_identity(row)
         verify_firewall(row["instance"])
+        verify_not_running(args.action, row["instance"])
         env_file = verify_env_file(row["instance"])
         cmd = build_command(args.action, row, account, env_file, term=os.environ.get("TERM"))
     except (SessionError, OSError, ValueError) as exc:

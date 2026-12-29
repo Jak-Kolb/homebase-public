@@ -1,14 +1,17 @@
-/* Colour scheme for the hub's own pages (home, Materials, Board, Approvals) and the
-   Settings menu in their header. Loaded in <head> so the saved scheme is set before
-   the first paint. Hosted tools do not load this file. */
+/* The hub's own pages (home, Materials, Board, Approvals...): colour scheme, side menu and
+   Settings. Loaded in <head> so the scheme and the menu's shape are set before the first
+   paint. Hosted tools do not load this file. */
 (function () {
   var KEY = "homebase.theme";
   var THEMES = [["midnight", "Midnight"], ["light", "Light"], ["forest", "Forest"], ["ember", "Ember"]];
   var root = document.documentElement;
+  // Kept from the start: a page may give its own scripts another storage for each account (Games does).
+  var store = null;
+  try { store = window.localStorage; } catch (_) {}
 
   function saved() {
     var id = null;
-    try { id = localStorage.getItem(KEY); } catch (_) {}
+    try { id = store.getItem(KEY); } catch (_) {}
     return THEMES.some(function (t) { return t[0] === id; }) ? id : "midnight";
   }
   function apply(id) {
@@ -16,6 +19,71 @@
     else root.setAttribute("data-theme", id);
   }
   apply(saved());
+
+  // The menu stands beside the page (html.rail) while the page itself has 1200px, counting only what
+  // an open Ask panel leaves. Otherwise, and around an open PDF, it is a bar with a Menu button.
+  var RAIL_MIN = 1200;
+  function fitShell() {
+    var room = window.innerWidth;
+    if (room > 720 && root.classList.contains("sh-chat-docked")) {
+      room -= parseFloat(getComputedStyle(root).getPropertyValue("--sh-chat-width")) || 0;
+    }
+    var pdf = document.body && document.body.classList.contains("pdf-open");
+    root.classList.toggle("rail", !pdf && room >= RAIL_MIN);
+  }
+  fitShell();
+  window.addEventListener("resize", fitShell);
+
+  // Mark the menu entry of the page you are on. The Board page calls this again when it switches to Bot talk.
+  function markHere(path, search) {
+    var bots = /[?&]tab=bots\b/.test(search);
+    var best = null;
+    document.querySelectorAll("#hubNav a").forEach(function (a) {
+      a.removeAttribute("aria-current");
+      var url = new URL(a.href, location.href);
+      var base = url.pathname.replace(/\/$/, "");
+      var on = base ? path === base || path.indexOf(base + "/") === 0 : path === "/" || path.indexOf("/t/") === 0;
+      if (on && base === "/board" && /tab=bots/.test(url.search) !== bots) on = false;
+      if (on) best = a;
+    });
+    if (best) best.setAttribute("aria-current", "page");
+    var name = document.getElementById("hereName");
+    if (name) name.textContent = best ? best.textContent : "";
+  }
+  window.HomebaseShell = { markHere: markHere };
+
+  function initShell() {
+    var btn = document.getElementById("menuBtn");
+    var nav = document.getElementById("hubNav");
+    if (!btn || !nav) return;
+    markHere(location.pathname, location.search);
+    fitShell();
+    var watch = new MutationObserver(fitShell);
+    watch.observe(root, { attributes: true, attributeFilter: ["class", "style"] });
+    watch.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    function setOpen(open) {
+      nav.classList.toggle("open", open);
+      btn.setAttribute("aria-expanded", String(open));
+    }
+    btn.addEventListener("click", function () { setOpen(!nav.classList.contains("open")); });
+    document.addEventListener("click", function (event) {
+      if (!nav.contains(event.target) && !btn.contains(event.target)) setOpen(false);
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && nav.classList.contains("open")) {
+        setOpen(false);
+        btn.focus();
+      }
+    });
+    // Focus the page without touching the address: Materials reads its view from the hash.
+    document.querySelector(".skip-link").addEventListener("click", function (event) {
+      event.preventDefault();
+      var main = Array.prototype.find.call(document.querySelectorAll("main"), function (m) { return m.offsetParent; });
+      if (!main) return;
+      main.setAttribute("tabindex", "-1");
+      main.focus();
+    });
+  }
 
   function initMenu() {
     var btn = document.getElementById("settingsBtn");
@@ -32,7 +100,7 @@
       input.checked = t[0] === current;
       input.addEventListener("change", function () {
         apply(t[0]);
-        try { localStorage.setItem(KEY, t[0]); } catch (_) {}
+        try { store.setItem(KEY, t[0]); } catch (_) {}
       });
       label.append(input, " " + t[1]);
       pick.appendChild(label);
@@ -66,6 +134,21 @@
       if (event.relatedTarget && !menu.contains(event.relatedTarget) && event.relatedTarget !== btn) setOpen(false);
     });
   }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initMenu);
-  else initMenu();
+  // "More" menus (details.more): one open at a time, closed by Escape, a click elsewhere or a choice.
+  function initMore() {
+    function closeAll(but) {
+      document.querySelectorAll("details.more[open]").forEach(function (d) { if (d !== but) d.open = false; });
+    }
+    document.addEventListener("click", function (event) {
+      var own = event.target.closest(".more");
+      closeAll(own && !event.target.closest(".more-menu button") ? own : null);
+    });
+    document.addEventListener("keydown", function (event) {
+      var open = event.key === "Escape" && document.querySelector("details.more[open]");
+      if (open) { open.open = false; open.querySelector("summary").focus(); }
+    });
+  }
+  function init() { initShell(); initMenu(); initMore(); }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
 })();

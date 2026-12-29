@@ -65,14 +65,14 @@
   function proposalCard(p) {
     var card = el("div", "ap-card");
     var title = el("span", "ap-title", p.agent + " proposes");
-    add(card, add(el("div", "ap-card-head"), kind(p.kind), title, el("span", "ap-time", "#" + p.id + " · " + ago(p.created_at * 1000))));
+    add(card, add(el("div", "ap-card-head"), kind(p.kind), title, el("span", "ap-time", "#" + p.id + ", " + ago(p.created_at * 1000))));
     if ((p.flags || []).length) {
       var flags = el("div", "ap-flags");
       p.flags.forEach(function (f) { flags.appendChild(el("span", "ap-flag", f)); });
       card.appendChild(flags);
     }
     add(card, el("p", "ap-label", "What will run"), el("pre", "ap-code", p.review));
-    if (p.reason) add(card, el("p", "ap-label", "Agent's note · not verified"), el("p", "ap-note", p.reason));
+    if (p.reason) add(card, el("p", "ap-label", "What " + p.agent + " says about it (not checked)"), el("p", "ap-note", p.reason));
     var code = otp();
     var approve = button("Approve and run", null, function () {
       if (!code.value.trim()) { code.focus(); statusEl.textContent = "Enter the code from your authenticator app."; return; }
@@ -91,12 +91,36 @@
     return card;
   }
 
+  function requestCard(a) {
+    var card = el("div", "ap-card");
+    var detail = {};
+    try { detail = JSON.parse(a.detail || "{}"); } catch (e) { detail = {}; }
+    add(card, add(el("div", "ap-card-head"), kind("ask"),
+      add(el("span", "ap-title"), document.createTextNode(a.requester + " asks: " + a.subject)),
+      el("span", "ap-time", "#" + a.id + ", " + ago(Date.parse(a.last_asked_at)))));
+    if (detail.reason) add(card, el("p", "ap-label", "Why (not checked)"), el("p", "ap-note", detail.reason));
+    if (detail.command) add(card, el("p", "ap-label", "A command for you to run yourself. Nothing runs from here."), el("pre", "ap-code", detail.command));
+    card.appendChild(el("p", "ap-meta", "This only sends your answer. Nothing runs." + (a.asks > 1 ? " Asked " + a.asks + " times." : "")));
+    var reply = el("input", "ap-reply");
+    reply.type = "text";
+    reply.maxLength = 500;
+    reply.placeholder = "Reply (optional)";
+    var decide = function (decision) {
+      act(function () { return send("POST", "/api/approvals/" + a.id, { decision: decision, note: reply.value.trim() }); });
+    };
+    add(card, add(el("div", "ap-actions"), reply,
+      button("Approve", null, function () { decide("approve"); }),
+      button("Deny", "ghost danger ap-push", function () { decide("deny"); })));
+    return card;
+  }
+
   function siteCard(a) {
+    if (a.kind === "request") return requestCard(a);
     var card = el("div", "ap-card");
     if (a.kind === "oauth") {
       add(card, add(el("div", "ap-card-head"), kind("sign-in"),
         add(el("span", "ap-title"), document.createTextNode(a.subject + " wants to connect as claude-ai")),
-        el("span", "ap-time", "#" + a.id + " · " + ago(Date.parse(a.last_asked_at)))));
+        el("span", "ap-time", "#" + a.id + ", " + ago(Date.parse(a.last_asked_at)))));
       card.appendChild(el("p", "ap-meta", "Approve only if you clicked Connect in Claude yourself just now."));
       add(card, add(el("div", "ap-actions"),
         button("Approve", null, function () { act(function () { return send("POST", "/api/approvals/" + a.id, { decision: "approve" }); }); }),
@@ -105,9 +129,9 @@
     }
     add(card, add(el("div", "ap-card-head"), kind("download"),
       add(el("span", "ap-title"), document.createTextNode(a.requester + " → "), host(a.subject)),
-      el("span", "ap-time", "#" + a.id + " · " + ago(Date.parse(a.last_asked_at)))));
-    card.appendChild(el("p", "ap-meta", "Hit the size limit for unknown sites (a large download or upload)" +
-      (a.asks > 1 ? " · asked " + a.asks + "×" : "") + ". Approving lifts the limit for this site."));
+      el("span", "ap-time", "#" + a.id + ", " + ago(Date.parse(a.last_asked_at)))));
+    card.appendChild(el("p", "ap-meta", "A large download or upload. Approving lifts the size limit for this site." +
+      (a.asks > 1 ? " Asked " + a.asks + " times." : "")));
     var everyone = el("input");
     everyone.type = "checkbox";
     var seg = el("div", "ap-seg");
@@ -131,7 +155,7 @@
     sites.forEach(function (a) { box.appendChild(siteCard(a)); });
     if (!proposals.length && !sites.length) {
       add(box, add(el("div", "ap-empty"), add(el("div"), el("strong", null, "Nothing waiting"),
-        document.createTextNode("New proposals, large downloads and sign-ins will show up here."))));
+        document.createTextNode("New proposals, agent requests, large downloads and sign-ins will show up here."))));
     }
     document.title = (proposals.length + sites.length ? "(" + (proposals.length + sites.length) + ") " : "") + "homebase — Approvals";
   }
@@ -150,9 +174,9 @@
     }
     var off = (data.switches || []).filter(function (s) { return !s.enabled && s.scope.indexOf("auto:") !== 0; });
     var allOff = off.some(function (s) { return s.scope === "all"; });
-    state.hidden = false;
-    state.className = allOff ? "ap-state off" : "ap-state";
-    state.textContent = allOff ? "Proposals off" : "Proposals on";
+    state.hidden = !allOff;
+    state.className = "ap-state off";
+    state.textContent = "Proposals off";
     if (allOff) {
       var code = otp();
       add(banner, add(el("div", "ap-banner"), el("p", null, "Proposals are off: agents can't propose anything."), code,
@@ -160,7 +184,7 @@
           act(function () { return send("POST", "/api/proposals/switch", { scope: "all", on: true, code: code.value.trim() }); });
         })));
     } else {
-      slot.appendChild(button("Turn all proposals off", "ghost danger", function () {
+      slot.appendChild(button("Turn all proposals off", "text small", function () {
         act(function () { return send("POST", "/api/proposals/switch", { scope: "all", on: false }); });
       }));
     }
@@ -181,14 +205,14 @@
   toggle.addEventListener("click", function () {
     existing.hidden = !existing.hidden;
     toggle.setAttribute("aria-expanded", String(!existing.hidden));
-    toggle.textContent = existing.hidden ? "Existing approvals" : "Hide existing approvals";
+    toggle.textContent = existing.hidden ? "Earlier decisions" : "Hide earlier decisions";
     if (!existing.hidden) existing.scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
   function ruleRow(r) {
     var row = el("div", "ap-row");
     add(row, add(el("div", "ap-row-main"), host(r.host),
-      el("p", "ap-meta", (r.agent === "*" ? "all agents" : r.agent) + " · " + until(r.until))));
+      el("p", "ap-meta", (r.agent === "*" ? "all agents" : r.agent) + ", " + until(r.until))));
     var duration = el("select");
     [["hour", "1 hour"], ["day", "1 day"], ["always", "Always"]].forEach(function (d) {
       var o = el("option", null, d[1]);
@@ -199,20 +223,20 @@
     var everyone = el("input");
     everyone.type = "checkbox";
     everyone.checked = r.agent === "*";
-    add(row, add(el("div", "ap-row-tools"), duration,
+    add(row, add(el("details", "ap-change"), el("summary", null, "Change"), add(el("div", "ap-row-tools"), duration,
       add(el("label", "ap-check"), everyone, document.createTextNode("all agents")),
       button("Save", "small", function () {
         act(function () { return send("PATCH", "/api/approvals/rules", { host: r.host, agent: r.agent, duration: duration.value, everyone: everyone.checked }); });
       }),
       button("Remove", "small ghost danger", function () {
         act(function () { return api("/api/approvals/rules?host=" + encodeURIComponent(r.host) + "&agent=" + encodeURIComponent(r.agent), { method: "DELETE" }); });
-      })));
+      }))));
     return row;
   }
 
   function blockRow(b) {
     var row = el("div", "ap-row");
-    add(row, add(el("div", "ap-row-main"), host(b.subject), el("p", "ap-meta", b.requester + " · denied " + ago(Date.parse(b.decided_at)))),
+    add(row, add(el("div", "ap-row-main"), host(b.subject), el("p", "ap-meta", b.requester + ", denied " + ago(Date.parse(b.decided_at)))),
       add(el("div", "ap-row-tools"), button("Lift block", "small ghost", function () {
         act(function () { return api("/api/approvals/blocks/" + b.id, { method: "DELETE" }); });
       })));
@@ -221,10 +245,10 @@
 
   function pastRow(p) {
     var details = el("details", "ap-past");
-    add(details, add(el("summary"), kind(p.kind), el("span", "ap-title", p.agent + " · #" + p.id),
+    add(details, add(el("summary"), kind(p.kind), el("span", "ap-title", p.agent + " #" + p.id),
       el("span", "ap-status " + p.status, p.status), el("span", "ap-time", ago((p.decided_at || p.created_at) * 1000))));
     var body = add(el("div", "ap-past-body"), el("p", "ap-label", "What ran"), el("pre", "ap-code", p.review));
-    if (p.result) add(body, el("p", "ap-label", "Result · exit " + p.result.exit), el("pre", "ap-code", p.result.output || "(no output)"));
+    if (p.result) add(body, el("p", "ap-label", "Result (exit " + p.result.exit + ")"), el("pre", "ap-code", p.result.output || "(no output)"));
     if (p.note) body.appendChild(el("p", "ap-meta", "Note: " + p.note));
     details.appendChild(body);
     return details;
@@ -233,7 +257,7 @@
   function fillList(id, countId, items, render, empty) {
     var box = document.getElementById(id);
     box.replaceChildren();
-    document.getElementById(countId).textContent = items.length ? "(" + items.length + ")" : "";
+    document.getElementById(countId).textContent = items.length || "";
     if (!items.length) box.appendChild(el("div", "ap-blank", empty));
     items.forEach(function (item) { box.appendChild(render(item)); });
   }
@@ -259,7 +283,8 @@
   function busy() {
     var a = document.activeElement;
     if (a && (a.tagName === "SELECT" || a.tagName === "INPUT")) return true;
-    return Array.prototype.some.call(document.querySelectorAll("input.ap-otp"), function (i) { return i.value; });
+    if (document.querySelector(".ap-change[open]")) return true;
+    return Array.prototype.some.call(document.querySelectorAll("input.ap-otp, input.ap-reply"), function (i) { return i.value; });
   }
 
   load();

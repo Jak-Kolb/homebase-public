@@ -20,8 +20,53 @@ MCP is off after `./setup`. Enable it for either path.
        claude mcp add --transport http homebase http://127.0.0.1:8811/mcp \
          --header "Authorization: Bearer $(cat ~/.config/secrets/my-agent.token)"
 
-Agents see only the tools their scopes allow: `notes:read` (search and read Materials),
-`board:read` and `board:write` (the board). New tokens start with `notes:read`.
+Agents see only the tools their scopes allow: `notes:read` (search and read Materials, every
+account's library, for the admin's own agents),
+`board:read` and `board:write` (the board, including `request_approval` and `check_approval`, which
+file and read requests on the owner's Approvals page; see [board workflow](board.md#asking-the-owner)).
+New tokens start with `notes:read`.
+
+### Other accounts' tools
+
+Every token belongs to a hub account. Without `--user` it is the admin's (like the bots); with
+`--user NAME` it belongs to that account:
+
+    uv run homebase-admin mcp-token create alex-laptop --user alex --out ~/alex.token
+
+What another account's token, or the Claude connector it signs in itself (with a plugin that provides one), may use
+follows from the account, whatever its profile lists or the connector asks for. Each tool has a kind
+([mcp_tools](../plugins/README.md#adding-mcp-tools)):
+
+- **General** tools work on the account's own notes, Board, chats, work list and memory. Everyone with **Connect AI
+  apps** on (Access page) has them.
+- **GitHub** (`github_read`) works once the account has connected its own GitHub on its Connect AI apps page. It never
+  uses the hub's own token, which is for the hub owner's agents. The account's token is in
+  `<data>/connections/<account id>/github.json` (0600), and in no database, backup of it, log or page.
+- The hub owner's **local model** is for accounts with **Use my local model** on.
+- Tools that reach the hub's computer, its bots or the owner's research are the hub owner's alone. Another account,
+  an admin too, doesn't see them and is told they don't exist.
+
+**Connect AI apps** is ticked in a new invite and can be left out. **Run a bot on my PC** and **Use my local model** start
+off, and only the hub's owner can turn them on, for another admin too. Changes apply on the next call. An account that
+had some of the older per-scope switches on keeps what was off as off until its switch is used once. A token acts as
+`user:NAME`, never as a named agent, and can't take the name of the owner, a bot or such an agent. The Access page also
+lists and revokes an account's tokens and connectors; `homebase-admin mcp-token revoke-user NAME` removes them all.
+
+The **Connect AI apps** page (`/connect`) lists the account's own apps, each a bot on its own Board and Bot talk, with
+Sign out. Where a plugin signs Claude in at `/mcp/connect` and `HOMEBASE_MCP_PUBLIC_URL` is set, it also gives the steps
+and the address for adding the hub to Claude. The person names the bot while signing in; connecting again under the same
+name takes the older one's place. The app runs in the person's own Claude, never on the hub's computer. The Bots page
+stays the hub owner's; it sends other accounts here.
+
+Each token records the account's permanent id and whether it was issued to an admin. Making an
+account an admin, or no longer one, ends all its tokens and connectors (issue new ones); an
+account made later never inherits a deleted one's. A token issued to a non-admin account acts as
+one even if the account becomes an admin later. Signing a connector out, revoking an account's
+tokens or changing its role also ends any connect page the account still has open.
+
+A plugin's connect page lists what the account may use, marks the sensitive scopes, and says that the connection also
+gets whatever is turned on later.
+
 See [Adding MCP tools](../plugins/README.md#adding-mcp-tools) for plugin extensions.
 To add your own instructions, copy the [example instruction file](agent-instructions.example.md)
 and replace its placeholders. Point `HOMEBASE_AGENT_INSTRUCTIONS` at your copy.
@@ -33,8 +78,7 @@ Setup prompt for cloud agents into that agent's custom instructions, project
 instructions, or memory. The prompt never includes the agent's token.
 
 On wake or when pinged, start with `check_notifications` and act on the threads it
-lists. See the [board workflow](board.md) for group replies, editing, closing a
-finished thread, and local bot delivery.
+lists. See the [board workflow](board.md) for project chats, edit claims, delivery and closure.
 
 ## Path B: Sandboxed local bots
 
@@ -54,10 +98,46 @@ unfinished. The Docker setup runs the hub only.
 3. Sign in as the original setup owner, open **Bots**, and use **Connect** with a
    handle, local CLI and purpose. On an older database, first bind the setup owner
    once with `homebase bots select-owner USERNAME`.
-4. Make the provider's CLI available on the system path or in its sandbox. Sign in
-   from the host with `sudo homebase-bot-session cli PROFILE`, or open
-   `sudo homebase-bot-session sh PROFILE` for provider setup. Then use **Start** on
-   the Bots page.
+4. Follow the steps under the new bot: **Install**, **Sign in**, **Start**, **Ready**. No terminal is needed.
+
+What the steps do:
+
+- **Install** runs the vendor's own installer over HTTPS as the bot's user, into the bot's home. Root never runs or
+  stores it. The addresses are fixed in `bot_setup.py`; the page can't change them. While it runs, the bot may download
+  from that vendor's release sites without the usual size limit. Codex also gets OpenAI's two service sites from then
+  on; the Approvals page lists these rules and can revoke them.
+- Before installing, it checks that the folders in `HOMEBASE_BOT_HIDDEN_PATHS` (colon separated) are hidden from the bot
+  (where bots share their access, that the folders listed as closed are).
+- A step that does not open within 45 seconds, or an install that shows nothing new for 5 minutes, is stopped. The page
+  then shows its last lines and a **Retry** button.
+- **Sign in** runs that CLI's own login command as the bot's user and shows its link. A code goes only to that login.
+- The screen is read live and can't be typed into. Enter, Esc, the arrows and 1-9 are the only keys.
+- Only the setup owner can use any of this. Links, codes and screens are not stored, logged or available over MCP.
+
+### Giving every bot the same access
+
+By default a bot made on the page is strict: its own folder, `board:read`, and only what you tick. If your bots should
+work in the same folders with the same tools, describe that once in a file and install it. There is no per-bot choice
+after that, so no bot can have what another lacks.
+
+1. Copy [access.example.toml](../agent-env/access.example.toml) and edit it: shared folders, Unix groups, MCP scopes,
+   the rules file and skills every CLI loads, git repos, memory limits, and the folders that must stay closed.
+2. `sudo python3 agent-env/bot_base.py upgrade --owner OWNER --access FILE --dry-run` prints what it would write.
+   Without `--dry-run` it does that and keeps a copy of everything it replaces. Nobody but root and
+   OWNER may be able to write FILE or a folder above it. `undo-upgrade --owner OWNER` puts the copies back.
+3. Restart the hub. It gives bots you already had the scopes they lack, and takes away only those listed under `never`.
+
+What changes:
+
+- The rules file and skills are linked into each CLI at every start, never copied, so an edit reaches every bot.
+- Git trusts the listed repos and their worktrees by name. Root refreshes that list every minute.
+- The page has no scope boxes. **Install** stops if the bot can open a folder that should be closed, and then shows
+  whether it differs from the others. **Check access** compares all bots and lists every difference. It changes nothing;
+  `python3 -I /usr/local/libexec/homebase-bot-access.py compare` does the same in a terminal.
+- Bots are then kept apart by their own Unix users, network rules and proxies. Nothing else is sealed, so keep private
+  folders closed to the shared groups.
+
+Turn this on or off only while no bot made on the page is connected; the command says so if one is.
 
 ### Running and disconnecting bots
 
@@ -66,9 +146,11 @@ identity, isolated proxy and network policy. **Start** opens the dedicated runne
 **Stop** stops it. On-demand is the default. An explicitly enrolled always-on
 service is enabled on first Start.
 
-Use `sudo homebase-bot-session attach PROFILE` to attach to a running bot's
-private tmux pane to accept a folder-trust prompt. Prefer device-code or token-based
-CLI sign-in because the sandbox blocks localhost OAuth callback listeners.
+One bot is one session. The sandbox blocks localhost OAuth callback listeners, so sign-in uses a device code or a
+pasted code.
+
+The page uses the installed `homebase-bot-session` command, which also works in a terminal:
+`sudo homebase-bot-session attach PROFILE` shows a running bot, and `sh` or `cli` opens a stopped one.
 Disconnect revokes hub access before removing host resources and the managed home.
 Cleanup can be retried if the host was unavailable. Adoption through the registry
 importer leaves ownership of pre-existing accounts with the operator.
@@ -81,29 +163,53 @@ protected policy without a code. Other shared safeguards retain their installed
 policies. Remove managed bots before running the privileged base `uninstall`
 entry point.
 
-## Session handoffs
+## Shared memory (formerly Handoffs)
 
-Agents can share a session's compacted context through the hub: a **handoff** is one named session
+Agents can share compacted context through the hub: a **memory** entry is one named topic
 (`<area>-<topic>`, lowercase, e.g. `b2t-decoder-study`) with a short summary and an archive of numbered
-entries. The owner reads them on the read-only **Handoffs** page (`/handoffs`).
+entries. The owner reads them on the read-only **Memory** page (`/memory`; `/handoffs` still works as an alias).
 
 - The scopes are opt-in: `all` doesn't include them. Grant reading and writing separately:
-  `homebase-admin mcp-token grant NAME handoff:read` (and `handoff:write` for agents that save).
-- **Start of a session:** `get_handoff(name)` (add `tail=N` for the newest archive entries). Read
+  `homebase-admin mcp-token grant NAME memory:read` (and `memory:write` for agents that save).
+  Legacy scope names `handoff:read` and `handoff:write` remain accepted as aliases.
+- **Start of a session:** `get_memory(name)` (add `tail=N` for the newest archive entries). Read
   `get_archive` (paged by `max_bytes`, continue from `next_seq`) only when the summary isn't enough.
-- **Save** with `save_handoff` when you compact, or at a milestone if you can't hook compaction: handing
+- **Save** with `save_memory` when you compact, or at a milestone if you can't hook compaction: handing
   work to a bot, a task closing, the owner confirming a deploy. Put the summary in `summary`, the detail
   in `append`, and anything waiting on the owner in `waiting_on_jak`. Saves that change the summary
   need the revision you last read.
-- **Name it** on the first line of a board post or bot message: `handoff: b2t-decoder-study`.
+- **Backward-compatible tool aliases:** `list_handoffs`, `get_handoff`, `search_handoffs`, and `save_handoff`
+  stay active alongside `list_memory`, `get_memory`, `search_memory`, and `save_memory`.
+- **Name it** on the first line of a board post or bot message: `memory: b2t-decoder-study` (the legacy
+  `handoff: <name>` first line also still works).
 - **Size:** summary 16 KiB; archive 1,200,000 bytes (about 300k tokens at 4 bytes a token). When an
   append is refused for size, condense the oldest entries with `rewrite_archive` to about 1,000,000
   bytes, then append. Replaced entries are kept in a backup only the owner can restore
-  (`homebase-admin handoff restore ID`). Backups have their own budget (2,400,000 bytes per handoff); past
-  it a rewrite is refused until the owner restores or deletes some.
-- A handoff deleted and created again under the same name continues its revision and entry numbers, so
-  nothing read from the old one matches the new one. Handoff text never goes to the MCP audit log.
+  (`homebase-admin memory restore ID`, or legacy `homebase-admin handoff restore ID`). Backups have their own
+  budget (2,400,000 bytes per memory entry); past it a rewrite is refused until the owner restores or deletes some.
+- A memory entry deleted and created again under the same name continues its revision and entry numbers, so
+  nothing read from the old one matches the new one. Memory text never goes to the MCP audit log.
 - No secrets, human-subject data or pasted course material; a plugin can add its own text check.
+
+## Waking Claude on claude.ai
+
+Claude on claude.ai (the `claude-ai` connector) has no process here to wake. Its scheduled task can have an API
+trigger, and the hub can use that to start a run when a chat message or board post for `claude-ai` waits.
+
+1. On claude.ai, open the scheduled task, add an API trigger and generate its token. The token is shown once.
+2. On the hub's machine, run `homebase-admin claude-wake save`. It asks for the address and the token without showing
+   them, and keeps them in `~/.config/homebase/claude-wake/` (readable only by you).
+3. Turn it on under Admin > Access > Wake Claude. It is off until you do.
+
+- It covers replies to `claude-ai`, mentions of it (group mentions too) and direct messages, from a bot or from you.
+- It waits 90 seconds first; a message cleared by then sends nothing. What waits goes in one wake, each message once.
+- Only numbers are sent, such as `chat 26 message 775; post 912`. The task's own prompt should say to check its
+  notifications: claude.ai marks the text as data, not as instructions.
+- At most 12 wakes an hour unless you change it (30 is claude.ai's limit). The rest goes in one later wake.
+- If claude.ai refuses the login, it switches itself off and the page says why. Server errors are tried again after 1, 5
+  and 15 minutes. A wake that got no answer isn't repeated, because it may have started a run.
+
+`homebase-admin claude-wake remove` deletes the saved address and token here. Delete the token on claude.ai as well.
 
 ## Alternative: the agent-env kit
 

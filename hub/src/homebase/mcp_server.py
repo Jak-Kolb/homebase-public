@@ -9,7 +9,9 @@ use the claude-ai agent profile) or a static per-agent API token (api_tokens.py)
 Every /mcp request is checked against its agent's binding (the door it came through
 and its client IP) before anything else; outside it, the request is refused with a
 403, or allowed and logged if the agent is on honor. Each tool needs one scope: an
-agent sees and can call only the tools its scopes allow. Sliding-window rate limits
+agent sees and can call only the tools its scopes allow. A non-admin hub account's token or
+connection is further cut down to the scopes the admin gave that account, read on every request,
+and every notes tool sees only the Materials of the account the caller reads as (mcp_access.reader). Sliding-window rate limits
 apply per client IP (all paths, stricter on the OAuth endpoints), per token (/mcp),
 and per token on write tools.
 
@@ -24,12 +26,14 @@ whether an agent may reach a site and files an approval request for the owner if
 from __future__ import annotations
 
 import asyncio
+import json
 import ipaddress
 import logging
 import socket
 import struct
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from urllib.parse import urlparse
 
 from aiohttp import web
@@ -38,6 +42,7 @@ from homebase import longpoll, plugins
 from homebase.api_tokens import (
     BOARD_READ,
     BOARD_WRITE,
+    GITHUB_READ,
     NOTES_READ,
     Agent,
     AgentUsage,
@@ -45,6 +50,7 @@ from homebase.api_tokens import (
     TokenError,
     agent_name,
     check_name,
+    effective_scopes,
     load_agent,
     uid_agent,
 )
@@ -54,15 +60,20 @@ from homebase.board_instructions import board_read_text, board_write_text
 from homebase.channels import WAKE_GUIDANCE
 from homebase.config import Config
 from homebase.db import Database
+from homebase import connections, mcp_access
+from homebase.mcp_access import Bearer
 from homebase.mcp_audit import AuditLog
-from homebase.mcp_tools import McpTool, ToolContext, load_tools
+from homebase.spaces import Spaces
+from homebase.mcp_tools import CONNECTED, GENERAL, MODEL, McpTool, ToolContext, load_tools
+from homebase.mcp_tools.board import held_notifications
+from homebase.mcp_tools.github import GITHUB_INSTRUCTIONS
+from homebase.materials import Materials
 from homebase.notes import NotesStore
 from homebase.ratelimit import SlidingWindowLimiter, client_ip, configure as configure_proxies, too_many
 from homebase.secret_scan import find_secret
 
 log = logging.getLogger("homebase.mcp")
 
-NOTES_STORE = web.AppKey("mcp_notes", NotesStore)
 BOARD_STORE = web.AppKey("mcp_board", BoardStore)
 USAGE = web.AppKey("mcp_usage", AgentUsage)
 WRITE_LIMITER = web.AppKey("mcp_write_limiter", SlidingWindowLimiter)
@@ -75,8 +86,10 @@ MCP_CFG = web.AppKey("mcp_cfg", Config)
 MCP_DB = web.AppKey("mcp_db", Database)
 API_TOKENS = web.AppKey("mcp_api_tokens", ApiTokenChecker)
 APPROVALS = web.AppKey("mcp_approvals", ApprovalStore)
+MATERIALS = web.AppKey("mcp_materials", Materials)
+SPACES = web.AppKey("mcp_spaces", Spaces)
 AUTH_PATHS = frozenset({"/register", "/token", "/authorize"})
-SOCKET_PATHS = frozenset({"/mcp", "/egress/check"})
+SOCKET_PATHS = frozenset({"/mcp", "/egress/check", "/runner/handoff", "/runner/handoff/artifact", "/runner/models", "/runner/permissions"})
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "homebase-notes", "title": "homebase notes", "version": "0.1.0"}
 # The initialize instructions, one paragraph per scope; a caller gets the ones its scopes allow.
@@ -98,6 +111,8 @@ INSTRUCTIONS = (
      board_read_text()),
     (BOARD_WRITE,
      board_write_text()),
+    (GITHUB_READ,
+     GITHUB_INSTRUCTIONS),
 )
 
 
@@ -120,12 +135,22 @@ def owner_instructions(cfg: Config | None) -> str:
     return text[:OWNER_INSTRUCTIONS_MAX]
 
 
-def instructions(agent: Agent, cfg: Config | None = None, tools=()) -> str:
-    """Three layers: the core's per-scope rules, each plugin's, then the owner's own text."""
+def instructions(agent: Agent, cfg: Config | None = None, tools=(), home: bool = True) -> str:
+    """Three layers: the core's per-scope rules, each plugin's, then the owner's own text. A caller of another
+    account's (HOME false) gets the rules of TOOLS, the ones it can use, and nothing of the owner's."""
     pairs = [*INSTRUCTIONS, *plugins.active().instructions]
-    parts = [text for scope, text in pairs if scope in agent.scopes]
+    eff = effective_scopes(agent.scopes)
+    if not home:
+        eff &= effective_scopes({tool.scope for tool in tools})
+    parts = [text for scope, text in pairs if scope in eff]
     if any(tool.name == "message_bot" and tool.allows(agent) for tool in tools):
         parts.append(WAKE_GUIDANCE)
+    if not home:
+        # The owner's text is written for the owner's own agents; another account doesn't get it.
+        return "\n\n".join(parts) or (
+            f"The account {agent.account or agent.name} has no MCP tools yet. The hub's owner turns on Connect AI apps for "
+            "an account on the Access page."
+        )
     own = owner_instructions(cfg)
     if parts and own:
         parts.append("From the owner of this hub:\n" + own)
@@ -148,15 +173,38 @@ class RpcError(Exception):
 
 
 async def dispatch(
-    app: web.Application, method: str, params: dict, who: str, agent: Agent, door: str, ip: str
+    app: web.Application, method: str, params: dict, who: str, agent: Agent, door: str, ip: str, reader=None
 ) -> dict:
+    """READER: the account the caller belongs to (mcp_access.reader): it reads that account's Materials and works in
+    its space. None reads nothing."""
+    with app[SPACES].acting(reader):
+        return await _dispatch(app, method, params, who, agent, door, ip, reader)
+
+
+# What a caller of nobody's (its account is gone, or the hub has no owner yet) is told by a tool on the Board or memory.
+NO_SPACE = "This connection belongs to no account on this hub, so it has no Board or memory. Its owner can connect it again."
+
+
+async def _dispatch(app, method, params, who, agent, door, ip, reader) -> dict:
+    spaces = app[SPACES]
+    space = await asyncio.to_thread(spaces.for_caller, reader)
+    home = space is spaces.main
+    connected = frozenset() if home else await asyncio.to_thread(connections.services, app[MCP_CFG], reader)
+
+    def opens(tool: McpTool) -> bool:
+        return tool.open_to(agent, home, reader, connected)
+
     if method == "initialize":
         from homebase import bots
 
-        row = await asyncio.to_thread(bots.profile, app[MCP_DB], agent.name)
+        row = await asyncio.to_thread(bots.profile, app[MCP_DB], agent.name) if home else None
         tools = app[MCP_TOOLS].values()
         if row is None:
-            guidance = instructions(agent, app.get(MCP_CFG), tools)
+            guidance = instructions(agent, app.get(MCP_CFG), [t for t in tools if opens(t)], home)
+            if not home and space is not None and agent.scopes:  # from now on it is one of that account's bots
+                handle = await asyncio.to_thread(spaces.bot, space, agent.profile or agent.name)
+                guidance = (f"You are @{handle}, a bot of the account {reader.username} on this hub. You work on that account's "
+                            f"own notes, Board, chats and memory, and see nobody else's.\n\n{guidance}")
         else:
             shared = owner_instructions(app.get(MCP_CFG)) if row["adapter"] != "remote" else ""
             guidance = bots.context(row, agent, tools, shared)
@@ -171,10 +219,13 @@ async def dispatch(
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": [t.spec() for t in app[MCP_TOOLS].values() if t.allows(agent)]}
+        return {"tools": [t.spec() for t in app[MCP_TOOLS].values() if opens(t)]}
     if method == "tools/call":
         name = params.get("name")
         tool: McpTool | None = app[MCP_TOOLS].get(name)
+        if tool is not None and not home and tool.kind not in (GENERAL, CONNECTED, MODEL):
+            log.info("mcp tool %s by %s: refused (the hub owner's only)", name, who)
+            tool = None  # to another account it doesn't exist
         if tool is None:
             if isinstance(name, str) and any(w in name.lower() for w in ("delete", "remove", "purge")):
                 # There is no board delete tool for agents: only the owner deletes, from /board.
@@ -185,14 +236,35 @@ async def dispatch(
             raise RpcError(-32602, "arguments must be an object")
         if not tool.has_scope(agent):
             log.info("mcp tool %s by %s: refused (no %s scope)", name, who, tool.scope)
-            text = (f"{name} needs the {tool.scope} scope, which {agent.name} does not have. "
-                    f"The owner can grant it with: homebase-admin mcp-token grant {agent.name} {tool.scope}")
+            if agent.account:
+                text = (f"{name} needs the {tool.scope} scope, which the account {agent.account} has not been given. "
+                        "The hub's owner turns on Connect AI apps for an account on the Access page.")
+            else:
+                text = (f"{name} needs the {tool.scope} scope, which {agent.name} does not have. "
+                        f"The owner can grant it with: homebase-admin mcp-token grant {agent.name} {tool.scope}")
             return {"content": [{"type": "text", "text": text}], "isError": True}
         if not tool.allows(agent):
             log.info("mcp tool %s by %s: refused (not one of its agents)", name, who)
             text = f"{name} is only available to {', '.join(sorted(tool.agents))}, not {agent.name}."
             return {"content": [{"type": "text", "text": text}], "isError": True}
+        if not opens(tool):
+            log.info("mcp tool %s by %s: refused (not connected or not given)", name, who)
+            service = connections.SERVICES.get(tool.service)
+            text = (f"{name} needs your own {service} account. Connect it on the hub's Connect AI apps page." if service
+                    else f"{name} uses the hub owner's model, which this account hasn't been given.")
+            return {"content": [{"type": "text", "text": text}], "isError": True}
+        if space is None and tool.scope != NOTES_READ:
+            return {"content": [{"type": "text", "text": NO_SPACE}], "isError": True}
+        # In its own account's space a connected app is one of that account's bots, by its token's name.
+        caller = who
+        if not home and space is not None:
+            caller = "api:" + await asyncio.to_thread(spaces.bot, space, agent.profile or agent.name)
         if not tool.read_only:
+            from homebase.talk import is_owner_impersonation
+            if is_owner_impersonation(agent_name(caller)):
+                return {"content": [{"type": "text", "text": "No MCP tool may write as the hub owner."}], "isError": True}
+            if any(k in args for k in ("author", "from_owner", "sender")):
+                return {"content": [{"type": "text", "text": "author is set by the server and cannot be supplied."}], "isError": True}
             retry = app[WRITE_LIMITER].hit(who)
             if retry is not None:
                 log.warning("rate limited writes by %s", who)
@@ -200,32 +272,64 @@ async def dispatch(
         # The main log gets the tool, caller, outcome and duration only. Arguments (search
         # terms, note paths) go to the opt-in audit file, never to this log.
         started = time.monotonic()
-        ctx = ToolContext(
-            notes=app[NOTES_STORE], caller=who, board=app[BOARD_STORE], cfg=app[MCP_CFG], scopes=agent.scopes
-        )
+        held = False
+        if home and name in ("check_notifications", "receive_channel"):
+            from homebase.bot_handoffs import BotHandoffStore, HandoffConfig
+            _hstore = BotHandoffStore(app[MCP_DB], config=HandoffConfig.load_safe(app[MCP_CFG].handoff_config_file))
+            held = await asyncio.to_thread(_hstore.is_held, agent.name)
+            if held and name == "receive_channel":
+                return {"content": [{"type": "text", "text": "[]"}], "isError": False}
+        notes = ReaderNotes(app[MATERIALS], reader)
+        ctx = ToolContext(notes=notes, caller=caller, board=space, cfg=app[MCP_CFG] if home else _own_cfg(app[MCP_CFG]),
+                          scopes=agent.scopes, home=home)
+        if tool.kind == CONNECTED and not home:
+            found = await asyncio.to_thread(connections.load, app[MCP_CFG], reader, tool.service)
+            ctx = replace(ctx, credential=found.token if found else "")
         try:
             text, is_error = await asyncio.to_thread(tool.func, ctx, args)
         except Exception as exc:
             log.error("mcp tool %s by %s crashed: %s", name, who, type(exc).__name__)
             text, is_error = "The tool failed unexpectedly.", True
+        if held and not is_error:
+            text = held_notifications(text)
         elapsed_ms = (time.monotonic() - started) * 1000
         status = "error" if is_error else "ok"
         log.info("mcp tool %s by %s: %s in %.0f ms", name, who, status, elapsed_ms)
         audit = app[AUDIT]
         if audit is not None:
             await asyncio.to_thread(
-                audit.record, caller=who, door=door, ip=ip, tool=name, args=_audited(args, tool.audit_args), status=status,
+                audit.record, caller=who, door=door, ip=ip, tool=name,
+                args=_audited(args, tool.audit_args if home else ()), status=status,
                 duration_ms=elapsed_ms, results=ctx.meta.get("results"),
             )
         return {"content": [{"type": "text", "text": text}, *ctx.content], "isError": is_error}
     raise RpcError(-32601, f"Method not found: {method}")
 
 
+def _own_cfg(cfg: Config) -> Config:
+    """The settings a tool sees when it works for another account: none that describe the hub owner's own bots."""
+    return replace(cfg, handoff_config_file=None, work_root=None, agent_instructions_file=None)
+
+
+class ReaderNotes:
+    """READER's view of the notes (Materials.view), made when a tool first uses it: calls that never
+    touch notes don't pay for it, nor fail if the Materials folder can't be read."""
+
+    def __init__(self, materials: Materials, reader) -> None:
+        self._make = lambda: materials.view(reader)
+        self._view = None
+
+    def __getattr__(self, name: str):
+        if self._view is None:
+            self._view = self._make()
+        return getattr(self._view, name)
+
+
 def _audited(args: dict, keep) -> dict:
     """The arguments as the audit log records them (McpTool.audit_args)."""
     if keep is True:
         return args
-    if not keep:
+    if keep is False:
         return {}
     return {k: (v if k in keep else "[redacted]") for k, v in args.items()}
 
@@ -261,20 +365,23 @@ def request_door(request: web.Request) -> str:
     return "unknown"
 
 
-def bearer_identity(request: web.Request) -> str | None:
-    """Who a valid bearer token belongs to: 'api:<name>' for an agent token, whatever a plugin's
-    bearer resolver returns (e.g. 'oauth:<client id>'), or None."""
+def bearer_identity(request: web.Request) -> Bearer | None:
+    """Who a valid bearer token belongs to: 'api:<name>' for an agent token, or what a plugin's
+    bearer resolver returns (e.g. 'oauth:<client id>', as a string or a Bearer that also names the
+    hub account and the scopes the client asked for), or None."""
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     token = token.strip()
     if scheme.lower() != "bearer" or not token:
         return None
     name = request.app[API_TOKENS].check(token)
     if name is not None:
-        return f"api:{name}"
+        return Bearer(f"api:{name}")
     for resolve in plugins.active().bearers:
-        who = resolve(request, token)
-        if who:
-            return who
+        found = resolve(request, token)
+        if isinstance(found, Bearer):
+            return found
+        if found:
+            return Bearer(found)
     return None
 
 
@@ -292,12 +399,14 @@ def plain_unauthorized(request: web.Request) -> web.Response:
     )
 
 
-async def check_caller(request: web.Request) -> tuple[str, Agent, str, str] | web.Response:
+async def check_caller(request: web.Request) -> tuple[str, Agent, str, str, object] | web.Response:
     """Authenticate a /mcp request and check it against its agent's binding. Returns (who, agent,
-    door, ip), or the response to send instead: 401 without a valid token, 403 from outside the
-    binding (unless the agent is on honor, which allows it and logs it)."""
+    door, ip, reader), or the response to send instead: 401 without a valid token, 403 from outside
+    the binding (unless the agent is on honor, which allows it and logs it). A non-admin account's
+    AGENT is cut down to its grants. READER is the account whose Materials the caller reads."""
     db = request.app[MCP_DB]
     uid = peer_uid(request)
+    bearer = None
     if uid is not None:
         # Socket door: the kernel names the caller. Any Authorization header is ignored, so a
         # copied token can't make one Unix user pose as another agent here.
@@ -311,9 +420,10 @@ async def check_caller(request: web.Request) -> tuple[str, Agent, str, str] | we
             }, status=403)
         who, door, ip = f"unix:{name}", "socket", f"uid {uid}"
     else:
-        who = bearer_identity(request)
-        if who is None:
+        bearer = bearer_identity(request)
+        if bearer is None:
             return unauthorized(request)
+        who = bearer.who
         name, door, ip = agent_name(who), request_door(request), client_ip(request)
     agent = load_agent(db, name)
     problem = "it has no agent profile" if agent is None else agent.binding_problem(door, ip)
@@ -332,15 +442,22 @@ async def check_caller(request: web.Request) -> tuple[str, Agent, str, str] | we
                 f"homebase-admin mcp-token bind {name} DOOR [DOOR ...] [--ip IP], or allow it with "
                 f"homebase-admin mcp-token honor {name} on.",
             }, status=403)
+    # Grants are read on every request, so a change on the Access page applies to the next call.
+    found = await asyncio.to_thread(mcp_access.for_caller, db, agent, bearer)
+    if found is None:
+        log.warning("mcp request by %s refused: its hub account no longer exists", who)
+        return unauthorized(request)
+    agent, user = found
     request.app[USAGE].record(name, ip)
-    return who, agent, door, ip
+    reader = await asyncio.to_thread(mcp_access.reader, db, agent, bearer, user)
+    return mcp_access.caller_name(who, user), agent, door, ip, reader
 
 
 async def mcp_post(request: web.Request) -> web.Response:
     checked = await check_caller(request)
     if isinstance(checked, web.Response):
         return checked
-    who, agent, door, ip = checked
+    who, agent, door, ip, reader = checked
     retry = request.app[TOKEN_LIMITER].hit(who)
     if retry is not None:
         log.warning("rate limited %s on /mcp", who)
@@ -348,9 +465,10 @@ async def mcp_post(request: web.Request) -> web.Response:
     origin = request.headers.get("Origin")
     if origin and origin != request.app[MCP_CFG].mcp_public_url.rstrip("/"):
         return web.json_response({"error": "origin not allowed"}, status=403)
-    try:
-        message = await request.json()
-    except (ValueError, UnicodeDecodeError):
+    message, bad = await _read_json_object_limited(request, MCP_POST_MAX_BYTES)
+    if bad == 413:
+        return rpc_error(None, -32600, "Request body too large", status=413)
+    if bad or message is None:
         return rpc_error(None, -32700, "Parse error", status=400)
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return rpc_error(None, -32600, "Invalid request", status=400)
@@ -361,7 +479,7 @@ async def mcp_post(request: web.Request) -> web.Response:
     if not isinstance(params, dict):
         return rpc_error(message["id"], -32602, "params must be an object")
     try:
-        result = await dispatch(request.app, str(message["method"]), params, who, agent, door, ip)
+        result = await dispatch(request.app, str(message["method"]), params, who, agent, door, ip, reader)
     except RpcError as exc:
         return rpc_error(message["id"], exc.code, exc.message)
     return web.json_response({"jsonrpc": "2.0", "id": message["id"], "result": result})
@@ -375,11 +493,18 @@ async def mcp_other(request: web.Request) -> web.Response:
     return web.Response(status=405, headers={"Allow": "POST"})
 
 
+def _connected_bot_profiles(db) -> frozenset[str]:
+    with db.connect() as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_enrollments'").fetchone():
+            return frozenset()
+        return frozenset(r[0] for r in conn.execute("SELECT profile FROM bot_enrollments"))
+
+
 async def egress_check(request: web.Request) -> web.Response:
     """The download proxy asks: may AGENT reach HOST? Only the proxy's own Unix user, over the
     socket. Answers allow, pending (an approval request for the owner is filed or bumped) or denied."""
     uid, cfg = peer_uid(request), request.app[MCP_CFG]
-    if uid is None or cfg.egress_uid is None or uid != cfg.egress_uid:
+    if uid is None or uid not in cfg.allowed_egress_uids:
         return web.json_response({"error": "only the egress proxy's user may ask"}, status=403)
     try:
         body = await request.json()
@@ -387,8 +512,22 @@ async def egress_check(request: web.Request) -> web.Response:
         body = None
     if not isinstance(body, dict):
         return web.json_response({"error": "JSON object body required"}, status=400)
+    # Each proxy user may only ask about its own agents: the per-bot proxy (HOMEBASE_BOT_EGRESS_UID)
+    # only for bots connected from /bots, the existing proxy (HOMEBASE_EGRESS_UID) only for the
+    # existing profiles. The same UID configured for both keeps the old unrestricted behaviour.
     try:
-        agent, host = check_name(str(body.get("agent") or "")), str(body.get("host") or "")
+        agent = check_name(str(body.get("agent") or ""))
+    except TokenError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    bot_uid, legacy_uid = cfg.bot_egress_uid, cfg.egress_uid
+    if bot_uid is not None and bot_uid != legacy_uid:
+        connected = await asyncio.to_thread(_connected_bot_profiles, request.app[MCP_DB])
+        if uid == bot_uid and agent not in connected:
+            return web.json_response({"error": "the bot egress proxy may only ask about connected bots"}, status=403)
+        if uid == legacy_uid and agent in connected:
+            return web.json_response({"error": "the existing egress proxy may only ask about existing profiles"}, status=403)
+    try:
+        host = str(body.get("host") or "")
         file = body.get("file") is not False  # false: only check; true: a size limit was hit, file a request
         decision, approval = await asyncio.to_thread(request.app[APPROVALS].egress_check, agent, host, file)
     except (TokenError, ApprovalError) as exc:
@@ -415,12 +554,153 @@ async def _release_waits(_app: web.Application) -> None:
     longpoll.stop_all()
 
 
-def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore | None = None) -> web.Application:
+
+
+from homebase import bot_usage as _usage_limits  # size limits only
+
+# /runner/handoff carries the captured files: the patch and the commit log (each up to 512 KiB, and a
+# JSON string can escape one byte as \u00XX, 6 bytes) plus the base64 bundle (up to 1 MiB raw, 4/3 encoded).
+# Only this route reads a larger body; every other route keeps aiohttp's default 1 MiB client_max_size.
+# /mcp allows up to 4 MiB so a 512 KB board detail with heavy JSON escaping (newlines, quotes, \uXXXX) passes.
+MCP_POST_MAX_BYTES = 4 * 1024 * 1024
+
+RUNNER_HANDOFF_MAX_BYTES = (
+    6 * _usage_limits.MAX_PATCH_BYTES
+    + 6 * _usage_limits.MAX_COMMIT_LOG_BYTES
+    + 4 * ((_usage_limits.MAX_BUNDLE_BYTES + 2) // 3)
+    + 1024 * 1024  # the tick envelope, withheld reasons, and room for more than one captured worktree
+)
+
+
+async def _read_json_object_limited(request: web.Request, limit: int) -> tuple[dict | None, int]:
+    """Read a JSON object body up to limit bytes. Returns (body, 0), or (None, 413) / (None, 400)."""
+    if request.content_length is not None and request.content_length > limit:
+        return None, 413
+    body = bytearray()
+    while True:
+        chunk = await request.content.readany()
+        if not chunk:
+            break
+        body.extend(chunk)
+        if len(body) > limit:
+            return None, 413
+    try:
+        data = json.loads(bytes(body).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None, 400
+    if not isinstance(data, dict):
+        return None, 400
+    return data, 0
+
+
+async def runner_handoff(request: web.Request) -> web.Response:
+    """Local Unix-socket-only tick called by bot_runner.py (authenticated by SO_PEERCRED uid)."""
+    from homebase.bot_handoffs import BotHandoffStore, HandoffConfig, run_handoff_tick
+
+    uid = peer_uid(request)
+    if uid is None:
+        raise web.HTTPForbidden(text="socket only")
+    bot = await asyncio.to_thread(uid_agent, request.app[MCP_DB], uid)
+    if bot is None:
+        raise web.HTTPForbidden(text="unknown uid")
+    body, bad = await _read_json_object_limited(request, RUNNER_HANDOFF_MAX_BYTES)
+    if bad:
+        # One line, never the request content.
+        log.warning("runner handoff from %s rejected: %s", bot,
+                    "body too large" if bad == 413 else "body is not a JSON object")
+        return web.json_response(
+            {"error": "request body too large" if bad == 413 else "request body is not a JSON object"},
+            status=bad,
+        )
+
+    cfg = request.app[MCP_CFG]
+    db = request.app[MCP_DB]
+    board = request.app[BOARD_STORE]
+    store = BotHandoffStore(db, config=HandoffConfig.load_safe(cfg.handoff_config_file), work_root=cfg.work_root)
+    answer = await asyncio.to_thread(run_handoff_tick, store, board, cfg.owner_handle, bot, body)
+    if answer.get("switch_now"):
+        # The restart ends the runner that is asking, so it happens after this answer.
+        from homebase import bots_web
+        from homebase.jobs import Jobs
+
+        Jobs(board, cfg, holds=store).switch_model(answer.pop("switch_now"), lambda *want: bots_web.switch_managed(db, cfg, *want))
+    return web.json_response(answer)
+
+
+async def runner_models(request: web.Request) -> web.Response:
+    """A managed bot's runner reports its own CLI model list. Socket uid only."""
+    from homebase import bots
+
+    uid = peer_uid(request)
+    if uid is None:
+        raise web.HTTPForbidden(text="socket only")
+    bot = await asyncio.to_thread(uid_agent, request.app[MCP_DB], uid)
+    if bot is None:
+        raise web.HTTPForbidden(text="unknown uid")
+    body, bad = await _read_json_object_limited(request, 32 * 1024)
+    if bad:
+        return web.json_response({"error": "request body is not a JSON object"}, status=bad)
+    try:
+        await asyncio.to_thread(bots.save_runner_model_list, request.app[MCP_DB], bot, body)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"ok": True})
+
+
+async def runner_permissions(request: web.Request) -> web.Response:
+    """A managed bot's runner asks, at its start, what to do with its permission settings. Socket uid only."""
+    from homebase import bot_permissions
+
+    uid = peer_uid(request)
+    if uid is None:
+        raise web.HTTPForbidden(text="socket only")
+    bot = await asyncio.to_thread(uid_agent, request.app[MCP_DB], uid)
+    if bot is None:
+        raise web.HTTPForbidden(text="unknown uid")
+    body, bad = await _read_json_object_limited(request, 4 * 1024)
+    if bad:
+        return web.json_response({"error": "request body is not a JSON object"}, status=bad)
+    try:
+        return web.json_response(await asyncio.to_thread(bot_permissions.runner, request.app[MCP_DB], bot, body))
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+
+async def runner_handoff_artifact(request: web.Request) -> web.Response:
+    """Local Unix-socket-only download of raw patch/bundle for runner to write as workspace files."""
+    from homebase.bot_handoffs import BotHandoffStore, HandoffConfig
+
+    uid = peer_uid(request)
+    if uid is None:
+        raise web.HTTPForbidden(text="socket only")
+    bot = await asyncio.to_thread(uid_agent, request.app[MCP_DB], uid)
+    if bot is None:
+        raise web.HTTPForbidden(text="unknown uid")
+    try:
+        body = await request.json()
+        hid = int(body.get("id", 0))
+    except Exception:
+        return web.json_response({"error": "invalid id"}, status=400)
+    cfg = request.app[MCP_CFG]
+    store = BotHandoffStore(request.app[MCP_DB], config=HandoffConfig.load_safe(cfg.handoff_config_file))
+    bot = await asyncio.to_thread(store.canonical_bot, bot)
+    art = await asyncio.to_thread(store.get_artifact, hid, bot)
+    if not art:
+        return web.json_response({"error": "not found"}, status=404)
+    return web.json_response(art)
+
+
+def make_mcp_app(
+    cfg: Config, db: Database, notes: NotesStore, board: BoardStore | None = None, materials: Materials | None = None,
+    spaces: Spaces | None = None,
+) -> web.Application:
     if not cfg.mcp_enabled:
         raise ValueError("The MCP server is off; set HOMEBASE_MCP=1 to turn it on")
     from homebase import board as board_mod
+    from homebase.mcp_tools import github
 
     board_mod.set_owner(cfg.owner_handle)
+    github.capture_token_from_env()
     registry = plugins.load(cfg.plugins, activate=True)
     configure_proxies(cfg.trusted_proxies)
     public_host = urlparse(cfg.mcp_public_url).netloc.lower() if cfg.mcp_public_url else ""
@@ -477,8 +757,9 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
     app[MCP_DB] = db
     app[API_TOKENS] = ApiTokenChecker(db)
     app[APPROVALS] = ApprovalStore(db)
-    app[NOTES_STORE] = notes
+    app[MATERIALS] = materials or Materials(db, notes, cfg.materials_quota_mb)
     app[BOARD_STORE] = board or BoardStore(db)
+    app[SPACES] = spaces or Spaces(cfg, db, app[BOARD_STORE])
     app[USAGE] = AgentUsage(db)
     app[WRITE_LIMITER] = SlidingWindowLimiter(cfg.board_rate_posts_per_min)
     app[MCP_CFG] = cfg
@@ -496,6 +777,10 @@ def make_mcp_app(cfg: Config, db: Database, notes: NotesStore, board: BoardStore
             web.get("/mcp", mcp_other),
             web.delete("/mcp", mcp_other),
             web.post("/egress/check", egress_check),
+            web.post("/runner/handoff", runner_handoff),
+            web.post("/runner/handoff/artifact", runner_handoff_artifact),
+            web.post("/runner/models", runner_models),
+            web.post("/runner/permissions", runner_permissions),
         ]
     )
     for add in registry.mcp_routes:

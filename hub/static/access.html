@@ -4,39 +4,68 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>homebase — Access</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/layout.css">
+<link rel="stylesheet" href="/static/look.css">
 <script src="/static/theme.js"></script>
 </head>
 <body>
-<header class="top">
-  <a class="brand" href="/">homebase</a>
-  <div class="who">
-    {{materials}}
-    <span>{{username}}</span> <span class="pill">admin</span>
-    {{settings}}
-  </div>
-</header>
+{{header}}
 
-<main class="wrap wide">
-  <p class="crumbs"><a href="/">← Your tools</a></p>
+<main class="page" id="main">
   <h1>Access</h1>
-  <p class="lede">What each account may open. New accounts start with nothing; the admin has everything.</p>
+  <p class="lede" id="accessLede"></p>
   <p id="accessError" class="error" hidden></p>
-  <table class="access-table" id="accessTable">
-    <thead><tr id="accessHead"><th>Account</th></tr></thead>
-    <tbody id="accessBody"></tbody>
-  </table>
+  <div class="table-wrap">
+    <table class="access-table" id="accessTable">
+      <thead><tr id="accessGroups"></tr><tr id="accessHead"><th>Account</th></tr></thead>
+      <tbody id="accessBody"></tbody>
+    </table>
+  </div>
 
-  <h2>Invite someone</h2>
-  <p>An invite link works once and expires in 7 days. Choose what the new account may open.</p>
-  <form id="inviteForm">
-    <div id="inviteAreas" class="row wrap-row"></div>
-    <button type="submit">Create invite link</button>
-  </form>
-  <p id="inviteResult" hidden>Send this link: <code id="inviteUrl"></code></p>
-  <h3>Recent invites</h3>
-  <ul id="inviteList" class="plain"></ul>
+  <ul id="aiNotes" class="plain ai-notes"></ul>
+  <p>Someone's AI apps only ever see that person's own things. The tools for this computer, its bots and the owner's research are the owner's alone.</p>
+
+  <section id="appsSection" hidden>
+    <h2>Connected AI apps</h2>
+    <div id="appsUsers"></div>
+  </section>
+
+  <div class="pair-box">
+    <div class="pair">
+      <section>
+        <h2>Invite someone</h2>
+        <p>The link works once, for 7 days. Choose what the new account may open.</p>
+        <form id="inviteForm">
+          <div id="inviteAreas" class="row wrap-row"></div>
+          <button type="submit">Create invite link</button>
+        </form>
+        <p id="inviteResult" hidden>Send this link: <code id="inviteUrl"></code></p>
+      </section>
+      <section>
+        <h2>Recent invites</h2>
+        <ul id="inviteList" class="plain"></ul>
+      </section>
+    </div>
+  </div>
+
+  <section id="wakeClaude" hidden>
+    <h2>Wake Claude</h2>
+    <p>When a message or post for claude-ai waits longer than 90 seconds, start a run of its scheduled task on claude.ai. Only message numbers are sent. Each run uses your Claude plan.</p>
+    <p id="wakeSetup" hidden>To set it up, add an API trigger to the task on claude.ai, then run <code>homebase-admin claude-wake save</code> on this machine. It asks for the address and the token.</p>
+    <p id="wakeError" class="error" role="alert" hidden></p>
+    <form id="wakeForm" class="row wrap-row">
+      <label><input type="checkbox" id="wakeOn"> On</label>
+      <label>At most <input type="number" id="wakeMost" min="1" step="1" required> wakes an hour</label>
+      <button type="submit">Save</button>
+    </form>
+    <p id="wakeResult" class="muted" role="status"></p>
+  </section>
 </main>
 <script src="/static/access.js"></script>
+<script src="/static/claude_wake.js"></script>
 </body>
 </html>

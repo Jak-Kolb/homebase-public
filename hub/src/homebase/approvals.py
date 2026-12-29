@@ -1,6 +1,6 @@
 """the owner's approvals inbox: requests that only the admin can grant.
 
-Two kinds of request arrive here from callers that can't approve anything themselves:
+Three kinds of request arrive here from callers that can't approve anything themselves:
 - oauth: a claude.ai connector asking to connect (oauth.py). The connect page names the
   request number; the owner approves it on /approvals (or with homebase-admin approvals), then
   presses Continue on the connect page.
@@ -8,6 +8,12 @@ Two kinds of request arrive here from callers that can't approve anything themse
   allowlist (any site may be read; a large download or upload needs approval). The proxy
   asks with POST /egress/check on the socket door (mcp_server.py). the owner allows the site for an
   hour, a day, or always, for that agent or for every agent; then it has no limit.
+- request: an agent asking the owner for permission, a decision, or to run something for it
+  (the MCP tool request_approval, mcp_tools/approvals.py). It carries a title, a reason and an
+  optional command for the owner to read. Approving or denying only records the answer (and an
+  optional note) for the agent to read with check_approval: nothing is ever executed from a request,
+  and the agent can't decide it. To have a command actually run on approval, an agent with a Unix
+  user uses approverd's `propose` instead (those show on the same page as proposals).
 
 Deciding needs an admin web session (server.py) or the admin CLI, which only the owner can run.
 Requests are deduplicated by key, so a retrying agent bumps one request instead of
@@ -16,14 +22,19 @@ filling the inbox.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import asdict, dataclass
 from datetime import timedelta
 
 from homebase.auth import iso, now, parse_iso
 from homebase.db import Database
+from homebase.secret_scan import find_secret
 
-KINDS = ("oauth", "egress")
+KINDS = ("oauth", "egress", "request")
+MAX_PENDING_REQUESTS = 5  # per agent, so a retrying or runaway agent cannot fill the inbox
+TITLE_CHARS, REASON_CHARS, COMMAND_CHARS, ANSWER_CHARS = 120, 2000, 2000, 500
 DURATIONS = {"hour": timedelta(hours=1), "day": timedelta(days=1), "always": None}
 DENY_HOLD = timedelta(days=1)  # a denied site stays denied this long before the agent can ask again
 HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
@@ -46,7 +57,8 @@ class Approval:
     asks: int
     decided_at: str | None
     decided_by: str | None
-    note: str | None  # what was granted, e.g. "for a day, every agent"
+    note: str | None  # what was granted, e.g. "for a day, every agent"; for a request, the owner's reply
+    detail: str | None = None  # a request's JSON {"reason", "command"}; shown on the Approvals page only
 
     def public(self) -> dict:
         return asdict(self)
@@ -98,6 +110,56 @@ class ApprovalStore:
             return conn.execute(
                 "UPDATE approvals SET status = 'used' WHERE id = ? AND status = 'approved'", (approval_id,)
             ).rowcount == 1
+
+    def request(self, requester: str, title: str, reason: str = "", command: str = "") -> tuple[Approval, bool]:
+        """File a request for the owner (kind request) and return (approval, created). The same agent asking
+        the same title and command again bumps the pending one (created False); one the owner already
+        answered is returned as it is, so ask again with a new title when the situation is new.
+        Nothing here runs the command: it is text for the owner to read."""
+        title = " ".join(str(title or "").split())
+        reason, command = str(reason or "").strip(), str(command or "").strip()
+        if not title:
+            raise ApprovalError("title is required: say in one line what you need.")
+        if len(title) > TITLE_CHARS:
+            raise ApprovalError(f"title is over {TITLE_CHARS} characters.")
+        if len(reason) > REASON_CHARS or len(command) > COMMAND_CHARS:
+            raise ApprovalError(f"reason and command are each limited to {REASON_CHARS} characters.")
+        if find_secret(title, reason, command):
+            raise ApprovalError("This request looks like it contains a credential. Remove it: credentials never go in a request.")
+        key = "request:" + requester + ":" + hashlib.sha256(f"{title}\n{command}".encode()).hexdigest()[:16]
+        stamp = iso(now())
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM approvals WHERE key = ?", (key,)).fetchone()
+            if row is not None:
+                if row["status"] == "pending":
+                    conn.execute("UPDATE approvals SET asks = asks + 1, last_asked_at = ? WHERE key = ?", (stamp, key))
+                return _approval(conn.execute("SELECT * FROM approvals WHERE key = ?", (key,)).fetchone()), False
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM approvals WHERE kind = 'request' AND status = 'pending' AND requester = ?",
+                (requester,),
+            ).fetchone()[0]
+            if pending >= MAX_PENDING_REQUESTS:
+                raise ApprovalError(
+                    f"You already have {pending} requests waiting for the owner. Wait for an answer (check_approval) "
+                    "before filing more."
+                )
+            conn.execute(
+                "INSERT INTO approvals (kind, key, subject, requester, created_at, last_asked_at, detail)"
+                " VALUES ('request', ?, ?, ?, ?, ?, ?)",
+                (key, title, requester[:64], stamp, stamp, json.dumps({"reason": reason, "command": command})),
+            )
+            return _approval(conn.execute("SELECT * FROM approvals WHERE key = ?", (key,)).fetchone()), True
+
+    def request_status(self, requester: str, approval_id: int) -> Approval:
+        """One request, but only to the agent that filed it."""
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM approvals WHERE id = ? AND kind = 'request' AND requester = ?",
+                (int(approval_id), requester),
+            ).fetchone()
+        if row is None:
+            raise ApprovalError(f"You have no approval request #{approval_id}.")
+        return _approval(row)
 
     def egress_check(self, agent: str, host: str, file: bool = True) -> tuple[str, int | None]:
         """Is HOST approved for AGENT without limits? ("allow", None) under an unexpired rule.
@@ -156,10 +218,13 @@ class ApprovalStore:
         return _approval(row)
 
     def decide(
-        self, approval_id: int, decision: str, *, duration: str = "day", everyone: bool = False, by: str = "owner"
+        self, approval_id: int, decision: str, *, duration: str = "day", everyone: bool = False, by: str = "owner",
+        note: str | None = None,
     ) -> Approval:
         """Approve or deny a pending request. For a site (egress), duration is hour, day or
-        always, and everyone=True opens it to every agent instead of only the one that asked."""
+        always, and everyone=True opens it to every agent instead of only the one that asked. For a
+        request, note is the owner's reply to the agent. Only the owner's web session or the admin CLI
+        reaches this method; there is no agent-facing way to decide anything."""
         if decision not in ("approve", "deny"):
             raise ApprovalError("decision must be approve or deny.")
         ts = now()
@@ -170,7 +235,9 @@ class ApprovalStore:
                 raise ApprovalError(f"No approval request #{approval_id}.")
             if row["status"] != "pending":
                 raise ApprovalError(f"Request #{approval_id} is already {row['status']}.")
-            note = None
+            reply, note = note, None
+            if row["kind"] == "request":
+                note = " ".join(str(reply or "").split())[:ANSWER_CHARS] or None
             if decision == "approve" and row["kind"] == "egress":
                 if duration not in DURATIONS:
                     raise ApprovalError(f"duration must be one of: {', '.join(DURATIONS)}.")

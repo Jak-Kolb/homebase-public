@@ -245,6 +245,14 @@ class HandoffStore:
              waiting_on_jak: list[str] | None = None) -> dict:
         """Create (revision 0) or change a handoff. Changing the summary, title, state or waiting_on_jak needs
         the current revision; an append alone doesn't. The old summary goes into the archive."""
+        with self.db.transaction() as conn:
+            return self.save_in_tx(conn, name, who, revision=revision, summary=summary, append=append,
+                                   title=title, state=state, waiting_on_jak=waiting_on_jak)
+
+    def save_in_tx(self, conn, name: str, who: str, *, revision: int | None = None, summary: str | None = None,
+                   append: str | None = None, title: str | None = None, state: str | None = None,
+                   waiting_on_jak: list[str] | None = None) -> dict:
+        """Same as save(), running on the caller's existing write transaction."""
         check_name(name)
         if revision is not None and (type(revision) is not int or revision < 0):
             raise HandoffError("revision must be the whole number get_handoff returned (0 to create).")
@@ -261,60 +269,59 @@ class HandoffStore:
         if not changes and append is None:
             raise HandoffError("Nothing to save: give a summary, an append, a title, a state or waiting_on_jak.")
         stamp = iso(now())
-        with self.db.transaction() as conn:
-            handoff = self._row(conn, name)
-            if handoff is None:
-                if revision != 0:
-                    raise HandoffError(f"There is no handoff named {name}. To create it, pass revision 0 and a "
-                                       "summary.")
-                if not summary:
-                    raise HandoffError("A new handoff needs a summary.")
-                if (state or "open") == "open":
-                    _room_to_open(conn)
-                # A name used before continues its revision and seq numbers, so a revision or seq read from the
-                # deleted handoff can never match this one (an old rewrite can't cut the new entries).
-                old = conn.execute("SELECT revision, last_seq FROM handoff_retired WHERE name = ?", (name,)).fetchone()
-                rev, last = (old["revision"] + 1, old["last_seq"]) if old else (1, 0)
-                hid = conn.execute(
-                    "INSERT INTO handoffs (name, title, summary, revision, created_by, updated_by, state, "
-                    "waiting_on_jak, last_seq, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (name, title or name, summary, rev, who, who, state or "open", json.dumps(waiting_on_jak or []),
-                     last, stamp, stamp)).lastrowid
-                conn.execute("DELETE FROM handoff_retired WHERE name = ?", (name,))
-                seq = self._append(conn, hid, last, who, "archive", append, stamp) if append else None
-                return {"name": name, "revision": rev, "created": True, "appended_seq": seq,
-                        "archive_bytes": size(append or "")}
-            if revision == 0:
-                raise HandoffError(f"A handoff named {name} already exists (revision {handoff.revision}).")
-            if (changes or revision is not None) and revision != handoff.revision:
-                raise StaleRevision(f"{name} is at revision {handoff.revision}, not {revision}: someone saved in "
-                                    "between. Read it again with get_handoff, merge, and save with the new revision.")
-            if state == "open" and handoff.state != "open":
+        handoff = self._row(conn, name)
+        if handoff is None:
+            if revision != 0:
+                raise HandoffError(f"There is no handoff named {name}. To create it, pass revision 0 and a "
+                                   "summary.")
+            if not summary:
+                raise HandoffError("A new handoff needs a summary.")
+            if (state or "open") == "open":
                 _room_to_open(conn)
-            adding = []
-            if summary is not None and summary != handoff.summary:
-                adding.append(("summary", handoff.summary))
-            if append:
-                adding.append(("archive", append))
-            new_bytes = handoff.archive_bytes + sum(size(body) for _, body in adding)
-            if new_bytes > ARCHIVE_CAP:
-                raise HandoffError(
-                    f"The archive of {name} would be {new_bytes:,} bytes, over its {ARCHIVE_CAP:,}-byte cap "
-                    f"({tokens(ARCHIVE_CAP)}). Shrink it to about {SHRINK_TARGET:,} bytes ({tokens(SHRINK_TARGET)}) "
-                    "with rewrite_archive, then save again. Nothing was saved.")
-            last = conn.execute("SELECT last_seq FROM handoffs WHERE id = ?", (handoff.id,)).fetchone()[0]
-            seq = None
-            for kind, body in adding:
-                last = seq = self._append(conn, handoff.id, last, who, kind, body, stamp)
-            conn.execute(
-                "UPDATE handoffs SET summary = ?, title = ?, state = ?, waiting_on_jak = ?, revision = revision + 1, "
-                "updated_by = ?, updated_at = ? WHERE id = ?",
-                (summary if summary is not None else handoff.summary, title if title is not None else handoff.title,
-                 state or handoff.state,
-                 json.dumps(waiting_on_jak if waiting_on_jak is not None else handoff.waiting_on_jak),
-                 who, stamp, handoff.id))
-            return {"name": name, "revision": handoff.revision + 1, "created": False,
-                    "appended_seq": seq if append else None, "archive_bytes": new_bytes}
+            # A name used before continues its revision and seq numbers, so a revision or seq read from the
+            # deleted handoff can never match this one (an old rewrite can't cut the new entries).
+            old = conn.execute("SELECT revision, last_seq FROM handoff_retired WHERE name = ?", (name,)).fetchone()
+            rev, last = (old["revision"] + 1, old["last_seq"]) if old else (1, 0)
+            hid = conn.execute(
+                "INSERT INTO handoffs (name, title, summary, revision, created_by, updated_by, state, "
+                "waiting_on_jak, last_seq, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, title or name, summary, rev, who, who, state or "open", json.dumps(waiting_on_jak or []),
+                 last, stamp, stamp)).lastrowid
+            conn.execute("DELETE FROM handoff_retired WHERE name = ?", (name,))
+            seq = self._append(conn, hid, last, who, "archive", append, stamp) if append else None
+            return {"name": name, "revision": rev, "created": True, "appended_seq": seq,
+                    "archive_bytes": size(append or "")}
+        if revision == 0:
+            raise HandoffError(f"A handoff named {name} already exists (revision {handoff.revision}).")
+        if (changes or revision is not None) and revision != handoff.revision:
+            raise StaleRevision(f"{name} is at revision {handoff.revision}, not {revision}: someone saved in "
+                                "between. Read it again with get_handoff, merge, and save with the new revision.")
+        if state == "open" and handoff.state != "open":
+            _room_to_open(conn)
+        adding = []
+        if summary is not None and summary != handoff.summary:
+            adding.append(("summary", handoff.summary))
+        if append:
+            adding.append(("archive", append))
+        new_bytes = handoff.archive_bytes + sum(size(body) for _, body in adding)
+        if new_bytes > ARCHIVE_CAP:
+            raise HandoffError(
+                f"The archive of {name} would be {new_bytes:,} bytes, over its {ARCHIVE_CAP:,}-byte cap "
+                f"({tokens(ARCHIVE_CAP)}). Shrink it to about {SHRINK_TARGET:,} bytes ({tokens(SHRINK_TARGET)}) "
+                "with rewrite_archive, then save again. Nothing was saved.")
+        last = conn.execute("SELECT last_seq FROM handoffs WHERE id = ?", (handoff.id,)).fetchone()[0]
+        seq = None
+        for kind, body in adding:
+            last = seq = self._append(conn, handoff.id, last, who, kind, body, stamp)
+        conn.execute(
+            "UPDATE handoffs SET summary = ?, title = ?, state = ?, waiting_on_jak = ?, revision = revision + 1, "
+            "updated_by = ?, updated_at = ? WHERE id = ?",
+            (summary if summary is not None else handoff.summary, title if title is not None else handoff.title,
+             state or handoff.state,
+             json.dumps(waiting_on_jak if waiting_on_jak is not None else handoff.waiting_on_jak),
+             who, stamp, handoff.id))
+        return {"name": name, "revision": handoff.revision + 1, "created": False,
+                "appended_seq": seq if append else None, "archive_bytes": new_bytes}
 
     def _append(self, conn, hid: int, last: int, who: str, kind: str, body: str, stamp: str) -> int:
         seq = last + 1

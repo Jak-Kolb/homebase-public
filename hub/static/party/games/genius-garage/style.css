@@ -1,0 +1,193 @@
+/* A late-night TV shopping channel: spinning rays, shouting type, a ticker that never stops. */
+.tv .g-genius-garage .studio{position:absolute;inset:0;overflow:hidden;background:#1a2be0;color:#fff}
+.tv .g-genius-garage .rays{position:absolute;left:50%;top:46%;width:140rem;height:140rem;margin:-70rem;background:repeating-conic-gradient(#2036ff 0 9deg,#1423b8 9deg 18deg);animation:tm-spin 90s linear infinite}
+.tv .g-genius-garage .pitch .rays{background:repeating-conic-gradient(#ff3d8b 0 9deg,#e31f6f 9deg 18deg)}
+.tv .g-genius-garage .fund .rays,.tv .g-genius-garage .results .rays{background:repeating-conic-gradient(#12a150 0 9deg,#0c8240 9deg 18deg)}
+@keyframes tm-spin{to{transform:rotate(360deg)}}
+.tv .g-genius-garage .stage{position:absolute;inset:0 0 6rem;padding:3rem 4rem 2rem;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:1.8rem}
+.tv .g-genius-garage :is(h1,h2){margin:0;font-weight:900;font-style:italic;line-height:1;letter-spacing:-.02em}
+.tv .g-genius-garage h1{font-size:6.4rem;color:#ffe600;text-shadow:.35rem .35rem 0 #0b0b2b;overflow-wrap:anywhere;text-wrap:balance}
+.tv .g-genius-garage .head{text-align:center;max-width:78rem}
+.tv .g-genius-garage .head p{margin:1rem 0 0;font-size:2.4rem;line-height:1.2;font-weight:600}
+/* ticker */
+.tv .g-genius-garage .tick{position:absolute;left:0;right:0;bottom:0;height:5rem;box-sizing:border-box;padding-right:23rem;background:#0b0b2b;display:flex;align-items:center;gap:1.6rem;font-size:2.1rem;font-weight:700}
+.tv .g-genius-garage .tick>b{align-self:stretch;display:grid;place-items:center;background:#ff2d3f;padding:0 2rem;font-style:italic;font-weight:900}
+.tv .g-genius-garage .tick strong{font-size:3.2rem;color:#ffe600;font-variant-numeric:tabular-nums}
+.tv .g-genius-garage .tick em{margin-left:auto;font-style:normal;color:#c9ceff}
+/* ads while everyone is busy */
+.tv .g-genius-garage .ads{position:relative;flex:1;width:62rem;min-height:0;background:#ffe600;color:#0b0b2b;transform:rotate(-1.5deg);box-shadow:1rem 1rem 0 #0b0b2b}
+.tv .g-genius-garage .adtag{position:absolute;left:-1rem;top:-1.3rem;z-index:1;background:#ff2d3f;color:#fff;font-size:1.8rem;font-weight:800;padding:.4rem 1.2rem}
+.tv .g-genius-garage .ad{position:absolute;inset:0;padding:2rem 3rem;display:grid;grid-template-columns:16rem 1fr;grid-template-rows:1fr 1fr;column-gap:2rem;align-items:center;visibility:hidden}
+.tv .g-genius-garage .ad.on{visibility:visible;animation:tm-ad .5s ease-out both}
+.tv .g-genius-garage .ad span{grid-row:1/3;font-size:13rem;line-height:1;text-align:center}
+.tv .g-genius-garage .ad b{align-self:end;font-size:4.6rem;line-height:1;font-weight:900;font-style:italic}
+.tv .g-genius-garage .ad p{align-self:start;margin:1rem 0 0;font-size:2.5rem;line-height:1.2;font-weight:600}
+@keyframes tm-ad{from{opacity:0;transform:translateX(4rem)}}
+.tv .g-genius-garage .crew{display:flex;flex-wrap:wrap;justify-content:center;gap:.8rem 1rem}
+.tv .g-genius-garage .m{display:flex;align-items:center;gap:.7rem;background:#0b0b2b;border-radius:.6rem;padding:.5rem 1.1rem .5rem .6rem;font-size:1.8rem}
+.tv .g-genius-garage .m.ok{background:#fff;color:#0b0b2b}
+.tv .g-genius-garage .m.off{opacity:.5}
+.tv .g-genius-garage .m i{font-style:normal;font-weight:900;min-width:1.4rem;text-align:center}
+.tv .g-genius-garage .face{display:inline-grid;place-items:center;width:1.7em;height:1.7em;border-radius:50%;background:var(--c);flex:none}
+/* the pitch */
+.tv .g-genius-garage .seller{align-self:flex-start;display:flex;align-items:center;gap:1.1rem;font-size:2.2rem;background:#0b0b2b;padding:.7rem 1.8rem .7rem .8rem;transform:skewX(-8deg)}
+.tv .g-genius-garage .seller>*{transform:skewX(8deg)}
+.tv .g-genius-garage .seller i{font-style:normal;color:#ffb8d6;font-size:1.8rem}
+.tv .g-genius-garage .ask,.tv .g-genius-garage .intro{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3rem;text-align:center;max-width:86rem;padding-bottom:3rem}
+.tv .g-genius-garage .ask h2,.tv .g-genius-garage .intro h2{font-size:4rem}
+.tv .g-genius-garage .prob{margin:0;font-size:5.8rem;line-height:1.15;font-weight:800;background:#fff;color:#0b0b2b;padding:2.4rem 3.4rem;transform:rotate(-1deg);box-shadow:1rem 1rem 0 #0b0b2b}
+.tv .g-genius-garage .prob mark{background:#ffe600;color:inherit;padding:0 .8rem}
+.tv .g-genius-garage .intro h1{font-size:9.4rem;animation:tm-slam .5s both cubic-bezier(.2,1.6,.5,1)}
+@keyframes tm-slam{from{transform:scale(2.4) rotate(-8deg);opacity:0}to{transform:rotate(-2deg)}}
+.tv .g-genius-garage .show{flex:1;min-height:0;width:100%;display:grid;grid-template-columns:42rem minmax(0,1fr);gap:4rem;align-items:center}
+.tv .g-genius-garage .card{background:#fff;padding:1rem;box-shadow:1rem 1rem 0 #0b0b2b;display:grid;place-items:center;overflow:hidden}
+.tv .g-genius-garage .show .card{height:36rem;transform:rotate(-2deg);animation:tm-slam2 .45s both ease-out;padding:.8rem}
+@keyframes tm-slam2{from{transform:translateY(-6rem) rotate(6deg);opacity:0}to{transform:rotate(-2deg)}}
+.tv .g-genius-garage .card canvas{max-width:100%;max-height:100%;min-height:0;display:block}
+.tv .g-genius-garage .show .card canvas{height:34rem;width:100%;object-fit:contain}
+.tv .g-genius-garage .nopic{font-size:14rem}
+.tv .g-genius-garage .say{display:flex;flex-direction:column;align-items:flex-start;gap:2rem;min-width:0}
+.tv .g-genius-garage .say h1{font-size:6rem}
+.tv .g-genius-garage .say h2{font-size:5.4rem;color:#ffe600;text-shadow:.3rem .3rem 0 #0b0b2b}
+.tv .g-genius-garage .slogan{margin:0;font-size:3rem;line-height:1.2;font-weight:700}
+.tv .g-genius-garage .burst{width:19rem;height:19rem;align-self:flex-end;margin:-1rem 2rem 0 0;display:grid;place-items:center;text-align:center;color:#0b0b2b;background:#ffe600;clip-path:polygon(50% 0,60% 12%,75% 6%,79% 21%,94% 25%,88% 40%,100% 50%,88% 60%,94% 75%,79% 79%,75% 94%,60% 88%,50% 100%,40% 88%,25% 94%,21% 79%,6% 75%,12% 60%,0 50%,12% 40%,6% 25%,21% 21%,25% 6%,40% 12%);animation:tm-pulse .9s infinite alternate ease-in-out}
+.tv .g-genius-garage .burst span{width:12.4rem;font-size:2.3rem;line-height:1.1;font-weight:900}
+@keyframes tm-pulse{from{transform:rotate(-8deg) scale(.96)}to{transform:rotate(4deg) scale(1.05)}}
+.tv .g-genius-garage .bonus{font-size:5rem;line-height:1.08;font-weight:900;background:#ffe600;color:#0b0b2b;padding:1.4rem 2.2rem;transform:rotate(1.5deg);box-shadow:.8rem .8rem 0 #0b0b2b;overflow-wrap:anywhere}
+.tv .g-genius-garage .fly{position:absolute;bottom:0;font-size:3.4rem;animation:tm-fly 1.8s ease-out both;pointer-events:none}
+@keyframes tm-fly{to{transform:translateY(-34rem) rotate(20deg);opacity:0}}
+/* investing and results */
+.tv .g-genius-garage .shelf{flex:1;min-height:0;width:100%;display:flex;flex-wrap:wrap;justify-content:center;align-content:center;gap:1.2rem 1.6rem}
+.tv .g-genius-garage .good{width:min(24rem,calc(90rem / var(--n) - 1.7rem));text-align:center}
+.tv .g-genius-garage .good .card{box-sizing:border-box;height:17rem;padding:.4rem;box-shadow:.5rem .5rem 0 #0b0b2b}
+.tv .g-genius-garage .good .card canvas{height:16.2rem;width:100%;object-fit:contain}
+.tv .g-genius-garage .good .nopic{font-size:7rem}
+.tv .g-genius-garage .good b{display:block;margin-top:.9rem;font-size:2rem;line-height:1.05}
+.tv .g-genius-garage .good i{font-style:normal;font-size:1.7rem;color:#d9ffe6}
+.tv .g-genius-garage .fund .stage{gap:1.2rem;padding-top:2.2rem}
+.tv .g-genius-garage .results .head h1{font-size:5.4rem}
+.tv .g-genius-garage .board{flex:1;min-height:0;width:100%;display:flex;flex-direction:column;justify-content:center;gap:.6rem;--h:min(7.4rem,calc(33rem / var(--n) - .6rem))}
+.tv .g-genius-garage .row{height:var(--h);display:grid;grid-template-columns:calc(var(--h) * 1.3) 38rem minmax(0,1fr) 9rem 17rem;gap:1.4rem;align-items:center;animation:tm-in .4s both;animation-delay:calc(var(--i) * .18s)}
+@keyframes tm-in{from{transform:translateX(-4rem);opacity:0}}
+.tv .g-genius-garage .thumb{height:var(--h);background:#fff;overflow:hidden;display:grid;place-items:center}
+.tv .g-genius-garage .thumb canvas{width:100%;height:var(--h);object-fit:contain}
+.tv .g-genius-garage .thumb .nopic{font-size:calc(var(--h) * .7);line-height:1}
+.tv .g-genius-garage .nm b{font-size:min(2.4rem,calc(var(--h) * .52));line-height:1.05;margin-right:.9rem}
+.tv .g-genius-garage .nm i{font-style:normal;font-size:1.6rem;color:#d9ffe6}
+.tv .g-genius-garage .bar{height:62%;background:#0b0b2b55}
+.tv .g-genius-garage .bar span{display:block;height:100%;width:var(--w);background:#fff;animation:tm-grow 1.4s .4s both cubic-bezier(.2,.8,.2,1)}
+.tv .g-genius-garage .yes .bar span{background:#ffe600}
+@keyframes tm-grow{from{width:0}}
+.tv .g-genius-garage .cash{font-size:2.8rem;font-weight:900;text-align:right;font-variant-numeric:tabular-nums}
+.tv .g-genius-garage .stamp{justify-self:start;font-size:1.8rem;font-weight:900;white-space:nowrap}
+.tv .g-genius-garage .yes .stamp{background:#ff2d3f;padding:.3rem 1rem;transform:rotate(-3deg)}
+/* phones */
+.phone .g-genius-garage{background:repeating-conic-gradient(from 0deg at 50% 38%,#2036ff 0 9deg,#1a2be0 9deg 18deg);color:#fff}
+.phone .g-genius-garage .tm{gap:10px}
+.phone .g-genius-garage h2{font-size:25px;line-height:1.15;margin:0}
+.phone .g-genius-garage p{margin:0;font-size:17px;color:#e5e8ff}
+.phone .g-genius-garage .tm u{text-decoration-color:#ffe600;text-decoration-thickness:4px;white-space:pre}
+.phone .g-genius-garage .opt{--c:#ffe600;min-height:56px;font-size:18px}
+.phone .g-genius-garage .line{background:#fff;color:#0b0b2b;font-weight:700;padding:10px 12px}
+.phone .g-genius-garage .pair{display:flex;gap:8px}
+.phone .g-genius-garage .pair input{flex:1;min-width:0}
+.phone .g-genius-garage .dice{width:60px;min-height:56px;flex:none;font-size:28px;border:0;border-radius:14px;background:#ffe600}
+.phone .g-genius-garage .air{align-self:center;background:#ff2d3f;font-weight:900;font-size:20px;padding:6px 14px;transform:rotate(-2deg)}
+.phone .g-genius-garage .cue{font-size:32px;background:#fff;color:#0b0b2b;padding:16px;margin:4px 0 auto;overflow-wrap:anywhere}
+.phone .g-genius-garage .soldbtn{align-self:center;width:min(74vw,300px);aspect-ratio:1;max-height:56vh;margin:auto 0;border:0;border-radius:50%;background:radial-gradient(circle at 40% 30%,#ff6a77,#ff2d3f 60%);box-shadow:0 12px 0 #a50f1f;color:#fff;font-size:54px;font-weight:900;font-style:italic;touch-action:manipulation}
+.phone .g-genius-garage .soldbtn:active{transform:translateY(8px);box-shadow:0 4px 0 #a50f1f}
+.phone .g-genius-garage .sname{font-size:21px;text-align:center}
+.phone .g-genius-garage .soldbtn+p{text-align:center;padding-bottom:12px}
+.phone .g-genius-garage .purse{text-align:center;color:#ffe600}
+.phone .g-genius-garage .goods{display:flex;flex-direction:column;gap:5px;flex:1;min-height:0;overflow-y:auto}
+.phone .g-genius-garage .g{display:flex;align-items:center;gap:6px;background:#0b0b2b;padding:3px 4px 3px 11px;border-radius:12px}
+.phone .g-genius-garage .gn{flex:1;min-width:0;line-height:1.1}
+.phone .g-genius-garage .gn b{display:block;font-size:16px;overflow-wrap:anywhere}
+.phone .g-genius-garage .gn i{font-style:normal;font-size:14px;color:#c9ceff}
+.phone .g-genius-garage .g button{width:48px;height:48px;border:0;border-radius:12px;background:#ffe600;color:#0b0b2b;font-size:28px;font-weight:900;touch-action:manipulation}
+.phone .g-genius-garage .g button:disabled{opacity:.3}
+.phone .g-genius-garage .amt{width:58px;text-align:center;font-weight:800;font-size:18px;font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){.tv .g-genius-garage :is(.rays,.burst){animation:none}}
+.phone .g-genius-garage .tm:has(.goods){height:100%;box-sizing:border-box;gap:7px}
+.tv .g-genius-garage .two .good{width:21rem}
+.tv .g-genius-garage .two .good .card{height:9.4rem}
+.tv .g-genius-garage .two .good .card canvas{height:8.6rem}
+.tv .g-genius-garage .two .good b{font-size:1.75rem;margin-top:.6rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tv .g-genius-garage .two .good i{display:block;font-size:1.6rem;line-height:1.1}
+.tv .g-genius-garage .two~.crew b{display:none}
+.tv .g-genius-garage .say{gap:1.5rem}
+.tv .g-genius-garage .long h1{font-size:4.6rem}
+.tv .g-genius-garage .burst{width:15rem;height:15rem;margin:0 3rem 0 0}
+.tv .g-genius-garage .burst span{width:10rem;font-size:1.9rem}
+.tv .g-genius-garage .pitch .stage{gap:1.2rem;padding-top:2.4rem}
+.tv .g-genius-garage .show .card{height:34rem}
+.tv .g-genius-garage .show .card canvas{height:32.4rem}
+.tv .g-genius-garage .say h2{font-size:4.6rem}
+.tv .g-genius-garage .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- the new studio: the shared sign on top, a SOLD stamp that grows, one last advert for the winner ---------- */
+.tv .g-genius-garage .stage,.tv .g-genius-garage :is(.fund,.pitch) .stage{padding:11.4rem 4rem 2rem;gap:1.4rem}
+.tv .g-genius-garage .sub{margin:0;font-size:2.6rem;line-height:1.15;font-weight:800;text-align:center}
+.tv .g-genius-garage .tick{padding-right:23rem}
+.tv .g-genius-garage .ads{width:66rem;max-height:32rem}
+.tv .g-genius-garage .ask,.tv .g-genius-garage .intro{gap:2.2rem;padding-bottom:4rem}
+.tv .g-genius-garage .prob{font-size:6.2rem}
+.tv .g-genius-garage .intro h1{font-size:10.4rem}
+.tv .g-genius-garage .show{align-items:center;grid-template-columns:44rem minmax(0,1fr)}
+.tv .g-genius-garage .shot{position:relative}
+.tv .g-genius-garage .shot .burst{position:absolute;right:-5rem;bottom:-2rem;width:17rem;height:17rem;margin:0}
+.tv .g-genius-garage .shot .burst span{width:11rem;font-size:2.1rem}
+.tv .g-genius-garage .say{gap:1.8rem;padding:0 0 5rem 1.6rem}
+.tv .g-genius-garage .say h1{font-size:6.6rem}.tv .g-genius-garage .long h1{font-size:5rem}
+.tv .g-genius-garage .say .slogan{font-size:3.2rem}
+.tv .g-genius-garage .sold{position:absolute;right:3rem;bottom:1.8rem;display:flex;align-items:center;gap:1rem;background:#ff2d3f;border:.5rem solid #0b0b2b;padding:.3rem 1.6rem;font-weight:900;opacity:0;transform:rotate(-5deg) scale(calc(.8 + var(--s)*.5));transform-origin:100% 100%;transition:transform .25s cubic-bezier(.2,1.8,.4,1),opacity .2s;z-index:2}
+.tv .g-genius-garage .sold.on{opacity:1}
+.tv .g-genius-garage .sold i{font-size:3.4rem}.tv .g-genius-garage .sold b{font-size:5.4rem;line-height:1.1;color:#ffe600;display:inline-block;font-variant-numeric:tabular-nums}
+.tv .g-genius-garage .fly{font-size:4.6rem;z-index:3}
+.tv .g-genius-garage .good i{display:block;margin-top:.3rem}
+/* the money comes in, last place first */
+.tv .g-genius-garage .board{--h:min(7.6rem,calc(32rem / var(--n) - .6rem))}
+.tv .g-genius-garage .row{grid-template-columns:calc(var(--h) * 1.2) auto 27rem minmax(0,1fr) 13rem 18rem;gap:1.3rem;animation-delay:var(--at)}
+.tv .g-genius-garage .row .face{font-size:min(3rem,calc(var(--h) * .5));border:.3rem solid #0b0b2b}
+.tv .g-genius-garage .nm b,.tv .g-genius-garage .nm i{display:block;overflow:hidden;text-overflow:ellipsis}
+.tv .g-genius-garage .nm b{font-size:min(2.5rem,calc(var(--h) * .5));margin:0}.tv .g-genius-garage .nm i{font-size:min(1.7rem,calc(var(--h) * .38));line-height:1.1}
+.tv .g-genius-garage .bar{position:relative;height:58%;border:.35rem solid #0b0b2b;box-sizing:border-box}
+.tv .g-genius-garage .bar span{animation-delay:calc(var(--at) + .1s);animation-duration:.7s}
+.tv .g-genius-garage .bar em{position:absolute;top:-.8rem;bottom:-.8rem;width:0;border-left:.35rem dashed #0b0b2b;margin-left:-.35rem}
+.tv .g-genius-garage .cash b{font-size:min(3.6rem,calc(var(--h) * .7))}.tv .g-genius-garage .cash b::before{content:"$"}
+.tv .g-genius-garage .yes .stamp{animation:tm-slam .4s calc(var(--at) + .7s) both cubic-bezier(.2,1.6,.5,1);font-size:1.9rem;border:.3rem solid #0b0b2b}
+.tv .g-genius-garage .results.b1 .rays{background:repeating-conic-gradient(#ff8a00 0 9deg,#f06a00 9deg 18deg);animation-duration:24s}
+.tv .g-genius-garage .win .say{padding-bottom:0;gap:1.2rem}
+.tv .g-genius-garage .more .say{padding-bottom:9rem}
+.tv .g-genius-garage .raised{display:grid;gap:.4rem;font-size:2.6rem;font-weight:800}
+.tv .g-genius-garage .raised b{font-size:8.4rem;line-height:1;color:#fff;-webkit-text-stroke:1.3rem #0b0b2b;paint-order:stroke fill;animation:tm-slam .6s .3s both cubic-bezier(.2,1.6,.5,1)}
+.tv .g-genius-garage .raised .face{font-size:2.4rem;vertical-align:middle}
+/* phones */
+.phone .g-genius-garage .tm:not(:has(.goods)){min-height:100%;box-sizing:border-box}
+.phone .g-genius-garage .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.phone .g-genius-garage .steps i{font-style:normal;font-size:14px;font-weight:800;text-align:center;padding:7px 2px;border-radius:9px;background:#0b0b2b88;color:#c9ceff}
+.phone .g-genius-garage .steps .was{background:#12a150;color:#fff}.phone .g-genius-garage .steps .on{background:#ffe600;color:#0b0b2b}
+.phone .g-genius-garage .want{text-align:center;font-size:22px!important;font-weight:900;color:#fff;padding-bottom:16px}
+.phone .g-genius-garage .won{margin:auto 0;display:grid;gap:12px;justify-items:center;text-align:center}
+.phone .g-genius-garage .won b{font-size:66px;line-height:1;font-weight:900;color:#ffe600;-webkit-text-stroke:9px #0b0b2b;paint-order:stroke fill}
+.phone .g-genius-garage .won.none b{font-size:100px;-webkit-text-stroke:0}
+.phone .g-genius-garage .won h2{font-size:30px}
+/* how to play */
+.tut:not(.tut-end) .tut-box.g-genius-garage{background:repeating-conic-gradient(from 0deg at 50% 46%,#2036ff 0 9deg,#1423b8 9deg 18deg)}
+.g-genius-garage .tut-phone.xl{width:25rem;height:36rem}
+.g-genius-garage .tut-phone .screen{background:#1a2be0;color:#fff}
+.g-genius-garage .tm-q{font-size:3.2rem;line-height:1.2}.g-genius-garage .tm-q u{text-decoration-color:#ffe600;text-decoration-thickness:.4rem;white-space:pre-wrap;color:#ffe600}
+.g-genius-garage .tm-go{background:#ffe600;color:#0b0b2b;border-radius:1.4rem;padding:1.2rem;font-size:2.8rem;font-weight:900;margin-top:1.6rem}
+.g-genius-garage .tm-pad{background:#fff;padding:.4rem}.g-genius-garage .tm-pad canvas{width:100%;display:block}
+.g-genius-garage .tm-pic{position:relative;background:#fff;padding:1rem;box-shadow:1rem 1rem 0 #0b0b2b;transform:rotate(-2deg)}.g-genius-garage .tm-pic canvas{height:30rem;display:block}
+.g-genius-garage .tut-bubble.tm-cry{font-size:3.4rem}
+.tut-box.g-genius-garage[data-step="2"] .tm-cry{position:absolute;left:5rem;top:7rem;z-index:3}
+.g-genius-garage .tm-host{display:grid;justify-items:center;gap:1rem;align-self:end;padding-bottom:4rem;color:#0b0b2b}.g-genius-garage .tm-host .face{display:grid;place-items:center;font-size:9rem;width:1.6em;height:1.6em;border-radius:50%;background:var(--c);border:.6rem solid #0b0b2b}.g-genius-garage .tm-host b{background:#fff;font-size:2.8rem;padding:.2rem 1.6rem;border-radius:.6rem}
+.g-genius-garage .tm-tag{position:absolute;right:-5rem;bottom:-2rem;background:#ff2d3f;color:#fff;border:.6rem solid #0b0b2b;font-size:4.2rem;font-weight:900;font-style:italic;padding:.6rem 2rem;white-space:nowrap;animation:tm-slam .45s both cubic-bezier(.2,1.6,.5,1)}
+.g-genius-garage .tm-sold{margin:auto;width:17rem;height:17rem;border-radius:50%;display:grid;place-items:center;background:#ff2d3f;box-shadow:0 1rem 0 #a50f1f;font-size:4.4rem;font-weight:900;font-style:italic}
+.g-genius-garage .tut-phone strong{font-size:6rem;line-height:1.1;color:#ffe600}
+.g-genius-garage .tm-raise{width:40rem;display:grid;gap:2rem;justify-items:start}.g-genius-garage .tm-raise>b{font-size:9rem;line-height:1;color:#ffe600;-webkit-text-stroke:1.2rem #0b0b2b;paint-order:stroke fill}
+.g-genius-garage .tm-bar{width:100%;height:6rem;background:#0b0b2b88;border:.5rem solid #0b0b2b}.g-genius-garage .tm-bar i{display:block;height:100%;width:0;background:#12d162;transition:width .13s linear}
+@media (prefers-reduced-motion:reduce){.tv .g-genius-garage :is(.fly,.sold){transition:none}}
+/* the faces everyone waits for sit above the ticker */
+.tv:has(.g-genius-garage .tick) .waiting{bottom:5.6rem}

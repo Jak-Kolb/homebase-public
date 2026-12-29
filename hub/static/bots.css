@@ -35,6 +35,8 @@
 .bt-handle { font-weight: 650; }
 .bt-adapter { color: var(--muted); font-size: 0.9rem; }
 .bt-bot .bt-buttons { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+.bt-claim { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.bt-claim:first-of-type { margin-top: 4px; }
 
 /* ---------------------------------------------------------------- status pills */
 .bt-pill {
@@ -96,3 +98,51 @@
   .bt-msg { grid-column: 2; }
   .bt-bot .bt-buttons { margin-left: 0; width: 100%; }
 }
+
+.bt-bot-col { flex-direction: column; align-items: stretch; gap: .5rem; }
+.bt-bot-top { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.bt-config { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.bt-config select { min-width: 9rem; }
+.bt-checks { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; }
+.bt-check { display: inline-flex; align-items: center; gap: .35rem; font-size: .9rem; }
+.bt-scopes { border: 1px solid var(--border, #333); border-radius: .5rem; padding: .5rem .75rem; display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.bt-details { font-size: .88rem; }
+.bt-hint { font-size: .85rem; opacity: .85; }
+
+/* ---------------------------------------------------------------- setting up a bot */
+.bt-setup { display: grid; gap: .45rem; }
+.bt-steps { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0; padding: 0; list-style: none; font-size: .88rem; }
+.bt-step { border: 1px solid var(--line); border-radius: 999px; padding: .15rem .7rem; color: var(--muted); }
+.bt-step.done { color: var(--text); }
+.bt-step.next { border-color: var(--line-strong); color: var(--text); font-weight: 600; }
+.bt-next { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.bt-next .bt-hint { flex: 1 1 16rem; overflow-wrap: anywhere; }
+.bt-hint.bad { color: var(--bad, #d33); opacity: 1; font-weight: 600; }
+.bt-panel { display: grid; gap: .6rem; border: 1px solid var(--line-strong); border-radius: .6rem; padding: .75rem; min-width: 0; }
+.bt-panel > button { justify-self: start; }
+.bt-panel-title { font-weight: 600; }
+.bt-panel-link:empty { display: none; }
+.bt-panel-code { display: flex; flex-wrap: wrap; gap: .5rem; }
+.bt-panel-code input { flex: 1 1 14rem; min-width: 0; }
+.bt-card + .bt-card { margin-top: 1rem; }
+.bt-panel [hidden], .bt-form [hidden], .bt-card[hidden] { display: none; }
+.bt-screen { margin: 0; max-height: 26rem; overflow: auto; padding: .6rem; border: 1px solid var(--line); border-radius: .4rem;
+  font: .8rem/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
+.bt-keys { display: flex; flex-wrap: wrap; gap: .3rem; }
+.bt-keys button { min-width: 2.4rem; }
+
+/* ---------------------------------------------------------------- roles (roles.js) */
+.bt-roles { flex: 1 1 100%; font-size: .88rem; }
+.bt-roles summary { cursor: pointer; color: var(--muted); min-height: 28px; }
+.bt-role-ticks { display: flex; flex-wrap: wrap; gap: .3rem 1rem; padding: .3rem 0; }
+.bt-role-ticks .bt-check { min-height: 32px; margin: 0; font-weight: 400; }
+.bt-role-ticks input { width: 18px; height: 18px; margin: 0; }
+#roles-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 16px 24px; }
+.bt-role { min-width: 0; }
+.bt-role h3 { margin: 0 0 4px; font-size: .95rem; }
+.bt-role ol { margin: 0 0 8px; padding: 0; list-style: none; counter-reset: rank; }
+.bt-role li { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px solid var(--line); counter-increment: rank; }
+.bt-role li::before { content: counter(rank); flex: 0 0 1.2em; color: var(--muted); }
+.bt-role-who { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.bt-role li button { min-width: 36px; min-height: 36px; padding: 4px; }
+.bt-role select { width: 100%; margin: 0; }

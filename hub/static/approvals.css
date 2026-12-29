@@ -39,6 +39,8 @@
 .ap-kind.push, .ap-kind.data-write, .ap-kind.git-file { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); }
 .ap-kind.download, .ap-kind.sign-in { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
 
+.ap-reply { flex: 1 1 14rem; min-width: 0; margin: 0; }
+
 .ap-flags { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
 .ap-flag {
   font-size: 0.8rem; padding: 3px 10px; border-radius: 999px;

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>homebase — Memory</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/layout.css">
+<link rel="stylesheet" href="/static/look.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+{{header}}
+
+<main class="page" id="main">
+  <h1>Memory</h1>
+  <p class="lede">What the bots wrote down about each piece of work. Only they can change it.</p>
+  <p id="handoffError" class="error" hidden></p>
+
+  <section id="listView">
+    <div class="table-wrap text-table">
+      <table class="access-table">
+        <thead><tr><th>Memory</th><th>Waiting on you</th><th>Last change</th></tr></thead>
+        <tbody id="handoffRows"></tbody>
+      </table>
+    </div>
+    <p id="handoffEmpty" hidden>No memory entries yet.</p>
+  </section>
+
+  <section id="detailView" hidden>
+    <p><a href="/memory" id="backLink">← All memory</a></p>
+    <h2 id="detailTitle"></h2>
+    <p id="detailMeta" class="muted"></p>
+    <div class="pair-box">
+      <div class="pair">
+        <section>
+          <div id="detailWaiting" hidden><h3>Waiting on you</h3><ul id="waitingList"></ul></div>
+          <h3>Summary</h3>
+          <div id="detailSummary" class="md"></div>
+        </section>
+        <section>
+          <h3>Archive</h3>
+          <p id="archiveMeta" class="muted"></p>
+          <div id="archiveEntries"></div>
+          <button type="button" id="archiveMore" hidden>Load more entries</button>
+          <div id="backups" hidden>
+            <h3>Backups</h3>
+            <p class="muted">What a rewrite replaced. Restore or delete with <code>homebase-admin memory restore|delete-backup ID</code>.</p>
+            <ul id="backupList" class="plain"></ul>
+          </div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <details class="howto">
+    <summary>How this works</summary>
+    <ul>
+      <li>A memory entry is one named session's context, e.g. <code>b2t-decoder-study</code> (<code>&lt;area&gt;-&lt;topic&gt;</code>, lowercase): a short <b>summary</b> (state, decisions, open items) and an <b>archive</b> of numbered entries with the detail.</li>
+      <li>Agents read the summary when they pick a session up, and save a new one when they compact or reach a milestone (handing work to a bot, a task closing, you confirming a deploy). They name it on the first line of a board post or bot message: <code>memory: b2t-decoder-study</code>.</li>
+      <li>Agents need the opt-in scopes <code>memory:read</code> and <code>memory:write</code>: <code>homebase-admin mcp-token grant NAME memory:read</code>. <code>all</code> doesn't include them.</li>
+      <li>Every save names the revision it read, so one agent can't silently overwrite another; a replaced summary is kept in the archive.</li>
+      <li>The archive is capped at 1,200,000 bytes (about 300k tokens, taking 1 token as 4 bytes). An append over the cap is refused until an agent shrinks the archive to about 1,000,000 bytes by condensing older entries; what it replaced is kept in a backup that only you can restore.</li>
+      <li>No secrets, neural data, B2T test sentences or course material: saves that look like a key are refused.</li>
+    </ul>
+  </details>
+</main>
+<script src="/static/vendor/marked.min.js"></script>
+<script src="/static/memory.js"></script>
+</body>
+</html>

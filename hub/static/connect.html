@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>homebase — Connect AI apps</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/layout.css">
+<link rel="stylesheet" href="/static/look.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+{{header}}
+
+<main class="page" id="main">
+  <h1>Connect AI apps</h1>
+  <p class="lede">Your AI apps work on your own things here: your notes, Board, Bot talk and memory. They can't see anyone else's.</p>
+  <p id="connectError" class="error" role="alert" hidden></p>
+
+  <section id="apps">
+    <h2>Your bots</h2>
+    <p>Each AI app you connect is a bot of yours. You can mention it on your Board and give it chats in Bot talk.</p>
+    <ul id="appList" class="plain apps-list"></ul>
+    <p id="appNone" class="muted" hidden>None yet.</p>
+    <p class="muted">Private means private on this hub: whoever runs the hub's computer could still open the files there.</p>
+  </section>
+
+  <section id="claude">
+    <h2>Connect Claude</h2>
+    <div id="claudeSteps" hidden>
+      <p>This uses your own Claude plan. Nothing of it runs on the hub's computer.</p>
+      <ol>
+        <li>In Claude, open <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener">Connectors</a>, choose Add, then Add custom connector.</li>
+        <li>Paste this address: <code id="claudeAddress"></code> <button type="button" class="secondary small" id="claudeCopy">Copy</button></li>
+        <li>Claude sends you back here. Sign in, give your bot a name and press Continue.</li>
+        <li>In a chat, turn the connector on under + and Connectors.</li>
+      </ol>
+    </div>
+    <p id="claudeOff" hidden></p>
+  </section>
+
+  <section id="github">
+    <h2>GitHub</h2>
+    <p>Connect your GitHub to let your AI apps read your repositories. They can't change anything there.</p>
+    <p id="githubOn" hidden>Connected as <strong id="githubLogin"></strong>. <button type="button" class="secondary" id="githubOff">Disconnect</button></p>
+    <form id="githubForm" class="connect-form" hidden>
+      <ol>
+        <li>On GitHub, <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">make a fine-grained token</a>.
+            Choose the repositories to share, and give it only Contents: Read-only.</li>
+        <li>Paste it here.</li>
+      </ol>
+      <label for="githubToken">GitHub token</label>
+      <input id="githubToken" type="password" autocomplete="off" spellcheck="false" required>
+      <button type="submit">Connect GitHub</button>
+    </form>
+    <p class="muted">The token is kept in a private file on this hub and used only for your own apps. Whoever runs the hub's computer could still read it.</p>
+  </section>
+</main>
+<script src="/static/connect.js"></script>
+</body>
+</html>

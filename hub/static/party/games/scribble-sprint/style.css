@@ -1,0 +1,123 @@
+/* Is That a Horse?: a kid's desk. Yellow table, crayons, a big sheet taped down. Ink #242040, table #ffc22e, crayon red #ef4b3f. */
+.g-scribble-sprint{--ink:#242040;--desk:#ffc22e;--red:#ef4b3f;--paper:#fffdf5;color:var(--ink)}
+.tv .g-scribble-sprint .ss-wall{background:
+  linear-gradient(102deg,transparent 62%,#ffd15c 62% 63.2%,transparent 63.2%),
+  repeating-linear-gradient(92deg,#0000 0 11rem,#e9a81a55 11rem 11.15rem),linear-gradient(#ffca44,#ffb91c)}
+.tv .g-scribble-sprint .ss-wall{position:absolute;inset:0;display:grid;grid-template-columns:29rem 47rem 13rem;gap:2rem;align-items:center;justify-content:center;padding:2.4rem 0 5.4rem;font-weight:800;line-height:1.1}
+/* loose crayons on the table, drawn with gradients */
+.tv .g-scribble-sprint .ss-wall::after{content:"";position:absolute;left:-3rem;bottom:1.2rem;width:22rem;height:3rem;transform:rotate(-9deg);border-radius:.6rem 3rem 3rem .6rem;background:linear-gradient(90deg,#2f8f5b 78%,#1f6f45 78% 84%,#2f8f5b 84%);box-shadow:.3rem .5rem 0 #0002}
+.g-scribble-sprint .ss-face{display:inline-grid;place-items:center;width:1.75em;height:1.75em;border-radius:50%;background:var(--c);border:.12em solid var(--ink);flex:none;line-height:1}
+/* left: a strip of paper with everyone's points */
+.tv .g-scribble-sprint .ss-left{align-self:start;justify-self:start;width:25rem;display:grid;gap:1.2rem;padding-top:14.4rem}
+.tv .g-scribble-sprint .ss-label{justify-self:start;font-size:2.3rem;background:var(--ink);color:#fff;padding:.5rem 1.3rem;transform:rotate(-2deg)}
+.tv .g-scribble-sprint .ss-label.last{background:var(--red);font-size:2.9rem;animation:ss-wob .8s infinite alternate}
+@keyframes ss-wob{to{transform:rotate(3deg) scale(1.05)}}
+.tv .g-scribble-sprint .ss-ranks{background:var(--paper);box-shadow:.4rem .5rem 0 #0003;padding:.8rem 1rem;transform:rotate(-1deg);display:grid;gap:.5rem;font-size:2rem}
+.tv .g-scribble-sprint .ss-ranks>div{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.8rem;align-items:center;padding:.25rem .3rem}
+.tv .g-scribble-sprint .ss-ranks>.me{background:#ffe48a}
+.tv .g-scribble-sprint .ss-ranks span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tv .g-scribble-sprint .ss-ranks.teams span:nth-child(2){white-space:normal;line-height:1.05}
+.tv .g-scribble-sprint .ss-ranks b{font-variant-numeric:tabular-nums;font-size:2.3rem;font-weight:900}
+.tv .g-scribble-sprint .ss-ranks.many{font-size:1.65rem;gap:0;padding:.4rem 1rem}.tv .g-scribble-sprint .ss-ranks.many b{font-size:1.8rem}.tv .g-scribble-sprint .ss-ranks.many>div{padding:.05rem .3rem}
+/* the sheet */
+.tv .g-scribble-sprint .ss-sheet,.tv .g-scribble-sprint .ss-hitsheet,.g-scribble-sprint .ss-tsheet{position:relative;background:var(--paper);box-shadow:.5rem .7rem 0 #0003}
+.tv .g-scribble-sprint .ss-sheet{width:47rem;height:47rem;display:grid;place-content:center;justify-items:center;gap:2rem;transform:rotate(-.6deg)}
+.tv .g-scribble-sprint .ss-sheet::before,.tv .g-scribble-sprint .ss-sheet::after{content:"";position:absolute;width:9rem;height:2.6rem;background:#9fd6ffcc;z-index:1;top:-1.1rem}
+.tv .g-scribble-sprint .ss-sheet::before{left:-3rem;transform:rotate(-38deg)}.tv .g-scribble-sprint .ss-sheet::after{right:-3rem;transform:rotate(38deg)}
+.tv .g-scribble-sprint .ss-sheet>canvas:not(.ss-pony){position:absolute;inset:0;width:100%;height:100%}
+.tv .g-scribble-sprint .ss-pony{width:36rem;height:auto}
+.tv .g-scribble-sprint .ss-note{font-size:3rem;text-align:center;font-weight:900}
+.tv .g-scribble-sprint .ss-twist{position:absolute;left:-2.4rem;bottom:1.6rem;z-index:2;background:var(--red);color:#fff;font-size:2.6rem;font-weight:900;padding:.7rem 1.6rem;transform:rotate(-4deg);box-shadow:.3rem .4rem 0 #0003}
+.tv .g-scribble-sprint .ss-twist i{font-style:normal;background:#fff;color:var(--red);padding:.1rem .7rem;margin-right:1rem}
+/* the word scrawled over the drawing */
+.g-scribble-sprint .ss-scrawl{position:absolute;left:50%;top:50%;translate:-50% -50%;rotate:-7deg;--fs:8.6rem;font-family:"Marker Felt","Chalkboard SE","Segoe Print","Comic Sans MS",ui-rounded,sans-serif;font-size:min(var(--fs),calc(66rem/var(--w,6)));line-height:.95;font-weight:900;color:var(--red);-webkit-text-stroke:.9rem var(--paper);paint-order:stroke fill;text-align:center;width:44rem;z-index:3;animation:ss-scrawl .45s cubic-bezier(.2,1.7,.4,1) both}
+.g-scribble-sprint .ss-scrawl.long{--fs:6.6rem}
+@keyframes ss-scrawl{from{scale:2.6;opacity:0}}
+/* right: what it is worth, under the clock */
+.tv .g-scribble-sprint .ss-side{display:grid;justify-items:center;text-align:center;gap:.6rem;align-self:end;padding-bottom:.6rem;font-size:2.4rem}
+.tv .g-scribble-sprint .ss-side .ss-label{background:none;color:var(--ink);justify-self:center;transform:none;padding:0}
+.tv .g-scribble-sprint .ss-earned{background:var(--ink);color:#fff;padding:1rem 1.2rem;transform:rotate(-4deg)}.tv .g-scribble-sprint .ss-earned b{display:block;font-size:4.6rem;line-height:1;color:#ffe48a}
+.tv .g-scribble-sprint .ss-title{font-weight:900;line-height:1}
+@keyframes ss-shout{0%,60%,100%{transform:rotate(-4deg)}70%{transform:rotate(-7deg) scale(1.1)}80%{transform:rotate(-1deg) scale(1.1)}}
+/* the points are a crayon that wears down */
+.g-scribble-sprint .ss-crayon{position:relative;width:10.4rem;height:32rem}
+.g-scribble-sprint .ss-crayon span{position:absolute;left:0;right:0;bottom:0;height:calc(38% + 62%*var(--left,1));transition:height .3s linear;background:linear-gradient(90deg,#1c9bd8,#35b8f5 35%,#1c9bd8);clip-path:polygon(38% 0,62% 0,100% 4.4rem,100% 100%,0 100%,0 4.4rem);display:grid;place-items:center;padding-top:3.6rem}
+.g-scribble-sprint .ss-crayon b{background:#fff;color:var(--ink);width:100%;text-align:center;font-size:4.2rem;line-height:1.35;font-weight:1000;font-variant-numeric:tabular-nums}
+.g-scribble-sprint .ss-crayon.stop b{background:#ffe48a}
+/* somebody got it */
+.tv .g-scribble-sprint .ss-hit{position:absolute;inset:0;z-index:8;display:grid;grid-template-columns:auto auto;gap:5rem;place-content:center;align-items:center;background:var(--red);animation:fxIn .3s ease-out both;padding-bottom:3rem}
+.tv .g-scribble-sprint .ss-hit.bye{animation:fxOut .35s ease-in both}
+.tv .g-scribble-sprint .ss-hitsheet{width:42rem;height:42rem;transform:rotate(-3deg)}.tv .g-scribble-sprint .ss-hitsheet canvas{width:100%;height:100%}
+.tv .g-scribble-sprint .ss-hitsheet .ss-scrawl{animation-delay:.35s}
+.tv .g-scribble-sprint .ss-both{display:grid;gap:2.6rem}
+.tv .g-scribble-sprint .ss-both>div{display:grid;grid-template-columns:auto auto;column-gap:1.8rem;align-items:center;color:#fff}
+.tv .g-scribble-sprint .ss-both .ss-face{font-size:5.4rem;grid-row:1/3}
+.tv .g-scribble-sprint .ss-both b{font-size:3.2rem;max-width:26rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tv .g-scribble-sprint .ss-both i{font-style:normal;font-size:6.4rem;line-height:1;font-weight:1000;color:#ffe48a;animation:ss-scrawl .4s .8s cubic-bezier(.2,1.7,.4,1) both}
+.tv .g-scribble-sprint .ss-both>div+div i{animation-delay:1.05s}
+/* choosing sides, and the exhibition */
+.tv .g-scribble-sprint .ss-mode,.tv .g-scribble-sprint .ss-gallery{display:flex;flex-direction:column;gap:2.4rem;text-align:center}
+.tv .g-scribble-sprint .ss-head{font-size:5.4rem;font-weight:1000;display:flex;gap:1.6rem;align-items:center}
+.tv .g-scribble-sprint .ss-modes{display:flex;gap:4rem}
+.tv .g-scribble-sprint .ss-modes>div{background:var(--paper);width:36rem;padding:3rem 2rem;transform:rotate(-2.5deg);box-shadow:.6rem .7rem 0 #0003;display:grid;gap:1.4rem;justify-items:center}
+.tv .g-scribble-sprint .ss-modes>div+div{transform:rotate(2.5deg)}
+.tv .g-scribble-sprint .ss-modes .ss-title{font-size:4.2rem}
+.tv .g-scribble-sprint .ss-emoji{font-size:5.4rem}.tv .g-scribble-sprint .ss-copy{font-size:2.3rem}
+.tv .g-scribble-sprint .ss-gallery::after{display:none}
+.tv .g-scribble-sprint .ss-gallery{justify-content:start;gap:1.6rem;padding-top:1.8rem}
+.tv .g-scribble-sprint .ss-gallery .ss-head{font-size:4.4rem}
+.tv .g-scribble-sprint .ss-grid{display:flex;justify-content:center;align-content:center;gap:1.8rem 2.6rem;flex-wrap:wrap;width:92rem;flex:1}
+.tv .g-scribble-sprint .ss-print{--s:14.4rem;background:var(--paper);box-shadow:.4rem .5rem 0 #0003;padding:.8rem 1.2rem 1rem;transform:rotate(-1.4deg);display:grid;justify-items:center;gap:.3rem;width:25rem;animation:pop .4s calc(var(--i)*.18s) cubic-bezier(.2,1.6,.4,1) both}
+.tv .g-scribble-sprint .ss-print:nth-child(even){transform:rotate(1.8deg)}
+.tv .g-scribble-sprint :is(.n1,.n2,.n3) .ss-print{--s:25rem;width:28rem;align-self:center}
+.tv .g-scribble-sprint .ss-print canvas{width:var(--s);height:var(--s)}
+.tv .g-scribble-sprint .ss-caption{font-size:2.3rem;font-weight:1000;line-height:1}
+.tv .g-scribble-sprint .ss-by{font-size:1.7rem;display:flex;gap:.6rem;align-items:center}
+/* how to play */
+.tut-box.g-scribble-sprint{background:linear-gradient(#ffca44,#ffb91c)}
+.tut-end .g-scribble-sprint .tut-score b{color:var(--red)}.tut-end .g-scribble-sprint .big{background:var(--red);color:#fff}.tut-end .g-scribble-sprint .ghost{background:#0002}
+.g-scribble-sprint .tut-phone.xl{width:25rem;height:33.5rem}.g-scribble-sprint .tut-phone .screen>b{font-size:3.4rem}
+.g-scribble-sprint .tut-phone .screen{background:#fff1c4;color:var(--ink)}
+.g-scribble-sprint .ss-tw{background:#fff;border:.3rem solid var(--ink);border-radius:1.2rem;padding:1.1rem 1.4rem;font-size:2.7rem;display:flex;justify-content:space-between;align-items:center;transition:.3s}
+.g-scribble-sprint .ss-tw.w1{background:#ffd34d}.g-scribble-sprint .ss-tw.w2{background:#ff8a70}.g-scribble-sprint .ss-tw.no{opacity:.25}.g-scribble-sprint .ss-tw.go{background:var(--red);color:#fff;font-size:2.8rem;justify-content:center;padding:2.4rem .6rem}
+.g-scribble-sprint .ss-tpad{background:var(--paper);border-radius:1rem;padding:.4rem}.g-scribble-sprint .ss-tpad canvas{width:100%;display:block}
+.g-scribble-sprint .ss-tsheet{width:43rem;padding:1.6rem}.g-scribble-sprint .ss-tsheet canvas{width:100%;display:block}
+.g-scribble-sprint .ss-tarrow{font-size:6rem}
+.g-scribble-sprint .ss-tshout{position:absolute!important;font-size:3.4rem}.g-scribble-sprint .l1{left:4rem;top:5rem}.g-scribble-sprint .r1{right:4rem;top:9rem}.g-scribble-sprint .r2{right:6rem;bottom:5rem;font-size:4.4rem;background:var(--red);color:#fff}
+.g-scribble-sprint .ss-tboth{display:grid;justify-items:center;gap:1rem;font-size:3rem}.g-scribble-sprint .ss-tboth .ss-face{font-size:7rem}
+.tut-box.g-scribble-sprint .ss-crayon{width:11rem;height:27rem}
+/* ---------- phones ---------- */
+.phone body:has(.g-scribble-sprint){background:#ffc22e}
+.phone .turn:has(~ .g-scribble-sprint){background:#24204022;color:#242040}.phone .turn.you:has(~ .g-scribble-sprint){background:#ef4b3f;color:#fff}
+.phone .g-scribble-sprint button{border-radius:16px;background:var(--paper);color:var(--ink);min-height:56px;font-size:18px;line-height:1.08;font-weight:850;padding:8px;overflow-wrap:anywhere;border:3px solid var(--ink);box-shadow:0 4px 0 var(--ink)}
+.phone .g-scribble-sprint button:active{transform:translateY(3px);box-shadow:none}
+.phone .g-scribble-sprint button:disabled{opacity:.4}
+.phone .g-scribble-sprint .ss-primary{background:var(--red);color:#fff}
+.phone .g-scribble-sprint .ss-phone{height:100%;display:flex;flex-direction:column;gap:16px;padding:16px;justify-content:center;text-align:center}
+.phone .g-scribble-sprint .ss-eyebrow{font-size:20px;font-weight:900;color:#fff;background:var(--ink);align-self:center;padding:6px 14px;transform:rotate(-2deg)}
+.phone .g-scribble-sprint .ss-big{font-size:38px;line-height:1.02;font-weight:1000;overflow-wrap:anywhere}
+.phone .g-scribble-sprint .ss-small{font-size:20px;font-weight:700;overflow-wrap:anywhere}
+.phone .g-scribble-sprint .ss-mega{font-size:110px;line-height:1.1}
+.phone .g-scribble-sprint .ss-loud .ss-mega{animation:ss-shout 1.1s infinite}
+.phone .g-scribble-sprint .ss-phone>button{font-size:24px;min-height:84px}
+.phone .g-scribble-sprint .ss-word{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px!important;font-size:28px!important;min-height:104px!important;text-align:left}
+.phone .g-scribble-sprint .ss-word b{font-size:24px;background:var(--ink);color:#fff;border-radius:99px;padding:6px 14px;flex:none;white-space:nowrap}
+.phone .g-scribble-sprint .ss-word.w1{background:#ffe48a}.phone .g-scribble-sprint .ss-word.w2{background:#ff9d86}
+.phone .g-scribble-sprint .ss-pad{display:grid;height:100%;grid-template-rows:auto auto minmax(0,1fr) auto auto;gap:8px;padding:10px 12px;text-align:center}
+.phone .g-scribble-sprint .ss-secret{font-size:32px;line-height:1;font-weight:1000;overflow-wrap:anywhere}
+.phone .g-scribble-sprint .ss-hint{font-size:16px;font-weight:800}
+.phone .g-scribble-sprint .ss-paper{display:grid;place-items:center;container-type:size}
+.phone .g-scribble-sprint .ss-paper canvas{width:min(100cqw,100cqh);aspect-ratio:1;touch-action:none;user-select:none;border-radius:8px;background:var(--paper);box-shadow:0 5px 0 #0003}
+.phone .g-scribble-sprint .ss-tools{display:grid;grid-template-columns:56px 1fr 1fr 1.2fr;gap:6px}
+.phone .g-scribble-sprint .ss-tools button{padding:4px;font-size:17px;min-height:52px}
+.phone .g-scribble-sprint .ss-color::before{content:"";display:block;margin:auto;width:32px;height:32px;border-radius:50%;background:var(--ink-color,#242032)}
+.phone .g-scribble-sprint .ss-pad>.ss-primary{font-size:26px;min-height:68px}
+.phone .g-scribble-sprint .ss-picker{position:absolute;inset:0;background:#ffc22e;padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto;z-index:2;text-align:center}
+.phone .g-scribble-sprint .ss-picker h2{margin:0;font-size:36px;font-weight:1000}.phone .g-scribble-sprint .ss-picker p{margin:0;font-size:18px}
+.phone .g-scribble-sprint .ss-names{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:1;align-content:center}
+.phone .g-scribble-sprint .ss-names button{font-size:23px;min-height:76px}
+/* the verb stays beside the sheet */
+.tv:has(.g-scribble-sprint) .hud .verb{font-size:3.8rem}
+/* ending the turn is the lesser button: well away from "Someone got it!", smaller and plain */
+.phone:has(.g-scribble-sprint) .donebar{padding:26px 16px 14px;justify-items:center}
+.phone:has(.g-scribble-sprint) .donebar .go{min-height:56px;padding:0 26px;border-width:2px;border-radius:14px;font-size:18px;font-weight:700;background:#fff;box-shadow:none}

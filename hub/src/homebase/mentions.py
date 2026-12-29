@@ -100,6 +100,7 @@ class MentionNotifier:
     rate_per_thread: int = 5
     rate_window_sec: float = 600.0
     aliases: dict = field(default_factory=dict)  # MCP profile -> extra handles, for check_notifications
+    display: dict = field(default_factory=dict)  # MCP profile -> the handle its posts show (board.py); the profile stays the identity
     timeout: float = TIMEOUT_SEC
     retries: int = RETRIES
     backoff: float = 2.0
@@ -139,23 +140,16 @@ class MentionNotifier:
                     out.append(m)
         return out
 
-    def participant_handles(self, participants) -> list[str]:
-        """Webhook handles for thread participants (profile names; dev-coach -> dev-setup-coach)."""
-        allow = {_slug(a) for a in self.allow}
-        out: list[str] = []
-        for name in participants or ():
-            hit = next((h for h in sorted(caller_handles(name, self), key=lambda h: h != _slug(name)) if h in allow), None)
-            if hit and hit not in out:
-                out.append(hit)
-        return out
-
-    def targets(self, post, participants=()) -> list[str]:
-        """Webhook (allowlisted) handles the post reaches, directly, through a group, or as an earlier
-        poster in the thread, once each, minus the author themselves."""
+    def targets(self, post) -> list[str]:
+        """Webhook (allowlisted) handles the post reaches, directly or through a group, once each,
+        minus the author themselves."""
         allow = {_slug(a) for a in self.allow}
         me = caller_handles(post.author, self)
         out: list[str] = []
-        for h in [*self.expand(parse_mentions(post.body)), *self.participant_handles(participants)]:
+        targets = parse_mentions(post.body)
+        if getattr(post, "answer_to", None):
+            targets.append(post.answer_to)
+        for h in self.expand(targets):
             if h in allow and h not in me and h not in out:
                 out.append(h)
         return out
@@ -170,6 +164,19 @@ class MentionNotifier:
                 return False
             q.append(now)
             return True
+
+    def notify_chat(self, mid, chat, author, handles, *, from_owner: bool = False):
+        """Send only a routing hint, never chat contents or a link to an unrelated board post."""
+        targets = list(dict.fromkeys(self.target_handle(h) for h in handles))
+        targets = [h for h in targets if h in self.allow and h != board_mod.OWNER]
+        if targets and not self._off() and self._allow_rate(-chat):
+            excerpt = f"From owner {author}: use read_chat with message {mid}." if from_owner else f"Use read_chat with message {mid}."
+            return self._start(mid, {
+                "event": "board.mention", "channel": "chat", "author": author, "from_owner": bool(from_owner),
+                "mentions": targets, "chat_id": chat, "message_id": mid, "title": "Project chat",
+                "excerpt": excerpt,
+                "url": self.board_url.rstrip("/") + "?tab=bots",
+            }, "chat")
 
     def event(self, post, mentions: list[str]) -> dict:
         thread_id = post.reply_to or post.id
@@ -187,17 +194,17 @@ class MentionNotifier:
             "url": f"{self.board_url.rstrip('/')}#post-{post.id}",
         }
 
-    def notify(self, post, participants=(), *, only=None, groups=None) -> threading.Thread | None:
+    def notify(self, post, *, only=None, groups=None, owner_participated: bool = False) -> threading.Thread | None:
         """Called after a post is saved. Never raises; returns the sender thread (for tests)."""
         try:
             if not self.enabled or os.environ.get(DISABLE_ENV, "").strip().lower() in ("1", "true", "yes"):
                 return None
             if SKIP_TAG in (post.tags or []):
                 return None
-            mentions = self.targets(post, participants)
+            mentions = self.targets(post)
             if only is not None:
                 mentions = [h for h in mentions if h in only]
-            if not self.jak_instant:
+            if not self.jak_instant or (getattr(post, "audience", "board") == "bots" and not owner_participated):
                 mentions = [h for h in mentions if h != board_mod.OWNER]
             if not mentions:
                 return None
@@ -208,7 +215,7 @@ class MentionNotifier:
             event = self.event(post, mentions)
             if groups is not None:
                 event["groups"] = [g for g in event["groups"] if g in groups]
-            event["participants"] = [h for h in self.participant_handles(participants) if h in mentions]
+            event["participants"] = []  # kept for webhook consumers; replies no longer ping thread participants
             body = json.dumps(event, separators=(",", ":")).encode("utf-8")
             sender = threading.Thread(target=self._send, args=(post.id, body), name=f"mention-{post.id}", daemon=True)
             sender.start()
@@ -351,6 +358,7 @@ def load(path: str | os.PathLike | None = None) -> MentionNotifier | None:
         rate_per_thread=int(data.get("rate_per_thread", 5)),
         rate_window_sec=float(data.get("rate_window_sec", 600)),
         aliases={_slug(k): tuple(v if isinstance(v, list) else [v]) for k, v in (data.get("aliases") or {}).items()},
+        display={_slug(k): _slug(v) for k, v in (data.get("display") or {}).items() if _slug(k) and _slug(v)},
         jak_instant=bool(data.get("jak_instant", False)),
     )
     log.info("mention pings %s for %d handles", "on" if notifier.enabled else "off (enabled = false)", len(notifier.allow))

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 
 import importlib
 import importlib.util
@@ -18,8 +20,21 @@ from aiohttp import web
 from homebase.auth import User
 
 
+log = logging.getLogger("homebase")
+
+# A tool id is one URL path segment: /t/<id>/, /api/tools/<id>/ and the admin_only gate all match on it.
+TOOL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+# What this build enforces from tool.toml, beyond the basics. The private deploy reads this literal (it doesn't
+# import the hub) and refuses a release whose manifests need something the pinned public build doesn't have.
+CAPABILITIES = ("admin_only",)
+
+
 class ToolError(Exception):
     pass
+
+
+class ToolIdError(ToolError):
+    """A tool id that isn't a single URL segment: the tool is skipped, never mounted."""
 
 
 @dataclass(frozen=True)
@@ -53,8 +68,14 @@ class Tool:
     # Static pages built as one self-contained HTML file often use inline
     # <script>, onclick= handlers, and eval(). Opt in per tool to allow them.
     allow_inline_scripts: bool = False
+    # admin_only = true in tool.toml: only the hub's admin sees the tool or can open it, whatever their access.
+    admin_only: bool = False
     chat: ChatConfig = field(default_factory=ChatConfig)
     raw: dict[str, Any] = field(default_factory=dict)
+
+    def visible_to(self, user: User) -> bool:
+        """The user may list and open this tool: the Tools area, and for an admin_only tool the admin alone."""
+        return user.can("tools") and (user.is_admin or not self.admin_only)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -105,7 +126,11 @@ def load_tools(
         for entry in sorted(Path(directory).iterdir()):
             if not entry.is_dir() or not (entry / "tool.toml").is_file():
                 continue
-            tool = load_tool(entry)
+            try:
+                tool = load_tool(entry)
+            except ToolIdError as exc:  # never listed or mounted; the other tools load as usual
+                log.warning("tool not loaded: %s", exc)
+                continue
             found[tool.id] = tool
     tools = [t for t in found.values() if include_disabled or t.enabled]
     tools.sort(key=lambda t: (t.sort, t.id))
@@ -120,6 +145,8 @@ def load_tool(directory: Path) -> Tool:
     toml_path = directory / "tool.toml"
     data = tomllib.loads(toml_path.read_text())
     tool_id = str(data.get("id") or directory.name)
+    if not TOOL_ID_RE.fullmatch(tool_id):
+        raise ToolIdError(f"{toml_path}: id {tool_id!r} must be one URL segment: a-z, 0-9, '_' or '-' (64 at most)")
     kind = str(data.get("kind", "")).strip()
     if kind not in {"static", "app"}:
         raise ToolError(f"{toml_path}: kind must be 'static' or 'app', got {kind!r}")
@@ -178,6 +205,7 @@ def load_tool(directory: Path) -> Tool:
         sort=int(data.get("sort") or 100),
         enabled=bool(data.get("enabled", True)),
         allow_inline_scripts=kind == "static" and bool(data.get("allow_inline_scripts", False)),
+        admin_only=data.get("admin_only", False) is True,
         chat=chat,
         raw=data,
     )

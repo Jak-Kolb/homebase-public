@@ -25,7 +25,7 @@ SECRETS = (
     ("Anthropic API key", r"\bsk-ant-[A-Za-z0-9_-]{20,}"),
     ("OpenAI API key", r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}"),
     ("xAI API key", r"\bxai-[A-Za-z0-9]{40,}"),
-    ("Google API key", r"\bAIza[0-9A-Za-z_-]{35}"),
+    ("Google API key", r"\bAIza[0-9A-Za-z_-]{16,}"),
     ("AWS access key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     ("Slack token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     ("Hugging Face token", r"\bhf_[A-Za-z0-9]{30,}"),

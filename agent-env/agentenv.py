@@ -42,6 +42,8 @@ STATE = STATE_DIR / "state.json"
 ROLLBACK_UNIT = "homebase-agents-rollback"
 ROLLBACK_AFTER_SEC = 120
 APPROVERD_GROUP = "approverd"
+DEFAULT_REPOS_ROOT = "/srv/shared/code"
+REPOS_ROOT_RE = re.compile(r"/[A-Za-z0-9._/@+-]+")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,20}$")
 SIZE_RE = re.compile(r"^\d+[KMGT]?$")
 
@@ -84,6 +86,7 @@ class Config:
     approverd: bool = False
     approverd_services_user: tuple[str, ...] = ()
     approverd_services_system: tuple[str, ...] = ()
+    repos_root: str = DEFAULT_REPOS_ROOT
 
 
 def load_config(path: Path) -> Config:
@@ -118,6 +121,9 @@ def load_config(path: Path) -> Config:
     owner = str(data.get("owner", ""))
     if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", owner):
         raise ConfigError("owner must be your Unix user name")
+    repos_root = str((data.get("approverd") or {}).get("repos_root", DEFAULT_REPOS_ROOT))
+    if not REPOS_ROOT_RE.fullmatch(repos_root):
+        raise ConfigError("approverd.repos_root must be an absolute folder path")
     return Config(
         owner=owner, group=str(data.get("group", "agents")), gid=int(data.get("gid", 1100)), agents=tuple(agents),
         dns=tuple(str(d) for d in net.get("dns", ["127.0.0.53"])), agent_ports=ports,
@@ -127,6 +133,7 @@ def load_config(path: Path) -> Config:
         approverd=bool((data.get("approverd") or {}).get("enabled", False)),
         approverd_services_user=tuple((data.get("approverd") or {}).get("services_user", [])),
         approverd_services_system=tuple((data.get("approverd") or {}).get("services_system", [])),
+        repos_root=repos_root,
     )
 
 
@@ -301,7 +308,7 @@ socket_group = "{APPROVERD_GROUP}"
 mirrors_dir = "/var/lib/approverd-mirrors"
 jak_uid = {owner_uid}
 jak_user = "{cfg.owner}"
-repos_root = "/srv/code"
+repos_root = "{cfg.repos_root}"
 public_repos = []
 data_roots = []
 services_system = {json.dumps(list(cfg.approverd_services_system))}
@@ -327,7 +334,7 @@ def guard_config(cfg: Config) -> str:
     return f"""# Written by homebase agent-env. Agents come from /etc/approverd.toml.
 state_dir = "/var/lib/agent-guard"
 log = "/var/log/agent-guard.log"
-repos_root = "/srv/code"
+repos_root = "{cfg.repos_root}"
 jak_user = "{cfg.owner}"
 data = []
 skip_repos = []
@@ -401,14 +408,15 @@ def _existing(db: str) -> set[str]:
     return {line.split(":", 1)[0] for line in out.splitlines() if line}
 
 
-def print_plan(plan: Plan) -> None:
+def print_plan(plan: Plan, *, confirm: bool = True) -> None:
     print("== files (written with these modes; existing ones are backed up first)")
     for path, (mode, content) in plan.files.items():
         print(f"  {oct(mode)[2:]:>4} {path}  ({len(content.splitlines())} lines)")
     print("== commands, in order")
     for cmd in plan.commands:
         print("  " + " ".join(cmd))
-    print(f"== automatic rollback after {ROLLBACK_AFTER_SEC} s unless you run: agentenv.py confirm")
+    if confirm:
+        print(f"== automatic rollback after {ROLLBACK_AFTER_SEC} s unless you run: agentenv.py confirm")
 
 
 # ------------------------------------------------------------------------------------- apply/undo

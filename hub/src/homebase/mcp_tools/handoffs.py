@@ -1,21 +1,20 @@
-"""Session-handoff tools (handoffs.py): read and save a named session's summary and archive.
+"""Shared agent memory tools (handoffs.py): read and save a named memory's summary and archive.
 
-Both scopes are opt-in: "all" doesn't include them, so an agent has them only when granted by name.
+Both scopes (memory:read / memory:write, plus legacy aliases handoff:read / handoff:write) are opt-in:
+"all" doesn't include them, so an agent has them only when granted by name.
 """
 
 from __future__ import annotations
 
 from homebase import handoffs as store
-from homebase.api_tokens import HANDOFF_READ, HANDOFF_WRITE, agent_name
+from homebase.api_tokens import HANDOFF_READ, HANDOFF_WRITE, MEMORY_READ, MEMORY_WRITE, agent_name
 from homebase.handoffs import HandoffError, HandoffStore
-from homebase.mcp_tools import McpTool, ToolContext
+from homebase.mcp_tools import GENERAL, McpTool, ToolContext
 
 DATA_RULE = ("Never save human-subject neural data, credentials, tokens or other secrets, B2T test sentences, or "
              "pasted course material; refer to a note by its path instead.")
-PROTOCOL = ("Read the summary when you pick a session up (get_handoff); save a new summary when you compact, or "
-            "at a milestone if you can't hook compaction (handing work to a bot, a task closing, Jak confirming "
-            "a deploy). Name the handoff on the first line of a board post or message_bot text, e.g. "
-            "'handoff: b2t-decoder-study'.")
+PROTOCOL = ("Retrieve only when needed. Keep one short project memory. Save major decisions, "
+            "deploys, transfers and final outcomes. Omit daily chat.")
 NAME = {"type": "string", "maxLength": store.MAX_NAME,
         "description": "<area>-<topic>, lowercase, e.g. b2t-decoder-study."}
 
@@ -34,7 +33,7 @@ def _entries(entries) -> str:
 
 
 def _head(h) -> str:
-    lines = [f"handoff: {h.name}: {h.title}",
+    lines = [f"memory: {h.name}: {h.title}",
              (f"revision {h.revision} · {h.state} · created by {h.created_by} at {h.created_at} · "
               f"updated by {h.updated_by} at {h.updated_at}"),
              (f"archive: {h.entries} entries, newest seq {h.newest_seq if h.newest_seq is not None else '-'}, "
@@ -51,7 +50,7 @@ def tool_list_handoffs(ctx: ToolContext, args: dict) -> tuple[str, bool]:
         return str(exc), True
     ctx.meta["results"] = len(found)
     if not found:
-        return "No handoffs match.", False
+        return "No memory entries match.", False
     return "\n".join(
         f"{h.name} | {h.title} | {h.state} | revision {h.revision} | updated by {h.updated_by} at {h.updated_at} | "
         f"summary {store.size(h.summary):,} B | archive {h.archive_bytes:,} B ({store.tokens(h.archive_bytes)})"
@@ -92,7 +91,7 @@ def tool_search_handoffs(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     note = "" if complete else (f"\n(Searched the newest {store.SEARCH_SCAN_CAP // (1024 * 1024)} MiB of archive "
                                 "entries only; read older ones with get_archive.)")
     if not hits:
-        return "Nothing found. Try other distinctive words, or list_handoffs." + note, False
+        return "Nothing found. Try other distinctive words, or list_memory." + note, False
     return "\n".join(f"{h['name']}" + (f" #{h['seq']}" if h["seq"] is not None else " (summary)") + f": {h['excerpt']}"
                      for h in hits) + note, False
 
@@ -123,42 +122,87 @@ def tool_rewrite_archive(ctx: ToolContext, args: dict) -> tuple[str, bool]:
             f"{_room(done['archive_bytes'])}, {target} the {store.SHRINK_TARGET:,}-byte shrink target."), False
 
 
+_LIST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "state": {"type": "string", "enum": ["open", "closed", "all"]},
+        "query": {"type": "string", "maxLength": 200, "description": "Only names or titles containing this."},
+    },
+    "additionalProperties": False,
+}
+_GET_SCHEMA = {
+    "type": "object",
+    "properties": {"name": NAME, "tail": {"type": "integer", "minimum": 0, "maximum": store.TAIL_MAX}},
+    "required": ["name"],
+    "additionalProperties": False,
+}
+_SEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {"query": {"type": "string", "maxLength": 500}, "include_archive": {"type": "boolean"}},
+    "required": ["query"],
+    "additionalProperties": False,
+}
+_SAVE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "name": NAME,
+        "revision": {"type": "integer", "minimum": 0,
+                     "description": "0 to create; the revision you last read when changing summary, title, "
+                                    "state or waiting_on_jak."},
+        "summary": {"type": "string", "description": f"Current state, decisions, open items (<= {store.MAX_SUMMARY // 1024} KiB)."},
+        "append": {"type": "string", "description": f"Detail to add to the archive (<= {store.MAX_CALL // 1024} KiB); needs no revision."},
+        "title": {"type": "string", "maxLength": store.MAX_TITLE},
+        "state": {"type": "string", "enum": list(store.STATES)},
+        "waiting_on_jak": {"type": "array", "maxItems": store.MAX_WAITING,
+                           "items": {"type": "string", "maxLength": store.MAX_WAITING_ITEM},
+                           "description": "Open items waiting on Jak (replaces the list; [] clears it)."},
+    },
+    "required": ["name"],
+    "additionalProperties": False,
+}
+
+_LIST_DESC = ("List shared memory entries (a named topic's summary plus archive): name, title, state, revision, last "
+              "author and time, sizes, and how many items wait on Jak. Open ones by default. " + PROTOCOL)
+_GET_DESC = ("Read one memory entry's summary, its revision (needed to save), the newest archive seq and the "
+             "archive's size against its cap. tail=N also returns the newest N archive entries (up to "
+             f"{store.TAIL_MAX}, about 64 KiB). Read get_archive only when the summary isn't enough. " + PROTOCOL)
+_SEARCH_DESC = ("Keyword (BM25) search over memory names, titles and summaries, and over archive entries "
+                "with include_archive (the newest 8 MiB of entries). Returns names, seq numbers and short excerpts.")
+_SAVE_DESC = (
+    "Create a memory entry (revision 0 and a summary) or save to one. Write what it is, how it works, why, "
+    "where it lives. No quotes, briefs or chat. A new summary, title, state or "
+    "waiting_on_jak needs the revision you last read; if someone saved in between it is refused, so "
+    "re-read, merge and save again. The replaced summary goes into the archive. append adds one archive "
+    f"entry (up to {store.MAX_CALL // 1024} KiB) and needs no revision. Summary up to "
+    f"{store.MAX_SUMMARY // 1024} KiB. The archive is capped at {store.ARCHIVE_CAP:,} bytes (about 300k "
+    f"tokens): an append over it is refused; shrink to about {store.SHRINK_TARGET:,} bytes with "
+    "rewrite_archive first. " + PROTOCOL + " " + DATA_RULE
+)
+
 TOOLS = [
+    # Canonical Memory tools
     McpTool(
-        name="list_handoffs",
-        title="List session handoffs",
-        description="List handoffs (a named session's summary plus archive): name, title, state, revision, last "
-                    "author and time, sizes, and how many items wait on Jak. Open ones by default. " + PROTOCOL,
-        input_schema={
-            "type": "object",
-            "properties": {
-                "state": {"type": "string", "enum": ["open", "closed", "all"]},
-                "query": {"type": "string", "maxLength": 200, "description": "Only names or titles containing this."},
-            },
-            "additionalProperties": False,
-        },
+        name="list_memory",
+        title="List shared memory",
+        description=_LIST_DESC,
+        input_schema=_LIST_SCHEMA,
         func=tool_list_handoffs,
-        scope=HANDOFF_READ,
-        audit_args=("state",),  # the query is redacted in the audit log
+        scope=MEMORY_READ,
+        kind=GENERAL,
+        audit_args=("state",),
     ),
     McpTool(
-        name="get_handoff",
-        title="Read a session handoff",
-        description="Read one handoff's summary, its revision (needed to save), the newest archive seq and the "
-                    "archive's size against its cap. tail=N also returns the newest N archive entries (up to "
-                    f"{store.TAIL_MAX}, about 64 KiB). Read get_archive only when the summary isn't enough. " + PROTOCOL,
-        input_schema={
-            "type": "object",
-            "properties": {"name": NAME, "tail": {"type": "integer", "minimum": 0, "maximum": store.TAIL_MAX}},
-            "required": ["name"],
-            "additionalProperties": False,
-        },
+        name="get_memory",
+        title="Read shared memory",
+        description=_GET_DESC,
+        input_schema=_GET_SCHEMA,
         func=tool_get_handoff,
-        scope=HANDOFF_READ,
+        scope=MEMORY_READ,
+        kind=GENERAL,
     ),
     McpTool(
         name="get_archive",
-        title="Read a handoff's archive",
+        title="Read a memory's archive",
         description="Archive entries in seq order from from_seq, at most limit entries and max_bytes of text "
                     f"(default {store.READ_DEFAULT // 1024} KiB, at most {store.READ_CAP // 1024} KiB; always at "
                     "least one entry). Returns next_seq to continue from.",
@@ -174,60 +218,33 @@ TOOLS = [
             "additionalProperties": False,
         },
         func=tool_get_archive,
-        scope=HANDOFF_READ,
+        scope=MEMORY_READ,
+        kind=GENERAL,
     ),
     McpTool(
-        name="search_handoffs",
-        title="Search session handoffs",
-        description="Keyword (BM25) search over handoff names, titles and summaries, and over archive entries "
-                    "with include_archive (the newest 8 MiB of entries). Returns names, seq numbers and short "
-                    "excerpts.",
-        input_schema={
-            "type": "object",
-            "properties": {"query": {"type": "string", "maxLength": 500}, "include_archive": {"type": "boolean"}},
-            "required": ["query"],
-            "additionalProperties": False,
-        },
+        name="search_memory",
+        title="Search shared memory",
+        description=_SEARCH_DESC,
+        input_schema=_SEARCH_SCHEMA,
         func=tool_search_handoffs,
-        scope=HANDOFF_READ,
-        audit_args=("include_archive",),  # the query is redacted in the audit log
+        scope=MEMORY_READ,
+        kind=GENERAL,
+        audit_args=("include_archive",),
     ),
     McpTool(
-        name="save_handoff",
-        title="Save a session handoff",
-        description=(
-            "Create a handoff (revision 0 and a summary) or save to one. A new summary, title, state or "
-            "waiting_on_jak needs the revision you last read; if someone saved in between it is refused, so "
-            "re-read, merge and save again. The replaced summary goes into the archive. append adds one archive "
-            f"entry (up to {store.MAX_CALL // 1024} KiB) and needs no revision. Summary up to "
-            f"{store.MAX_SUMMARY // 1024} KiB. The archive is capped at {store.ARCHIVE_CAP:,} bytes (about 300k "
-            f"tokens): an append over it is refused; shrink to about {store.SHRINK_TARGET:,} bytes with "
-            "rewrite_archive first. " + PROTOCOL + " " + DATA_RULE
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "name": NAME,
-                "revision": {"type": "integer", "minimum": 0, "description": "From get_handoff; 0 creates."},
-                "summary": {"type": "string", "description": "Current state, decisions, open items. Markdown."},
-                "append": {"type": "string", "description": "One archive entry: the detail."},
-                "title": {"type": "string", "maxLength": store.MAX_TITLE},
-                "state": {"type": "string", "enum": list(store.STATES)},
-                "waiting_on_jak": {"type": "array", "maxItems": store.MAX_WAITING,
-                                   "items": {"type": "string", "maxLength": store.MAX_WAITING_ITEM},
-                                   "description": "Open items waiting on Jak (replaces the list; [] clears it)."},
-            },
-            "required": ["name"],
-            "additionalProperties": False,
-        },
+        name="save_memory",
+        title="Save shared memory",
+        description=_SAVE_DESC,
+        input_schema=_SAVE_SCHEMA,
         func=tool_save_handoff,
-        scope=HANDOFF_WRITE,
+        scope=MEMORY_WRITE,
+        kind=GENERAL,
         read_only=False,
-        audit_args=False,  # the text never goes to the audit log, saved or refused
+        audit_args=False,
     ),
     McpTool(
         name="rewrite_archive",
-        title="Shrink a handoff's archive",
+        title="Shrink a memory's archive",
         description=(
             "Replace archive entries from_seq..to_seq with one condensed entry holding text, or cut them when text "
             "is empty. Needs the current revision. The replaced entries are kept whole in a backup that only the "
@@ -247,7 +264,49 @@ TOOLS = [
             "additionalProperties": False,
         },
         func=tool_rewrite_archive,
+        scope=MEMORY_WRITE,
+        kind=GENERAL,
+        read_only=False,
+        audit_args=False,
+    ),
+    # Backward-compatible Handoff aliases (same store & behavior)
+    McpTool(
+        name="list_handoffs",
+        title="List shared memory (alias for list_memory)",
+        description="Old name for list_memory; same arguments.",
+        input_schema=_LIST_SCHEMA,
+        func=tool_list_handoffs,
+        scope=HANDOFF_READ,
+        kind=GENERAL,
+        audit_args=("state",),
+    ),
+    McpTool(
+        name="get_handoff",
+        title="Read shared memory (alias for get_memory)",
+        description="Old name for get_memory; same arguments.",
+        input_schema=_GET_SCHEMA,
+        func=tool_get_handoff,
+        scope=HANDOFF_READ,
+        kind=GENERAL,
+    ),
+    McpTool(
+        name="search_handoffs",
+        title="Search shared memory (alias for search_memory)",
+        description="Old name for search_memory; same arguments.",
+        input_schema=_SEARCH_SCHEMA,
+        func=tool_search_handoffs,
+        scope=HANDOFF_READ,
+        kind=GENERAL,
+        audit_args=("include_archive",),
+    ),
+    McpTool(
+        name="save_handoff",
+        title="Save shared memory (alias for save_memory)",
+        description="Old name for save_memory; same arguments.",
+        input_schema=_SAVE_SCHEMA,
+        func=tool_save_handoff,
         scope=HANDOFF_WRITE,
+        kind=GENERAL,
         read_only=False,
         audit_args=False,
     ),

@@ -7,15 +7,6 @@ permissions:
   contents: read
 
 jobs:
-  tests:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - name: Tests
-        working-directory: hub
-        run: uv sync --frozen --group dev && uv run pytest -q && uv run pytest -q ../agent-env/tests ../agent-env/approverd/tests
-
   secrets:
     runs-on: ubuntu-latest
     steps:

@@ -6,11 +6,12 @@ import json
 import logging
 import math
 import re
-import subprocess
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from homebase.js_data import read_collections
 
 log = logging.getLogger("homebase.retrieval")
 
@@ -132,39 +133,12 @@ def load_chunks_from_file(path: Path) -> list[Chunk]:
 
 
 def _load_js_collections(path: Path) -> dict[str, Any]:
-    try:
-        data = _load_js_with_node(path)
-        if data:
-            return data
-        log.info("node parse returned no collections for %s; trying a simple extractor", path.name)
-    except Exception as exc:
-        log.info("node parse failed for %s (%s); trying a simple extractor", path.name, exc)
+    """The collections in a .js study file, read as data. The file is never run."""
+    data = read_collections(path.read_text(encoding="utf-8", errors="replace"), NAMED_COLLECTIONS)
+    if any(value is not None for value in data.values()):
+        return data
+    log.info("no collections read from %s; trying a simple extractor", path.name)
     return _load_js_arrays_fallback(path)
-
-
-def _load_js_with_node(path: Path) -> dict[str, Any]:
-    script = r"""
-const fs = require('fs');
-const vm = require('vm');
-const file = process.argv[1];
-const names = process.argv.slice(2);
-const code = fs.readFileSync(file, 'utf8');
-const exportLine = 'globalThis.__HOMEBASE_EXPORT__ = {' +
-  names.map((n) => n + ': (typeof ' + n + ' !== "undefined" ? ' + n + ' : null)').join(',') +
-  '};';
-const sandbox = {};
-vm.createContext(sandbox);
-vm.runInContext(code + '\n' + exportLine, sandbox, {timeout: 5000, displayErrors: true, filename: file});
-process.stdout.write(JSON.stringify(sandbox.__HOMEBASE_EXPORT__ || {}));
-"""
-    result = subprocess.run(
-        ["node", "-e", script, str(path), *NAMED_COLLECTIONS],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    return json.loads(result.stdout or "{}")
 
 
 def _load_js_arrays_fallback(path: Path) -> dict[str, Any]:

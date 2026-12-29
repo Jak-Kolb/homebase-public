@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>homebase — Bot Handoffs</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/layout.css">
+<link rel="stylesheet" href="/static/look.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+{{header}}
+
+<main class="page" id="main">
+  <h1>Handoffs</h1>
+  <p class="lede">When a bot runs into its usage limit, its work moves to another bot. The bots' notes are in <a href="/memory">Memory</a>.</p>
+  <p id="bhError" class="error" hidden></p>
+
+  <div class="bh-state">
+    <strong id="bhStateLabel">Loading…</strong>
+    <button type="button" id="bhToggleBtn" class="secondary small">Toggle</button>
+    <button type="button" id="bhDrillBtn" class="text small">Run a test handoff</button>
+    <span id="bhDrillMsg" class="muted small" role="status"></span>
+  </div>
+  <p id="bhThresholds" class="muted"></p>
+
+  <h2>Usage</h2>
+  <div class="table-wrap text-table">
+    <table class="access-table">
+      <thead><tr><th>Bot</th><th>5 hours</th><th>Week</th><th>State</th><th></th></tr></thead>
+      <tbody id="bhPoolRows"></tbody>
+    </table>
+  </div>
+
+  <h2>History</h2>
+  <div class="table-wrap text-table">
+    <table class="access-table">
+      <thead><tr><th>Work</th><th>From, to</th><th>Why</th><th>State</th><th>Last change</th></tr></thead>
+      <tbody id="bhRows"></tbody>
+    </table>
+  </div>
+  <p id="bhEmpty" class="muted" hidden>No bot handoffs yet.</p>
+</main>
+<script src="/static/bot_handoffs.js"></script>
+</body>
+</html>

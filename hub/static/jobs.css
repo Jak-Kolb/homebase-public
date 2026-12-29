@@ -1,0 +1,69 @@
+/* Board posts that run as a job (jobs.js). */
+.job { margin: 10px 0; container: job / inline-size; }
+.job-step {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 8px; align-items: center;
+  padding: 10px 0; border-top: 1px solid var(--line);
+}
+.job-steps > .job-step:last-child { border-bottom: 1px solid var(--line); }
+.job-name { font-weight: 650; }
+.job-status { color: var(--muted); font-size: 0.9rem; }
+.job-step > .job-status { grid-area: 1 / 2; justify-self: end; }
+.job-step select { min-width: 0; min-height: 40px; margin: 0; padding: 6px 8px; border-radius: 8px; font-size: 16px; text-overflow: ellipsis; }
+.job-bot, .job-fixed, .job-model-note, .job-note, .job-step > .job-confirm { grid-column: 1 / -1; }
+.job-fixed { overflow-wrap: anywhere; }
+.job-model-note { color: var(--muted); font-size: 0.9rem; }
+.job-note { margin: 0; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+.is-working > .job-status { color: var(--accent); font-weight: 600; }
+.is-working > .job-status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: currentColor; }
+.is-switching > .job-status, .is-waiting_jak > .job-status { color: var(--warn); font-weight: 600; }
+.is-failed > .job-status { color: var(--danger); font-weight: 600; }
+.is-done > .job-status { color: var(--ok); }
+
+.job-banner, .job-step > .job-confirm {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; padding: 10px 12px;
+  border-radius: 10px; background: var(--warn-bg);
+}
+.job-step > .job-confirm { margin: 0; }
+.job-banner.is-good { background: var(--ok-bg); }
+.job-banner p, .job-confirm p { flex: 1 1 220px; margin: 0; }
+.job-step > .job-confirm p { flex-basis: 100%; }
+.job-done { margin: 10px 0; }
+.job-banner label { flex: 1 1 100%; }
+.job-banner button, .job-confirm button, .job-script button { min-height: 36px; }
+.job-banner label + div { display: flex; gap: 8px; }
+
+.job-release { margin-top: 14px; }
+.job-release h3 { margin: 0 0 8px; font-size: 1rem; }
+.job-script { margin: 0 0 10px; }
+.job-script > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.job-script pre {
+  max-height: 260px; margin: 6px 0 0; padding: 10px; overflow: auto; border-radius: 8px; background: var(--input);
+  font: 0.85rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* A new post */
+.job-compose { min-width: 0; margin: 0 0 14px; padding: 0; border: 0; container: job / inline-size; }
+.job-compose legend { padding: 0; font-weight: 600; }
+.job-compose .job-ticks, .job-compose .job-options { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.job-compose .job-options { margin-top: 8px; }
+.job-compose .job-options[hidden] { display: none; }
+.job-compose label.tick { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; font-weight: 400; }
+.job-compose label.tick input { width: 18px; height: 18px; margin: 0; }
+.job-compose label.tick:has(input:disabled) { color: var(--muted); }
+.job-compose #jobReset { margin-top: 10px; }
+.job-compose #jobReset[hidden], .job-compose label.tick[hidden] { display: none; }
+.job-pickers:empty { display: none; }
+.job-pickers .job-name { grid-column: 1 / -1; }
+
+@container job (min-width: 560px) {
+  .job-step { grid-template-columns: 92px minmax(130px, 1.3fr) minmax(110px, 1.1fr) minmax(90px, .8fr) 112px; padding: 7px 0; }
+  .job-step select { min-height: 36px; font-size: 0.9rem; }
+  .job-step > .job-status { grid-area: 1 / 5; }
+  .job-bot, .job-pickers .job-name { grid-column: auto; }
+  .job-fixed { grid-column: 2 / 5; }
+  .job-model-note { grid-column: 3 / 5; }
+  .job-note, .job-step > .job-confirm { grid-column: 2 / -1; }
+  .job-step > .job-confirm p { flex-basis: 220px; }
+  .job-pickers .job-step { grid-template-columns: 92px minmax(130px, 1.3fr) minmax(110px, 1.1fr) minmax(90px, .8fr); }
+}
+@media (max-width: 640px) { .job-step select { font-size: 16px; } }

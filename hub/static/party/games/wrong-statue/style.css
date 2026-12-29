@@ -1,0 +1,101 @@
+/* A museum at night: green damask wall, a skylight, and everybody on a pedestal. */
+.tv .g-wrong-statue .hall{position:absolute;inset:0;overflow:hidden;color:#fdf3dc;
+  background:linear-gradient(#0000 0 77%,#c9a45a 77% 77.6%,#0000 77.6%),
+  repeating-linear-gradient(90deg,#0000 0 5.9rem,#ffffff08 5.9rem 6rem),
+  radial-gradient(70% 70% at 50% 25%,#2f6b5a,#153a33 60%,#0c2521)}
+.tv .g-wrong-statue .hall::after{content:"";position:absolute;inset:77.6% 0 0;background:repeating-linear-gradient(90deg,#5b3a20 0 7rem,#4d3019 7rem 14rem);box-shadow:inset 0 1.2rem 1.6rem -.6rem #0009;z-index:0}
+.tv .g-wrong-statue .words{position:absolute;left:19rem;right:19rem;top:2.4rem;text-align:center;z-index:3}
+.tv .g-wrong-statue .round{position:absolute;left:3rem;top:2.6rem;z-index:7;font-size:2rem;font-weight:800;color:#2a1c07;background:#e8c069;padding:.5rem 1.2rem}
+.tv .g-wrong-statue .round.last{background:#d9482f;color:#fff}
+.tv .g-wrong-statue h1{font-size:6.8rem;font-weight:900;line-height:1;text-shadow:0 .3rem 0 #0006}
+.tv .g-wrong-statue .sub{font-size:2.3rem;line-height:1.25;margin-top:.8rem;color:#e9e2c4}
+.tv .g-wrong-statue .window{position:absolute;left:50%;top:18.4rem;width:18rem;height:9.6rem;margin-left:-9rem;border-radius:9rem 9rem 0 0;border:.7rem solid #c9a45a;background:
+  linear-gradient(90deg,#0000 48.5%,#c9a45a 48.5% 51.5%,#0000 51.5%),radial-gradient(circle at 70% 42%,#fff6cf 0 1.7rem,#fff6cf33 1.8rem 3rem,#0000 3.1rem),linear-gradient(#14264d,#37548c)}
+.tv .g-wrong-statue .plinths{position:absolute;left:3rem;right:3rem;bottom:4.6rem;display:flex;justify-content:center;align-items:flex-end;gap:1rem;z-index:2;--w:min(15rem,calc(93rem / var(--n) - 1rem))}
+.tv .g-wrong-statue .st{width:var(--w);display:flex;flex-direction:column;align-items:center;position:relative}
+.tv .g-wrong-statue .st.off{opacity:.45}
+.tv .g-wrong-statue .bust{font-size:calc(var(--w) * .62);line-height:1.1;filter:grayscale(1) contrast(.85) brightness(1.25) drop-shadow(0 .4rem .3rem #0008);transition:filter .5s}
+.tv .g-wrong-statue .ped{width:100%;display:flex;flex-direction:column;align-items:center}
+.tv .g-wrong-statue .ped::before{content:"";width:100%;height:1.3rem;border-radius:.3rem;background:linear-gradient(#f4efe2,#cfc7b4)}
+.tv .g-wrong-statue .plate{width:90%;min-height:9rem;box-sizing:border-box;padding:1rem .1rem;background:linear-gradient(90deg,#b9b09b,#ece5d5 35%,#d8cfbb 70%,#a59c87);color:#2b2415;display:flex;flex-direction:column;align-items:center;gap:.3rem;text-align:center}
+.tv .g-wrong-statue .plate b{font-size:min(1.9rem,calc(var(--w) * .18));line-height:1.1;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.tv .g-wrong-statue .plate span{font-size:1.8rem}
+.tv .g-wrong-statue .plate .got{background:#1d6b4b;color:#fff;border-radius:2rem;padding:.1rem .9rem;font-weight:800}
+.tv .g-wrong-statue .voted .plate span{background:#2b2415;color:#f3d58c;border-radius:2rem;padding:.1rem .9rem}
+.tv .g-wrong-statue .freeze .bust{animation:ws-wob .5s infinite alternate ease-in-out}
+.tv .g-wrong-statue .st:nth-child(2n) .bust{animation-delay:-.25s}
+@keyframes ws-wob{from{transform:rotate(-9deg)}to{transform:rotate(9deg)}}
+/* the night guard's torch */
+.tv .g-wrong-statue .hold .words{z-index:6}
+.tv .g-wrong-statue .torch{position:absolute;inset:0;z-index:5;background:radial-gradient(circle 17rem at var(--x) 70%,#ffefb000 0 55%,#02100dd9 100%);animation:ws-sweep 7s infinite alternate ease-in-out}
+@property --x{syntax:"<percentage>";inherits:false;initial-value:50%}
+@keyframes ws-sweep{0%{--x:12%}30%{--x:62%}45%{--x:48%}75%{--x:90%}100%{--x:25%}}
+/* learn: three covered paintings. freeze: a big count. */
+.tv .g-wrong-statue .secret{position:absolute;left:0;right:0;top:15.4rem;display:flex;justify-content:center;gap:2.4rem}
+.tv .g-wrong-statue .canvas{border:1rem solid #c9a45a;outline:.25rem solid #7d5c22;background:radial-gradient(#4a6f86,#22384a);box-shadow:0 1rem 1.6rem #0008;padding:.6rem;display:grid;place-items:center}
+.tv .g-wrong-statue .secret .canvas{width:13rem;height:14rem;animation:ws-peek 1.6s infinite alternate ease-in-out}
+.tv .g-wrong-statue .secret .canvas:nth-child(2){animation-delay:-.5s}.tv .g-wrong-statue .secret .canvas:nth-child(3){animation-delay:-1s}
+.tv .g-wrong-statue .secret b{font-size:8rem;color:#f3d58c;line-height:1}
+@keyframes ws-peek{to{transform:rotate(2.5deg) translateY(-.6rem)}}
+.tv .g-wrong-statue .count{position:absolute;left:0;right:0;top:12rem;height:18rem;display:grid;place-items:center}
+.tv .g-wrong-statue .count b{grid-area:1/1;font-size:17rem;line-height:1;color:#f3d58c;opacity:0;animation:ws-count 1.25s calc(var(--i)*1.25s) both}
+@keyframes ws-count{0%{transform:scale(2.2);opacity:0}25%,75%{transform:none;opacity:1}100%{transform:scale(.6);opacity:0}}
+/* the reveal */
+.tv .g-wrong-statue .acc{display:flex;flex-wrap:wrap;justify-content:center;gap:.2rem;margin-bottom:.3rem}
+.tv .g-wrong-statue .acc span{display:grid;place-items:center;width:3.4rem;height:3.4rem;border-radius:50%;background:var(--c);border:.25rem solid #fff;font-size:2rem}
+.tv .g-wrong-statue .b0 .acc span:last-child{animation:ws-land .35s cubic-bezier(.3,1.6,.5,1) both}
+@keyframes ws-land{from{transform:translateY(-16rem) scale(1.8);opacity:0}}
+.tv .g-wrong-statue .reveal.b1 .words{z-index:6}
+.tv .g-wrong-statue .reveal.b1 .torch{animation-duration:1.1s}
+.tv .g-wrong-statue .reveal .plinths{--w:min(13rem,calc(93rem / var(--n) - 1rem))}
+.tv .g-wrong-statue .wall{position:absolute;left:0;right:0;top:11.4rem;display:flex;justify-content:center;gap:5rem;z-index:3}
+.tv .g-wrong-statue .frame{margin:0;text-align:center;animation:ws-drop .5s cubic-bezier(.3,1.5,.5,1) both}
+.tv .g-wrong-statue .b3 .frame{animation:none}
+@keyframes ws-drop{from{transform:translateY(-22rem)}}
+.tv .g-wrong-statue svg{width:15rem;height:12.6rem;display:block}
+.tv .g-wrong-statue .fake .canvas{background:radial-gradient(#e2653f,#8e2417);border-color:#ffe08a}
+.tv .g-wrong-statue .fake{transform:rotate(3deg) scale(1.06)}
+.tv .g-wrong-statue figcaption{display:inline-block;margin-top:-.4rem;position:relative;font-size:2rem;line-height:1.15;font-weight:800;color:#2a1c07;background:#e8c069;padding:.25rem 1rem}
+.tv .g-wrong-statue .reveal .plate{min-height:7rem;padding-top:.7rem}
+.tv .g-wrong-statue .dim .bust{opacity:.75}
+.tv .g-wrong-statue .odd .bust{filter:drop-shadow(0 0 1.6rem #ffe08a);animation:ws-hop .5s infinite alternate ease-out}
+.tv .g-wrong-statue .odd .plate{background:#e8c069}
+.tv .g-wrong-statue .odd .ped::after{content:"";position:absolute;bottom:0;left:18%;width:64%;height:7rem;background:linear-gradient(115deg,#0000 47%,#5b4a22 47.6% 49%,#0000 49.6%),linear-gradient(68deg,#0000 58%,#5b4a22 58.5% 59.8%,#0000 60.4%);pointer-events:none}
+@keyframes ws-hop{to{transform:translateY(-1.1rem) rotate(6deg)}}
+.tv .g-wrong-statue h1.long{font-size:5.4rem}
+.tv .g-wrong-statue .ped{position:relative}
+.tv .g-wrong-statue .paid{position:absolute;left:-.4rem;right:-.4rem;bottom:-.6rem;min-height:8rem;display:grid;align-content:center;z-index:4;text-align:center;background:var(--good,#3ddc84);color:#06331b;border-radius:1.2rem;padding:.3rem .9rem .5rem;line-height:1.05;animation:pop .4s cubic-bezier(.2,1.8,.4,1)}
+.tv .g-wrong-statue .paid b{display:block;font-size:min(3.4rem,calc(var(--w)*.36));font-weight:900}.tv .g-wrong-statue .paid i{font-style:normal;font-size:min(1.7rem,calc(var(--w)*.2));font-weight:700}
+.tv .g-wrong-statue .b3 .acc{display:none}
+.tv .g-wrong-statue .flash{position:absolute;inset:0;background:#fff6cf;z-index:9;pointer-events:none;animation:ws-flash .6s ease-out both}@keyframes ws-flash{to{opacity:0}}
+@media (prefers-reduced-motion:reduce){.tv .g-wrong-statue .torch,.tv .g-wrong-statue .bust{animation-duration:12s}.tv .g-wrong-statue .count b:first-child{opacity:1;animation:none}.tv .g-wrong-statue .flash{display:none}}
+/* ---------- phones ---------- */
+.phone body:has(.g-wrong-statue){background:#123730}
+.phone .turn.you:has(~ .g-wrong-statue){background:#e8c069;color:#2a1c07}
+.phone .g-wrong-statue{background:linear-gradient(#2f6b5a,#123730)}
+.phone .g-wrong-statue .pose{height:100%;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:10px 14px 14px;text-align:center;color:#fdf3dc}
+.phone .g-wrong-statue .pose h2{font-size:32px;line-height:1.05;margin:0;overflow-wrap:anywhere}
+.phone .g-wrong-statue .pose p{margin:0;font-size:20px;line-height:1.2}
+.phone .g-wrong-statue .pose .say{font-size:24px;font-weight:800;color:#f3d58c}
+.phone .g-wrong-statue svg{width:min(76vw,42vh);height:min(76vw,42vh);border:10px solid #c9a45a;outline:2px solid #7d5c22;background:radial-gradient(#4a6f86,#22384a);box-sizing:border-box}
+.phone .g-wrong-statue .result svg{width:min(56vw,28vh);height:min(56vw,28vh);border-width:7px}
+.phone .g-wrong-statue .gain{font-size:84px;line-height:1;font-weight:900;color:#3ddc84}.phone .g-wrong-statue .gain.none{color:#fdf3dc80}
+.phone .g-wrong-statue .ballot{width:170px;height:170px;border-radius:50%;background:var(--c);display:grid;place-items:center;font-size:100px;border:8px solid #e8c069}
+.phone .g-wrong-statue .lineup{width:100%;height:100%;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.phone .g-wrong-statue .lineup button{border-radius:14px;background:var(--c);color:#14091f;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:20px;border:5px solid transparent;min-height:84px;padding:4px;overflow:hidden}
+.phone .g-wrong-statue .lineup span{font-size:54px;line-height:1.05}.phone .g-wrong-statue .lineup.many span{font-size:36px}
+.phone .g-wrong-statue .lineup button:disabled{opacity:.35}.phone .g-wrong-statue .lineup button.on{opacity:1;border-color:#fff}
+/* ---------- how to play ---------- */
+.tut-box.g-wrong-statue{background:linear-gradient(#0000 78%,#c9a45a 78% 79%,#5b3a20 79%),radial-gradient(70% 90% at 50% 20%,#2f6b5a,#0c2521);transition:.4s}
+.tut-box.g-wrong-statue.dark{background:linear-gradient(#0000 78%,#4a3c20 78% 79%,#21150b 79%),#05110f}
+.tut-end .tut-box.g-wrong-statue,.tut-end .tut-box.g-wrong-statue.dark{background:radial-gradient(70% 90% at 50% 20%,#2f6b5a,#0c2521)}
+.g-wrong-statue .tut-phone svg{width:100%;height:auto}.g-wrong-statue .tut-phone .q{font-size:9rem;color:#f3d58c}
+.g-wrong-statue .tut-phone.xl{width:27rem;height:33.5rem}
+.g-wrong-statue .tst{position:relative;display:grid;justify-items:center;font-size:2.2rem;width:18rem;transition:opacity .2s,transform .3s}
+.g-wrong-statue .tst svg{width:19rem;height:20rem}.g-wrong-statue .tst b{background:#ece5d5;color:#2b2415;padding:.4rem 1.4rem;width:100%;text-align:center}
+.g-wrong-statue .tst .face{position:absolute;left:50%;top:3.4rem;translate:-50% 0;font-size:5.6rem;line-height:1}
+.g-wrong-statue .tst.jump{animation:pop .3s}.g-wrong-statue .dark .tst{opacity:.18}.g-wrong-statue.dark .tst{opacity:.18}.g-wrong-statue.dark .tst.lit{opacity:1;transform:scale(1.06)}
+.g-wrong-statue .tst.odd b{background:#d9482f;color:#fff}
+.g-wrong-statue .tgrid{display:grid;grid-template-columns:1fr 1fr;gap:1rem;height:100%}
+.g-wrong-statue .tut-pick{background:var(--c);color:#14091f;border-radius:1.2rem;display:grid;place-items:center;align-content:center;font-size:2.1rem}.g-wrong-statue .tut-pick span{font-size:5rem;line-height:1.1}
+.g-wrong-statue .tut-pick.tapped{outline:.5rem solid #fff}

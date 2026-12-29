@@ -131,18 +131,24 @@ class ChatRuntime:
     user message to the gateway).
     """
 
-    def __init__(self, notes: NotesStore | None = None) -> None:
+    def __init__(self, notes: NotesStore | None = None, materials=None) -> None:
         self.limiter = ChatLimiter()
         self.session: aiohttp.ClientSession | None = None
-        # The notes library, for grounding the admin's chats (notes_grounding.py).
+        # The notes library, for grounding chats in it (notes_grounding.py).
         self.notes = notes
+        # Per-user Materials (materials.Materials): which part of the library each account sees.
+        self.materials = materials
+
+    def notes_for(self, user: User):
+        """The part of the notes library USER may read (its own materials), or None if Materials isn't wired."""
+        return self.materials.view(user) if self.materials is not None else None
 
 
 CHAT_RUNTIME = web.AppKey("chat_runtime", ChatRuntime)
 
 
-def setup_chat(app: web.Application, cfg: Config, notes: NotesStore | None = None) -> None:
-    app[CHAT_RUNTIME] = ChatRuntime(notes)
+def setup_chat(app: web.Application, cfg: Config, notes: NotesStore | None = None, materials=None) -> None:
+    app[CHAT_RUNTIME] = ChatRuntime(notes, materials)
 
 
 async def close_chat(app: web.Application) -> None:
@@ -208,14 +214,14 @@ def save_exchange(
     assistant_id: int | None = None
     with db.transaction() as conn:
         conn.execute(
-            "INSERT INTO chat_messages (user_id, tool_id, role, content, created_at) "
-            "VALUES (?, ?, 'user', ?, ?)",
+            "INSERT INTO chat_messages (user_id, tool_id, role, content, created_at, own) "
+            "VALUES (?, ?, 'user', ?, ?, 1)",
             (user_id, tool_id, user_text, ts),
         )
         if assistant_text:
             cur = conn.execute(
-                "INSERT INTO chat_messages (user_id, tool_id, role, content, created_at) "
-                "VALUES (?, ?, 'assistant', ?, ?)",
+                "INSERT INTO chat_messages (user_id, tool_id, role, content, created_at, own) "
+                "VALUES (?, ?, 'assistant', ?, ?, 1)",
                 (user_id, tool_id, assistant_text, ts),
             )
             assistant_id = cur.lastrowid
@@ -353,8 +359,9 @@ def build_system_prompt(
 
 
 def notes_enabled_for(user: User, tool: Tool, runtime: ChatRuntime) -> bool:
-    """Notes grounding is for accounts that can read the notes library (the admin and readers)."""
-    return bool(user.can_read_materials and tool.chat.notes and runtime.notes is not None)
+    """Notes grounding is for accounts that can read the notes library (the admin and readers);
+    each of them is grounded only in the materials they may see (runtime.notes_for)."""
+    return bool(user.can_read_materials and tool.chat.notes and runtime.notes_for(user) is not None)
 
 
 async def grounding_for(
@@ -363,7 +370,7 @@ async def grounding_for(
     tutor = body.get("mode") == "tutor"
     if not notes_enabled_for(user, tool, runtime):
         return Grounding()
-    store = runtime.notes
+    store = runtime.notes_for(user)
     assert store is not None
     if "notes_subject" in body:
         # The panel always sends its subject picker; "" means all subjects.
@@ -1050,7 +1057,7 @@ async def get_history(
     }
     runtime = request.app[CHAT_RUNTIME]
     if notes_enabled_for(user, tool, runtime):
-        store = runtime.notes
+        store = runtime.notes_for(user)
         assert store is not None
         subjects, count = await asyncio.to_thread(lambda: (store.subjects(), len(store.notes())))
         payload["notes"] = {

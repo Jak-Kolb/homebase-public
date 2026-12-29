@@ -5,17 +5,23 @@
   "use strict";
 
   var $ = function (id) { return document.getElementById(id); };
-  // Readers (non-admin accounts with Materials access): no add, edit or trash. The server refuses them too.
+  // Every account sees only its own library, admins too. Copying or moving one's own materials to
+  // another account is admin-only; the server enforces all of it.
   var READER = document.body.classList.contains("reader");
+  var ADMIN = !READER;
+  var myLibrary = "";  // "" = the hub owner's library, else "@<username>"
+  var shareTargets = null;
   var views = { library: $("libraryView"), note: $("noteView"), edit: $("editView") };
   var library = [];
+  var sharedItems = [];
   var editing = null;
+  var newSharedFolder = null;
   var lastViewedSubject = "";
   var lastUsedSubject = "";
   try { lastUsedSubject = localStorage.getItem("homebase.last-subject") || ""; } catch (err) {}
 
   var SUBJECT_RE = /^[A-Za-z0-9][A-Za-z0-9 _.&()+-]{0,63}$/;
-  var SUBJECT_ERROR = "Subject names use letters, digits, spaces and . _ - & ( ) +, up to 64 characters.";
+  var SUBJECT_ERROR = "Folder names use letters, digits, spaces and . _ - & ( ) +, up to 64 characters.";
   var ACCEPT = {
     ".md": 1, ".markdown": 1, ".txt": 1, ".text": 1, ".pdf": 1,
     ".docx": 1, ".doc": 1, ".pptx": 1, ".ppt": 1, ".xlsx": 1, ".xls": 1,
@@ -55,7 +61,7 @@
     return (n / 1048576).toFixed(1) + " MB";
   }
   function date(iso) {
-    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
   }
   function status(el, text, kind) {
     el.textContent = text || "";
@@ -79,8 +85,20 @@
     try { localStorage.setItem("homebase.last-subject", name); } catch (err) {}
   }
 
+  // Subjects of the account's own library: where uploads and new notes go.
   function subjectNames() {
-    return library.map(function (s) { return s.name; });
+    return library.filter(function (s) { return s.mine; }).map(function (s) { return s.name; });
+  }
+
+  // Search picker entries: subject names as the server keys them (one per name).
+  function searchSubjectKeys() {
+    var seen = {};
+    return library.map(function (s) { return s.key || s.name; }).filter(function (key) {
+      var k = key.toLowerCase();
+      if (seen[k]) return false;
+      seen[k] = true;
+      return true;
+    });
   }
 
   function currentSubject() {
@@ -142,19 +160,37 @@
 
   // ------------------------------------------------------------- library
 
+  function collabSharedFolders() {
+    return sharedItems.filter(function (item) { return item.kind === "folder" && item.access === "edit"; });
+  }
+
+  function accessLabel(access) {
+    return access === "edit" ? "Collaborative" : "View only";
+  }
+
+  function closeMenus(except) {
+    document.querySelectorAll("details.more[open]").forEach(function (d) {
+      if (d !== except) d.removeAttribute("open");
+    });
+  }
+
   async function loadLibrary() {
-    library = (await api("/api/notes")).subjects;
+    var data = await api("/api/notes");
+    library = data.subjects || [];
+    sharedItems = data.shared || [];
+    myLibrary = data.library || "";
     fillSubjectSelect();
     var select = $("searchSubject");
     var current = select.value;
-    select.innerHTML = '<option value="">All subjects</option>' + library.map(function (s) {
-      return "<option>" + esc(s.name) + "</option>";
+    select.innerHTML = '<option value="">All folders</option>' + searchSubjectKeys().map(function (name) {
+      return "<option>" + esc(name) + "</option>";
     }).join("");
     select.value = current;
     $("subjectList").innerHTML = subjectNames().map(function (name) {
       return '<option value="' + esc(name) + '">';
     }).join("");
     renderLibrary();
+    renderShared();
     schedulePoll();
   }
 
@@ -162,13 +198,21 @@
     if (pollTimer) clearTimeout(pollTimer);
     var pending = library.some(function (s) {
       return s.notes.some(function (n) { return n.index_status === "indexing"; });
+    }) || sharedItems.some(function (item) {
+      if (item.kind === "folder") return item.notes.some(function (n) { return n.index_status === "indexing"; });
+      return item.note && item.note.index_status === "indexing";
     });
     if (pending) pollTimer = setTimeout(function () { loadLibrary().catch(function () {}); }, 2000);
   }
 
   function preferredSubject() {
     var names = subjectNames();
-    var candidates = [$("uploadSubject").value, lastViewedSubject, lastUsedSubject];
+    var cur = $("uploadSubject").value;
+    if (cur && cur.indexOf("shared:") === 0) {
+      var sharedPath = cur.slice(7);
+      if (collabSharedFolders().some(function (f) { return f.path === sharedPath; })) return cur;
+    }
+    var candidates = [cur, lastViewedSubject, lastUsedSubject];
     for (var i = 0; i < candidates.length; i++) {
       var want = (candidates[i] || "").toLowerCase();
       if (!want) continue;
@@ -176,22 +220,40 @@
         if (names[j].toLowerCase() === want) return names[j];
       }
     }
-    return names[0] || "";
+    if (names.length) return names[0];
+    var collab = collabSharedFolders();
+    return collab.length ? "shared:" + collab[0].path : "";
   }
 
   function fillSubjectSelect() {
     var names = subjectNames();
+    var collab = collabSharedFolders();
     var select = $("uploadSubject");
     var chosen = preferredSubject();
-    select.innerHTML = names.map(function (name) {
-      return '<option value="' + esc(name) + '">' + esc(name) + "</option>";
-    }).join("");
+    var html = "";
+    if (names.length && collab.length) {
+      html += '<optgroup label="My folders">' + names.map(function (name) {
+        return '<option value="' + esc(name) + '">' + esc(name) + "</option>";
+      }).join("") + "</optgroup>";
+      html += '<optgroup label="Shared with me (Collaborative)">' + collab.map(function (f) {
+        return '<option value="shared:' + esc(f.path) + '">' + esc(f.name) + " (by " + esc(f.owner) + ")</option>";
+      }).join("") + "</optgroup>";
+    } else if (names.length) {
+      html = names.map(function (name) {
+        return '<option value="' + esc(name) + '">' + esc(name) + "</option>";
+      }).join("");
+    } else if (collab.length) {
+      html = collab.map(function (f) {
+        return '<option value="shared:' + esc(f.path) + '">' + esc(f.name) + " (by " + esc(f.owner) + ")</option>";
+      }).join("");
+    }
+    select.innerHTML = html;
     select.value = chosen;
     updateSubjectUI();
   }
 
   function updateSubjectUI() {
-    var has = subjectNames().length > 0;
+    var has = subjectNames().length > 0 || collabSharedFolders().length > 0;
     $("subjectPicker").hidden = !has;
     $("noSubjectHint").hidden = has;
     $("uploadBtn").disabled = !has;
@@ -202,7 +264,6 @@
 
   function updateUploadTarget() {
     var name = currentSubject();
-    $("uploadTarget").textContent = name || "a subject you create first";
   }
 
   function openNewSubject(required) {
@@ -213,7 +274,7 @@
   }
 
   function closeNewSubject() {
-    if (!subjectNames().length) return;
+    if (!subjectNames().length && !collabSharedFolders().length) return;
     $("newSubjectRow").hidden = true;
     $("newSubjectName").value = "";
     status($("newSubjectStatus"), "");
@@ -227,26 +288,103 @@
     return '<span class="index failed">failed</span>';
   }
 
-  function noteRow(n) {
-    var file = n.path.split("/").slice(1).join("/");
-    return '<li><a href="#view=' + enc(n.path) + '">' + esc(n.title) + "</a>" +
-      '<span class="meta"><span class="kind">' + esc(n.kind) + "</span>" + esc(file) +
-      " · " + size(n.size) + " · " + date(n.modified) + " " + indexLabel(n) + "</span></li>";
+  function fileSubject(path) {
+    var parts = path.split("/");
+    if (parts[0].charAt(0) === "@") parts.shift();
+    return parts[0];
+  }
+
+  function fileName(path) {
+    var parts = path.split("/");
+    if (parts[0].charAt(0) === "@") parts.shift();
+    return parts.slice(1).join("/");
+  }
+
+  function dotsMenu(label, buttonsHtml) {
+    return '<details class="more item-menu"><summary aria-label="' + esc(label) + '" title="' + esc(label) + '">⋯</summary>' +
+      '<div class="more-menu">' + buttonsHtml + "</div></details>";
+  }
+
+  function ownNoteRow(n) {
+    var sharedBadge = n.shared_count > 0
+      ? ' <span class="share-badge shared">Shared' + (n.shared_count > 1 ? " (" + n.shared_count + ")" : "") + "</span>"
+      : "";
+    var menu = dotsMenu("Options for " + n.title,
+      '<button type="button" data-action="share-open" data-path="' + esc(n.path) + '" data-label="Document: ' + esc(n.title) + '">Share…</button>' +
+      '<button type="button" class="bad" data-action="trash" data-path="' + esc(n.path) + '" data-title="' + esc(n.title) + '">Delete</button>'
+    );
+    return '<li title="' + esc(fileName(n.path) + ", " + size(n.size)) + '">' +
+      '<div class="note-row-main"><a href="#view=' + enc(n.path) + '">' + esc(n.title) + "</a>" + sharedBadge +
+      '<span class="meta">' + esc(n.kind) + ", " + date(n.modified) + " " + indexLabel(n) + "</span></div>" +
+      menu + "</li>";
+  }
+
+  function sharedNoteRow(n, extraMeta) {
+    var menu = dotsMenu("Options for " + n.title,
+      '<button type="button" data-action="copy-shared" data-path="' + esc(n.path) + '" data-label="' + esc(n.title) + '">Make a copy</button>'
+    );
+    var badge = ' <span class="share-badge ' + (n.access === "edit" ? "collab" : "view") + '">' + esc(accessLabel(n.access)) + "</span>";
+    return '<li title="' + esc(fileName(n.path) + ", " + size(n.size)) + '">' +
+      '<div class="note-row-main"><a href="#view=' + enc(n.path) + '">' + esc(n.title) + "</a>" + badge +
+      '<span class="meta">' + (extraMeta ? esc(extraMeta) + " · " : "") + esc(n.kind) + ", " + date(n.modified) + " " + indexLabel(n) + "</span></div>" +
+      menu + "</li>";
   }
 
   function renderLibrary() {
     var el = $("library");
     if (!library.length) {
-      el.innerHTML = '<p class="empty">No subjects yet. Upload a file or write a note to start one.</p>';
+      el.innerHTML = '<p class="empty">No folders yet. Upload a file or write a note to start one.</p>';
       return;
     }
     el.innerHTML = library.map(function (s) {
       var list = s.notes.length
-        ? '<ul class="notes">' + s.notes.map(noteRow).join("") + "</ul>"
+        ? '<ul class="notes">' + s.notes.map(ownNoteRow).join("") + "</ul>"
         : '<p class="empty">No notes yet.</p>';
-      return '<section class="subject"><h2>' + esc(s.name) +
-        ' <span class="count">' + s.notes.length + "</span></h2>" + list + "</section>";
+      var sharedBadge = s.shared_count > 0
+        ? ' <span class="share-badge shared">Shared' + (s.shared_count > 1 ? " (" + s.shared_count + ")" : "") + "</span>"
+        : "";
+      var menu = dotsMenu("Options for folder " + s.name,
+        '<button type="button" data-action="share-open" data-path="' + esc(s.path) + '" data-label="Folder: ' + esc(s.name) + '">Share…</button>' +
+        '<button type="button" class="bad" data-action="delete-folder" data-subject="' + esc(s.name) + '" data-count="' + s.notes.length + '">Delete folder</button>'
+      );
+      return '<section class="subject"><div class="subject-head"><h2>' + esc(s.name) +
+        ' <span class="count">' + s.notes.length + "</span>" + sharedBadge + "</h2>" + menu + "</div>" + list + "</section>";
     }).join("");
+  }
+
+  function renderShared() {
+    var el = $("sharedWithMe");
+    if (!sharedItems.length) {
+      el.hidden = true;
+      el.innerHTML = "";
+      return;
+    }
+    el.hidden = false;
+    var folders = sharedItems.filter(function (i) { return i.kind === "folder"; });
+    var files = sharedItems.filter(function (i) { return i.kind === "file"; });
+    var parts = ['<h2 class="shared-heading">Shared with me</h2>'];
+    folders.forEach(function (f) {
+      var list = f.notes.length
+        ? '<ul class="notes">' + f.notes.map(function (n) { return sharedNoteRow(n, ""); }).join("") + "</ul>"
+        : '<p class="empty">No notes in this shared folder yet.</p>';
+      var menuBtns = '<button type="button" data-action="copy-shared" data-path="' + esc(f.path) + '" data-label="' + esc(f.name) + '">Make a copy</button>';
+      if (f.access === "edit") {
+        menuBtns = '<button type="button" data-action="new-in-shared" data-path="' + esc(f.path) + '">Write a note</button>' + menuBtns;
+      }
+      var menu = dotsMenu("Options for shared folder " + f.name, menuBtns);
+      var badge = ' <span class="share-badge ' + (f.access === "edit" ? "collab" : "view") + '">' + esc(accessLabel(f.access)) + "</span>";
+      parts.push(
+        '<section class="subject shared-folder"><div class="subject-head"><h3>' + esc(f.name) +
+        ' <span class="count">' + f.notes.length + "</span>" + badge +
+        ' <span class="shared-by">by ' + esc(f.owner) + "</span></h3>" + menu + "</div>" + list + "</section>"
+      );
+    });
+    if (files.length) {
+      parts.push('<ul class="notes shared-files">' + files.map(function (f) {
+        return sharedNoteRow(f.note, (f.folder ? f.folder + " · " : "") + "by " + f.owner);
+      }).join("") + "</ul>");
+    }
+    el.innerHTML = parts.join("");
   }
 
   function exists(path) {
@@ -345,7 +483,7 @@
         if (started) return;
         started = true;
         if (typeof window.homebaseOpenPdf === "function") {
-          window.homebaseOpenPdf(host, url, { path: note.path });
+          window.homebaseOpenPdf(host, url, { path: note.path, readOnly: !note.can_change });
         } else {
           fallbackPdf(host, url, note.title);
         }
@@ -386,14 +524,19 @@
     }
     lastViewedSubject = note.subject || "";
     $("viewTitle").textContent = note.title;
-    $("viewMeta").textContent = note.path + " · " + note.kind + " · " + size(note.size) + " · " + date(note.modified);
+    var metaParts = [note.subject, note.kind, size(note.size), date(note.modified)];
+    if (note.shared) metaParts.push("shared by " + note.owner + " · " + accessLabel(note.access));
+    $("viewMeta").textContent = metaParts.filter(Boolean).join(", ");
+    $("viewMeta").title = note.path;
     var actions = [];
-    if (!READER && (note.kind === "md" || note.kind === "txt")) {
+    if (note.can_change && (note.kind === "md" || note.kind === "txt")) {
       actions.push('<a class="button secondary" href="#edit=' + enc(note.path) + '">Edit</a>');
     }
-    actions.push('<a class="button secondary" href="' + rawUrl(note.path, true) + '">Download original</a>');
-    actions.push('<button type="button" class="secondary" data-action="agent" aria-pressed="false">View agent text</button>');
-    if (!READER) actions.push('<button type="button" class="danger" data-action="trash" data-path="' + esc(note.path) + '">Move to trash</button>');
+    actions.push('<details class="more"><summary aria-label="More options">⋯</summary><div class="more-menu"><a href="' + rawUrl(note.path, true) + '">Download original</a>' +
+      '<button type="button" data-action="agent" aria-pressed="false">View agent text</button>' +
+      (note.can_share ? '<button type="button" data-action="share-open" data-path="' + esc(note.path) + '" data-label="Document: ' + esc(note.title) + '">Share…</button>' : "") +
+      (note.shared ? '<button type="button" data-action="copy-shared" data-path="' + esc(note.path) + '" data-label="' + esc(note.title) + '">Make a copy</button>' : "") +
+      (note.can_delete ? '<button type="button" class="bad" data-action="trash" data-path="' + esc(note.path) + '" data-title="' + esc(note.title) + '">Delete</button>' : "") + "</div></details>");
     $("viewActions").innerHTML = actions.join("");
     show("note");
     document.body.classList.toggle("pdf-open", note.preview === "pdf");
@@ -402,8 +545,168 @@
     renderAgentText(note, $("agentBody"));
     $("agentBody").hidden = true;
     $("viewBody").hidden = false;
+    // The page's title says it already.
+    var own = $("viewBody").querySelector("h1");
+    if (own && own === $("viewBody").querySelector("h1, h2, h3, p, ul, table") && own.textContent.trim() === note.title) own.remove();
+    renderNoteSides(note);
     noteStatus(note);
     if (note.index_status === "indexing") pollNote(path);
+  }
+
+  // Beside a text note: the subject's other files, and the note's headings (layout.css shows them when there is room).
+  function renderNoteSides(note) {
+    var subject = library.filter(function (s) { return s.name === note.subject && s.library === (note.library || ""); })[0];
+    if (!subject) {
+      subject = sharedItems.filter(function (s) { return s.kind === "folder" && note.path.indexOf(s.path + "/") === 0; })[0];
+    }
+    $("noteFiles").innerHTML = subject ? "<h2>" + esc(subject.name) + "</h2><ul>" + subject.notes.map(function (n) {
+      return '<li><a href="#view=' + enc(n.path) + '"' + (n.path === note.path ? ' aria-current="page"' : "") + ">" + esc(n.title) + "</a></li>";
+    }).join("") + "</ul>" : "";
+    renderOutline();
+  }
+
+  function renderOutline() {
+    var body = $("viewBody").hidden ? $("agentBody") : $("viewBody");
+    var nav = $("noteOutline");
+    var heads = viewingPdf ? [] : body.querySelectorAll("h1, h2, h3");
+    nav.hidden = heads.length < 2;
+    nav.innerHTML = "<h2>On this page</h2>";
+    Array.prototype.forEach.call(heads, function (h) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "text level-" + h.tagName.charAt(1);
+      b.textContent = h.textContent;
+      b.addEventListener("click", function () { h.scrollIntoView({ block: "start" }); });
+      nav.append(b);
+    });
+  }
+
+  // ------------------------------------------------------------- sharing, folder delete & make a copy
+
+  var sharePath = null;
+
+  async function refreshShareList() {
+    if (!sharePath) return;
+    var data = await api("/api/notes/shares?path=" + enc(sharePath));
+    var list = $("shareList");
+    if (!data.shares.length) {
+      list.innerHTML = '<li class="share-empty">Not shared with anyone yet.</li>';
+      return;
+    }
+    list.innerHTML = data.shares.map(function (s) {
+      return '<li class="share-row"><span class="share-user">' + esc(s.username) + "</span>" +
+        '<select class="share-role" data-share-role="' + esc(s.username) + '" aria-label="Permission for ' + esc(s.username) + '">' +
+          '<option value="view"' + (s.access === "view" ? " selected" : "") + '>View only</option>' +
+          '<option value="edit"' + (s.access === "edit" ? " selected" : "") + '>Collaborative</option>' +
+        "</select>" +
+        '<button type="button" class="secondary small bad" data-action="share-remove" data-username="' + esc(s.username) + '">Remove</button></li>';
+    }).join("");
+  }
+
+  async function openShare(path, label) {
+    sharePath = path;
+    $("shareWhat").textContent = label || path;
+    $("shareList").innerHTML = "";
+    status($("shareStatus"), "");
+    if (shareTargets === null) {
+      try { shareTargets = (await api("/api/notes/share-targets")).users; } catch (err) { shareTargets = []; }
+    }
+    $("shareUser").innerHTML = shareTargets.length
+      ? shareTargets.map(function (u) {
+          return '<option value="' + esc(u.username) + '">' + esc(u.username) +
+            (u.materials ? "" : " (no Materials access yet)") + "</option>";
+        }).join("")
+      : '<option value="">No other accounts</option>';
+    $("shareAddBtn").disabled = !shareTargets.length;
+    $("shareDialog").showModal();
+    try {
+      await refreshShareList();
+    } catch (err) {
+      status($("shareStatus"), err.message, "bad");
+    }
+  }
+
+  $("shareForm").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var username = $("shareUser").value;
+    var access = $("shareAccess").value;
+    if (!username || !sharePath) return;
+    try {
+      await api("/api/notes/shares", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: sharePath, username: username, access: access }),
+      });
+      await refreshShareList();
+      await loadLibrary();
+      status($("shareStatus"), "Shared with " + username + " (" + accessLabel(access) + ").", "good");
+    } catch (err) {
+      status($("shareStatus"), err.message, "bad");
+    }
+  });
+
+  $("shareList").addEventListener("change", async function (event) {
+    var sel = event.target.closest("[data-share-role]");
+    if (!sel || !sharePath) return;
+    var username = sel.dataset.shareRole;
+    var access = sel.value;
+    try {
+      await api("/api/notes/shares", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: sharePath, username: username, access: access }),
+      });
+      await loadLibrary();
+      status($("shareStatus"), "Updated " + username + " to " + accessLabel(access) + ".", "good");
+    } catch (err) {
+      status($("shareStatus"), err.message, "bad");
+      refreshShareList().catch(function () {});
+    }
+  });
+
+  async function removeShare(username) {
+    if (!sharePath || !username) return;
+    try {
+      await api("/api/notes/shares?path=" + enc(sharePath) + "&username=" + enc(username), { method: "DELETE" });
+      await refreshShareList();
+      await loadLibrary();
+      status($("shareStatus"), "Removed " + username + "'s access.", "good");
+    } catch (err) {
+      status($("shareStatus"), err.message, "bad");
+    }
+  }
+
+  async function makeCopy(path, label) {
+    var targetStatus = !views.note.hidden ? $("viewStatus") : $("libraryStatus");
+    try {
+      var res = await api("/api/notes/copy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: path }),
+      });
+      await loadLibrary();
+      var msg = res.kind === "folder"
+        ? 'Copied folder into your library as "' + res.folder + '" (' + res.paths.length + " file" + (res.paths.length === 1 ? "" : "s") + ")."
+        : 'Copied "' + (label || fileName(path)) + '" into your folder "' + res.folder + '".';
+      status(targetStatus, msg, "good");
+    } catch (err) {
+      status(targetStatus, err.message, "bad");
+    }
+  }
+
+  async function deleteFolder(name, count) {
+    var n = parseInt(count, 10) || 0;
+    var prompt = n > 0
+      ? 'Delete folder "' + name + '" and move its ' + n + " file" + (n === 1 ? "" : "s") + " to the trash? Any shares on it will also be removed."
+      : 'Delete empty folder "' + name + '"? Any shares on it will also be removed.';
+    if (!window.confirm(prompt)) return;
+    try {
+      await api("/api/notes/subjects?name=" + enc(name), { method: "DELETE" });
+      await loadLibrary();
+      status($("libraryStatus"), 'Deleted folder "' + name + '".', "good");
+    } catch (err) {
+      status($("libraryStatus"), err.message, "bad");
+    }
   }
 
   function noteStatus(note) {
@@ -424,6 +727,26 @@
     }, 2000);
   }
 
+  // The editor's preview, rendered as the finished note will be.
+  var previewTimer = null;
+  function renderEditPreview() {
+    var text = $("editText").value;
+    var name = editing || $("editName").value;
+    var box = $("editPreview");
+    if (md && !/\.txt$/i.test(name)) {
+      box.replaceChildren(safeMarkdown(text));
+    } else {
+      var pre = document.createElement("pre");
+      pre.className = "plain";
+      pre.textContent = text;
+      box.replaceChildren(pre);
+    }
+  }
+  $("editText").addEventListener("input", function () {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(renderEditPreview, 150);
+  });
+
   async function openEdit(path) {
     var note = await api("/api/notes/file?path=" + enc(path));
     editing = note.path;
@@ -432,18 +755,30 @@
     $("editPath").textContent = note.path;
     $("editNameRow").hidden = true;
     $("editText").value = note.text;
+    renderEditPreview();
     status($("editStatus"), "");
     show("edit");
   }
 
   function openNew(subject) {
     editing = null;
+    newSharedFolder = null;
+    var target = subject || currentSubject() || "";
     $("editTitle").textContent = "New note";
     $("editPath").textContent = "";
     $("editNameRow").hidden = false;
-    $("editSubject").value = subject || currentSubject() || "";
+    $("editSubject").readOnly = false;
+    if (target.indexOf("shared:") === 0) {
+      newSharedFolder = target.slice(7);
+      $("editSubject").value = newSharedFolder.split("/").pop();
+      $("editSubject").readOnly = true;
+      $("editPath").textContent = "Shared folder: " + newSharedFolder;
+    } else {
+      $("editSubject").value = target;
+    }
     $("editName").value = "";
     $("editText").value = "# \n";
+    renderEditPreview();
     status($("editStatus"), "");
     show("edit");
     ($("editSubject").value ? $("editName") : $("editSubject")).focus();
@@ -453,8 +788,8 @@
     var hash = location.hash.replace(/^#/, "");
     try {
       if (hash.indexOf("view=") === 0) return await openNote(decodeURIComponent(hash.slice(5)));
-      if (!READER && hash.indexOf("edit=") === 0) return await openEdit(decodeURIComponent(hash.slice(5)));
-      if (!READER && hash.indexOf("new") === 0) return openNew(decodeURIComponent(hash.slice(4)));
+      if (hash.indexOf("edit=") === 0) return await openEdit(decodeURIComponent(hash.slice(5)));
+      if (hash.indexOf("new") === 0) return openNew(decodeURIComponent(hash.slice(4)));
       show("library");
       if (lastViewedSubject) fillSubjectSelect();
     } catch (err) {
@@ -469,7 +804,7 @@
     var input = $("newSubjectName");
     var out = $("newSubjectStatus");
     var name = input.value.trim();
-    if (!name) return status(out, "Enter a subject name.", "bad");
+    if (!name) return status(out, "Enter a folder name.", "bad");
     if (!SUBJECT_RE.test(name)) return status(out, SUBJECT_ERROR, "bad");
     var existing = subjectNames().filter(function (n) { return n.toLowerCase() === name.toLowerCase(); })[0];
     if (existing) return status(out, 'A subject named "' + existing + '" already exists.', "bad");
@@ -563,7 +898,12 @@
     if (!subject) return status(out, "Create or choose a subject first.", "bad");
     if (!files.length) return status(out, "Drop or choose at least one file.", "bad");
     var form = new FormData();
-    form.append("subject", subject);
+    if (subject.indexOf("shared:") === 0) {
+      form.append("folder_path", subject.slice(7));
+      form.append("subject", subject.slice(7).split("/").pop());
+    } else {
+      form.append("subject", subject);
+    }
     for (var i = 0; i < files.length; i++) form.append("files", files[i], files[i].name);
     $("uploadBtn").disabled = true;
     status(out, "Uploading " + files.length + " file" + (files.length === 1 ? "" : "s") + " to " + subject + "…");
@@ -622,6 +962,9 @@
     updateUploadTarget();
   });
 
+  $("addToggle").addEventListener("click", function () {  // look.css: only a narrow page folds this box
+    this.setAttribute("aria-expanded", String($("addNotes").classList.toggle("is-open")));
+  });
   $("newSubjectBtn").addEventListener("click", function () { openNewSubject(false); });
   $("newSubjectCreate").addEventListener("click", function () { createSubject(); });
   $("newSubjectCancel").addEventListener("click", closeNewSubject);
@@ -644,7 +987,7 @@
       var name = $("editName").value.trim();
       if (!subject || !name) return status(out, "Fill in a subject and a file name.", "bad");
       if (!/\.(md|markdown|txt)$/i.test(name)) name += ".md";
-      path = subject + "/" + name;
+      path = newSharedFolder ? (newSharedFolder + "/" + name) : ((myLibrary ? myLibrary + "/" : "") + subject + "/" + name);
       if (exists(path)) return status(out, "A note with that name already exists in " + subject + ".", "bad");
     }
     try {
@@ -653,7 +996,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: $("editText").value }),
       });
-      rememberSubject(path.split("/")[0]);
+      rememberSubject(fileSubject(path));
       await loadLibrary();
       location.hash = "view=" + enc(path);
     } catch (err) {
@@ -691,25 +1034,60 @@
     } else if (el.dataset.action === "agent-mode") {
       try { localStorage.setItem(AGENT_MODE_KEY, el.dataset.mode === "raw" ? "raw" : "formatted"); } catch (err) { /* private mode */ }
       if (agentNote) renderAgentText(agentNote, $("agentBody"));
+      renderOutline();
       var again = $("agentBody").querySelector('[data-action="agent-mode"][aria-pressed="true"]');
       if (again) again.focus();
     } else if (el.dataset.action === "agent") {
       var showAgent = $("agentBody").hidden;
       $("agentBody").hidden = !showAgent;
       $("viewBody").hidden = showAgent;
+      renderOutline();
       el.setAttribute("aria-pressed", showAgent ? "true" : "false");
       el.textContent = showAgent ? "View original" : "View agent text";
+    } else if (el.dataset.action === "share-open") {
+      closeMenus();
+      openShare(el.dataset.path, el.dataset.label);
+    } else if (el.dataset.action === "share-remove") {
+      removeShare(el.dataset.username);
+    } else if (el.dataset.action === "share-close") {
+      $("shareDialog").close();
+    } else if (el.dataset.action === "delete-folder") {
+      closeMenus();
+      deleteFolder(el.dataset.subject, el.dataset.count);
+    } else if (el.dataset.action === "copy-shared") {
+      closeMenus();
+      makeCopy(el.dataset.path, el.dataset.label);
+    } else if (el.dataset.action === "new-in-shared") {
+      closeMenus();
+      location.hash = "new=" + enc("shared:" + el.dataset.path);
     } else if (el.dataset.action === "trash") {
+      closeMenus();
       var path = el.dataset.path;
-      if (!window.confirm("Move " + path + " to the notes trash folder?")) return;
+      var label = el.dataset.title || fileName(path);
+      if (!window.confirm('Delete "' + label + '" (move it to the trash)? Any shares on it will also be removed.')) return;
+      var targetStatus = !views.note.hidden ? $("viewStatus") : $("libraryStatus");
       try {
         await api("/api/notes/file?path=" + enc(path), { method: "DELETE" });
         await loadLibrary();
-        location.hash = "";
+        if (!views.note.hidden) location.hash = "";
+        else status($("libraryStatus"), 'Deleted "' + label + '".', "good");
       } catch (err) {
-        status($("viewStatus"), err.message, "bad");
+        status(targetStatus, err.message, "bad");
       }
     }
+  });
+
+  // Keep only one three-dots menu open at a time, and close on outside click or Escape.
+  document.addEventListener("toggle", function (event) {
+    if (event.target && event.target.matches && event.target.matches("details.more") && event.target.open) {
+      closeMenus(event.target);
+    }
+  }, true);
+  document.addEventListener("click", function (event) {
+    if (!event.target.closest("details.more")) closeMenus();
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") closeMenus();
   });
 
   window.addEventListener("hashchange", route);

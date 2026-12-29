@@ -19,6 +19,10 @@ Agents that run on homebox as their own Unix users use the socket door instead o
 the hub asks the kernel which user is calling (SO_PEERCRED) and looks the uid up in
 mcp_uids. Nothing on disk can be copied to pose as another agent there.
 `homebase-admin mcp-token` manages tokens, profiles and uids.
+
+Each profile and OAuth connection also belongs to a hub account (user_id; mcp_access.py). The
+admin's own agents and connections use their profile as above. A non-admin account's token or
+connection gets only the scopes the admin has given that account on the Access page.
 """
 
 from __future__ import annotations
@@ -29,13 +33,13 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
 from homebase.auth import iso, now
-from homebase.db import Database
+from homebase.db import Database, bind_agents
 
 TOKEN_PREFIX = "hbm_"
 LEGACY_TOKEN_PREFIXES = ("shm_",)  # tokens issued before the rename still work
@@ -45,13 +49,35 @@ CORE_SCOPES = MappingProxyType({
     "notes:read": "list, search and read the notes library",
     "board:read": "read the agent message board",
     "board:write": "post to the agent message board",
-    "handoff:read": "read session handoffs (summaries and archives)",
-    "handoff:write": "save session handoffs and rewrite their archives",
+    "memory:read": "read shared agent memory (summaries and archives)",
+    "memory:write": "save shared agent memory and rewrite its archives",
+    "handoff:read": "read shared agent memory (legacy alias for memory:read)",
+    "handoff:write": "save shared agent memory (legacy alias for memory:write)",
+    "github:read": "read GitHub repositories via api.github.com (repos, trees, files, search, commits, diffs)",
 })
 NOTES_READ, BOARD_READ, BOARD_WRITE = "notes:read", "board:read", "board:write"
+MEMORY_READ, MEMORY_WRITE = "memory:read", "memory:write"
 HANDOFF_READ, HANDOFF_WRITE = "handoff:read", "handoff:write"
+GITHUB_READ = "github:read"
 # Core scopes that "all" leaves out: an agent gets them only when granted by name.
-CORE_OPT_IN = frozenset({HANDOFF_READ, HANDOFF_WRITE})
+CORE_OPT_IN = frozenset({MEMORY_READ, MEMORY_WRITE, HANDOFF_READ, HANDOFF_WRITE, GITHUB_READ})
+# Legacy/renamed scope pairs that satisfy each other for tool access and instructions.
+SCOPE_ALIASES = MappingProxyType({
+    HANDOFF_READ: MEMORY_READ,
+    MEMORY_READ: HANDOFF_READ,
+    HANDOFF_WRITE: MEMORY_WRITE,
+    MEMORY_WRITE: HANDOFF_WRITE,
+})
+
+
+def effective_scopes(scopes) -> frozenset[str]:
+    """Expand renamed scope aliases so old and new scope names stay mutually compatible."""
+    out = set(scopes)
+    for s in list(out):
+        alias = SCOPE_ALIASES.get(s)
+        if alias:
+            out.add(alias)
+    return frozenset(out)
 # Where a request came from (mcp_server.request_door), in plain words.
 CORE_DOORS = MappingProxyType({
     "loopback": "this machine (a direct local connection)",
@@ -67,6 +93,14 @@ def active_scopes(registry=None) -> dict[str, str]:
     for scope, description in reg.scopes.items():
         out.setdefault(scope, description)
     return out
+
+
+def opt_in_scopes(registry=None) -> set[str]:
+    """Scopes that "all" leaves out: the core ones and any a plugin added with include_in_all=False."""
+    from homebase import plugins
+
+    reg = registry if registry is not None else plugins.active()
+    return CORE_OPT_IN | set(reg.opt_in_scopes)
 
 
 def active_doors(registry=None) -> dict[str, str]:
@@ -132,6 +166,18 @@ class Agent:
     created_at: str = ""
     last_used_at: str | None = None
     last_ip: str | None = None
+    # The hub account this profile's token belongs to (None = the admin's own agent), that account's
+    # permanent uid and its class ('admin' or 'account') when the token was made (mcp_access.py).
+    user_id: int | None = None
+    account_uid: str | None = None
+    auth_class: str | None = None
+    # The account whose Materials an agent without an account of its own reads (db.bind_agents).
+    data_uid: str | None = None
+    # Set (to the account's username) when this caller is a non-admin account's connection, whose
+    # scopes are already cut down to that account's grants (mcp_access.for_caller).
+    account: str = ""
+    # The profile it signed in with, when that isn't NAME (an account's connection is named user:<name>).
+    profile: str = ""
 
     def binding_problem(self, door: str, ip: str) -> str | None:
         """Why a request through DOOR from client IP is outside this agent's binding, or None if inside."""
@@ -184,13 +230,30 @@ def check_not_impersonating(conn, name: str) -> None:
             raise TokenError(f'"{name}" is too close to the existing agent "{row["name"]}"; pick a distinct name.')
 
 
+def check_account_name(conn, name: str) -> None:
+    """A non-admin account's token may not take a name any allowlist of named agents uses (tools
+    pinned to agents, compatibility grants) or the claude-ai profile's, in any spelling
+    (check_not_impersonating already keeps every token off the owner's, a bot's and other agents'
+    names). It acts as user:<account> anyway; this keeps the names apart too."""
+    from homebase import plugins
+    from homebase.mcp_tools import load_tools
+
+    taken = {OAUTH_PROFILE, *reserved_names()}
+    for tool in load_tools(plugins.active()).values():
+        taken |= set(tool.agents or ())
+        for _scope, names in tool.alternate_grants:
+            taken |= set(names)
+    if name_key(name) in {name_key(t) for t in taken}:
+        raise TokenError(f'"{name}" is reserved for the owner, a bot or a named agent; pick another name.')
+
+
 def check_scopes(scopes, *, registry=None, include_opt_in: bool = False) -> set[str]:
     """Validate scope names; "all" means every non-opt-in scope (or every scope when include_opt_in=True)."""
     from homebase import plugins
 
     reg = registry if registry is not None else plugins.active()
     valid = active_scopes(reg)
-    all_scopes = set(valid) if include_opt_in else set(valid) - set(reg.opt_in_scopes) - CORE_OPT_IN
+    all_scopes = set(valid) if include_opt_in else set(valid) - opt_in_scopes(reg)
     out = set()
     for scope in scopes:
         if scope == "all":
@@ -220,6 +283,10 @@ def _agent(row) -> Agent:
         created_at=row["created_at"],
         last_used_at=row["last_used_at"],
         last_ip=row["last_ip"],
+        user_id=row["user_id"] if "user_id" in row.keys() else None,
+        account_uid=row["account_uid"] if "account_uid" in row.keys() else None,
+        auth_class=row["auth_class"] if "auth_class" in row.keys() else None,
+        data_uid=row["data_uid"] if "data_uid" in row.keys() else None,
     )
 
 
@@ -234,10 +301,14 @@ def list_agents(db: Database) -> list[Agent]:
         return [_agent(r) for r in conn.execute("SELECT * FROM mcp_agents ORDER BY name")]
 
 
-def create_token(db: Database, name: str, *, replace: bool = False, scopes=()) -> str:
+def create_token(db: Database, name: str, *, replace: bool = False, scopes=(), user_id: int | None = None,
+                 for_account: Callable[[], None] | None = None) -> str:
     """Create (or with replace=True, rotate) a named token and return its plaintext once.
     A new agent gets SCOPES (default notes:read) and the tailnet door from any address; a
-    rotated token keeps its agent's profile, plus any scopes given."""
+    rotated token keeps its agent's profile, plus any scopes given. USER_ID is the hub account
+    the token belongs to (default: the hub's setup owner, the admin); a rotated token keeps its
+    account, and naming a different one is refused. FOR_ACCOUNT is called before a non-admin
+    account's token is written and may refuse it (TokenError)."""
     name = check_name(name)
     if name in reserved_names():
         raise TokenError(f'"{name}" is reserved (it is the owner\'s name on the message board).')
@@ -253,6 +324,27 @@ def create_token(db: Database, name: str, *, replace: bool = False, scopes=()) -
         exists = conn.execute("SELECT 1 FROM mcp_api_tokens WHERE name = ?", (name,)).fetchone()
         if exists and not replace:
             raise TokenError(f'A token named "{name}" already exists. Revoke it first or pass --rotate.')
+        row = conn.execute("SELECT user_id FROM mcp_agents WHERE name = ?", (name,)).fetchone()
+        if row is not None and user_id is not None and row["user_id"] != user_id:
+            raise TokenError(f'"{name}" belongs to another account; revoke it first to give the name to this one.')
+        owner = user_id
+        if owner is None and row is None:
+            bound = conn.execute("SELECT user_id FROM setup_owner").fetchone()
+            owner = bound["user_id"] if bound else None
+        if owner is not None:
+            found = conn.execute("SELECT is_admin, account_uid FROM users WHERE id = ?", (owner,)).fetchone()
+            if found is None or not found["account_uid"]:
+                raise TokenError("No such account.")
+            owner_uid, owner_class = found["account_uid"], "admin" if found["is_admin"] else "account"
+            if owner_class == "account":
+                check_account_name(conn, name)
+                for app in conn.execute("SELECT name FROM account_apps WHERE user_id = ?", (owner,)):
+                    if name_key(app["name"]) == name_key(name):
+                        raise TokenError(f'That account already has an app called "{app["name"]}"; pick another name.')
+                if for_account is not None:
+                    for_account()
+        else:
+            owner_uid, owner_class = None, "admin"
         conn.execute("DELETE FROM mcp_api_tokens WHERE name = ?", (name,))
         # scope and last_used_at in mcp_api_tokens are superseded by mcp_agents.
         conn.execute(
@@ -262,9 +354,12 @@ def create_token(db: Database, name: str, *, replace: bool = False, scopes=()) -
         row = conn.execute("SELECT scope FROM mcp_agents WHERE name = ?", (name,)).fetchone()
         if row is None:
             conn.execute(
-                "INSERT INTO mcp_agents (name, scope, doors, ips, honor, created_at) VALUES (?, ?, ?, '', 0, ?)",
-                (name, _text(scopes or NEW_TOKEN_SCOPES, SCOPES), _text(new_token_doors(), DOORS), stamp),
+                "INSERT INTO mcp_agents (name, scope, doors, ips, honor, created_at, user_id, account_uid, auth_class) "
+                "VALUES (?, ?, ?, '', 0, ?, ?, ?, ?)",
+                (name, _text(scopes or NEW_TOKEN_SCOPES, SCOPES), _text(new_token_doors(), DOORS), stamp, owner,
+                 owner_uid, owner_class),
             )
+            bind_agents(conn)
         elif scopes:
             conn.execute(
                 "UPDATE mcp_agents SET scope = ? WHERE name = ?",
@@ -355,6 +450,7 @@ def set_uid(db: Database, name: str, uid: int | None) -> Agent:
                 "INSERT INTO mcp_agents (name, scope, doors, ips, honor, created_at) VALUES (?, ?, 'socket', '', 0, ?)",
                 (name, _text(NEW_TOKEN_SCOPES, SCOPES), iso(now())),
             )
+            bind_agents(conn)
         conn.execute("DELETE FROM mcp_uids WHERE name = ?", (name,))
         if uid is not None:
             # One agent per uid: mapping a uid again moves it to this agent.
@@ -444,6 +540,7 @@ def write_secret_file(path: Path, token: str, *, overwrite: bool = False) -> Pat
 def revoke_oauth(db: Database) -> tuple[int, int]:
     """Delete every OAuth client and token (connectors must sign in again). Agent tokens stay."""
     with db.transaction() as conn:
+        conn.execute("DELETE FROM oauth_codes")
         tokens = conn.execute("DELETE FROM oauth_tokens").rowcount
         clients = conn.execute("DELETE FROM oauth_clients").rowcount
     return clients, tokens

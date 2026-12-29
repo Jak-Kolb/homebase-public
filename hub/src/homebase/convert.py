@@ -381,6 +381,14 @@ CONVERT_TIMEOUT_SEC = 300
 _NETNS: bool | None = None
 
 
+def _cpu_count() -> int:
+    """CPUs this process may run on (never less than 1)."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
 def isolated_conversion() -> bool:
     """Parse uploads in a separate process (default). HOMEBASE_CONVERT_IN_PROCESS=1 turns it off."""
     return os.environ.get("HOMEBASE_CONVERT_IN_PROCESS", "").strip().lower() not in ("1", "true", "yes")
@@ -409,10 +417,27 @@ def _limits() -> None:  # runs in the child before exec
             fh.write("1000")
     except OSError:
         pass
-    resource.setrlimit(resource.RLIMIT_CPU, (CONVERT_TIMEOUT_SEC, CONVERT_TIMEOUT_SEC + 5))
+    # RLIMIT_CPU counts CPU seconds summed over every thread, and Linux checks it about once per
+    # second of CPU time. OCR (ONNX Runtime) and other native code run many threads, so on a
+    # many-core machine a limit of CONVERT_TIMEOUT_SEC CPU seconds runs out after a few seconds of
+    # real time and kills the converter with SIGXCPU. Scale it by the CPU count so it only backs up
+    # the wall-clock timeout in convert_isolated (which also kills anything the converter started).
+    cpus = _cpu_count()
+    resource.setrlimit(resource.RLIMIT_CPU, (CONVERT_TIMEOUT_SEC * cpus, (CONVERT_TIMEOUT_SEC + 5) * cpus))
     resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024 * 1024, 1024 * 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.setsid()
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    import signal
+
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        proc.kill()
 
 
 def convert_isolated(path: Path, rel: str, kind: str, title: str) -> IndexResult:
@@ -426,16 +451,21 @@ def convert_isolated(path: Path, rel: str, kind: str, title: str) -> IndexResult
     for key in ("XDG_CACHE_HOME", "TMPDIR"):
         if key in os.environ:
             env[key] = os.environ[key]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                            preexec_fn=_limits, cwd=str(path.parent))
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=CONVERT_TIMEOUT_SEC, env=env,
-                              preexec_fn=_limits, cwd=str(path.parent))
+        stdout, stderr = proc.communicate(timeout=CONVERT_TIMEOUT_SEC)
     except subprocess.TimeoutExpired:
+        # The converter leads its own session (os.setsid in _limits), so kill the whole group:
+        # that also stops helpers it started, such as LibreOffice.
+        _kill_group(proc)
+        proc.communicate()
         raise ConvertError(f"This file took more than {CONVERT_TIMEOUT_SEC // 60} minutes to convert.") from None
-    if done.returncode != 0 or not done.stdout:
-        log.warning("isolated conversion of %s ended with %s: %s", path.name, done.returncode,
-                    done.stderr[-300:].decode("utf-8", "replace"))
+    if proc.returncode != 0 or not stdout:
+        log.warning("isolated conversion of %s ended with %s: %s", path.name, proc.returncode,
+                    stderr[-300:].decode("utf-8", "replace"))
         raise ConvertError("Could not convert this file (the converter stopped: too large or damaged).")
-    data = json.loads(done.stdout)
+    data = json.loads(stdout)
     return IndexResult(**{k: data.get(k, "") for k in ("status", "markdown", "error", "engine", "title")})
 
 
@@ -539,12 +569,34 @@ def ocr_image(image) -> str:
     return "\n".join(lines).strip()
 
 
+PDF_PASSWORD_MESSAGE = (
+    "This PDF is password-protected. Remove the password (for example, print or export it "
+    "to a new PDF) and upload it again."
+)
+
+
 def _pdf(path: Path, rel: str, title: str) -> IndexResult:
-    from pypdf import PdfReader
+    from pypdf import PasswordType, PdfReader
+    from pypdf.errors import DependencyError, FileNotDecryptedError
 
     try:
         reader = PdfReader(str(path))
+        # pypdf already tries the empty password when it opens an encrypted PDF, which
+        # unlocks files that are only encrypted to restrict printing or editing (common
+        # for portal and healthcare exports). Anything still locked needs a real password.
+        if reader.is_encrypted and reader.decrypt("") == PasswordType.NOT_DECRYPTED:
+            raise ConvertError(PDF_PASSWORD_MESSAGE)
         page_count = len(reader.pages)
+    except ConvertError:
+        raise
+    except FileNotDecryptedError as exc:
+        raise ConvertError(PDF_PASSWORD_MESSAGE) from exc
+    except DependencyError as exc:
+        # AES-encrypted PDFs need the cryptography package (pypdf's AES backend).
+        raise ConvertError(
+            "Could not read this PDF: it is AES-encrypted and this server's PDF reader "
+            "is missing the cryptography package needed to decrypt it."
+        ) from exc
     except Exception as exc:
         raise ConvertError(f"Could not read this PDF: {exc}") from exc
     used_ocr = False

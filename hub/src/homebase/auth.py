@@ -7,9 +7,13 @@ import hmac
 import os
 import re
 import secrets
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from homebase import tabs
 from homebase.config import (
     SALT_LEN,
     SCRYPT_DKLEN,
@@ -18,21 +22,11 @@ from homebase.config import (
     SCRYPT_R,
     Config,
 )
-from homebase.db import Database
+from homebase.db import Database, bind_agents
 
 USERNAME_RE = re.compile(r"^[a-z0-9_-]{3,32}$")
 MIN_PASSWORD_LEN = 10
 MAX_PASSWORD_LEN = 256
-# What a non-admin user may be allowed to use (the admin has everything). New users start with
-# nothing; the admin turns areas on per user on the Access page.
-AREAS = {
-    "materials": "Materials (the shared library) and its Ask/Tutor panel",
-    "tools": "study tools",
-    "ask": "the Ask panel inside study tools",
-    "board": "reading the agent board",
-    "agents": "setting up agents (reserved)",
-    "mcp": "MCP access for their own agents (reserved)",
-}
 INVITE_TTL = timedelta(days=7)
 
 
@@ -52,9 +46,20 @@ class User:
     is_admin: bool
     created_at: str
     access: frozenset[str] = frozenset()
+    # Permanent random uid (never reused, unlike id): MCP tokens and codes are bound to it.
+    account_uid: str = ""
+    # The hub's owner, whose Board and bots the hub database holds (spaces.Spaces.is_home). Set per web request.
+    is_home: bool = False
 
     def can(self, area: str) -> bool:
-        return self.is_admin or area in self.access
+        if tabs.canonical_area(area) in tabs.OWNER_ONLY:
+            return self.is_home
+        if area in tabs.OWNER_GIVES:
+            return self.is_home or area in self.access
+        if self.is_admin or area in self.access:
+            return True
+        canon = tabs.canonical_area(area)
+        return canon in self.access or any(tabs.canonical_area(a) == canon for a in self.access)
 
     @property
     def can_read_materials(self) -> bool:
@@ -94,11 +99,26 @@ def validate_password(password: str) -> str:
     return password
 
 
-def _access_text(areas) -> str:
-    unknown = set(areas) - set(AREAS)
+def _check_areas(areas, *, granting: bool = True) -> None:
+    """Each area must be registered (tabs.all_areas); one being granted must also be grantable."""
+    known = {a.id: a for a in tabs.all_areas()}
+    canon_areas = [tabs.canonical_area(a) for a in areas]
+    unknown = set(canon_areas) - set(known)
     if unknown:
         raise AuthError(f"Unknown access area(s): {', '.join(sorted(unknown))}.")
-    return " ".join(a for a in AREAS if a in set(areas))
+    locked = sorted({a for a in canon_areas if not known[a].grantable})
+    if granting and locked:
+        raise AuthError(f"Only the admin can open {', '.join(known[a].label for a in locked)}.")
+
+
+def _access_text(areas) -> str:
+    """The stored form: registered areas in registry order, then any no longer registered (a plugin
+    that was turned off keeps its grants, so turning it back on restores them)."""
+    order = [a.id for a in tabs.all_areas()]
+    areas = set(areas)
+    if "memory" in areas:
+        areas.add("handoffs")
+    return " ".join([a for a in order if a in areas] + sorted(areas - set(order)))
 
 
 def hash_pin(pin: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
@@ -131,6 +151,7 @@ def _row_user(row) -> User:
         is_admin=bool(row["is_admin"]),
         created_at=row["created_at"],
         access=frozenset((row["access"] or "").split()),
+        account_uid=(row["account_uid"] or "") if "account_uid" in row.keys() else "",
     )
 
 
@@ -138,6 +159,39 @@ class Auth:
     def __init__(self, db: Database, config: Config) -> None:
         self.db = db
         self.config = config
+        self._login_locks_guard = threading.Lock()
+        self._login_locks: dict[tuple[str, str], tuple[threading.Lock, int]] = {}
+
+    @contextmanager
+    def _login_gate(self, username: str, client_ip: str) -> Iterator[None]:
+        """Serialize lockout check, password verification and failure recording per IP and per account."""
+        keys = (("ip", client_ip), ("user", username))
+        acquired: list[tuple[tuple[str, str], threading.Lock]] = []
+        with self._login_locks_guard:
+            for key in keys:
+                entry = self._login_locks.get(key)
+                if entry is None:
+                    lock, refs = threading.Lock(), 1
+                else:
+                    lock, refs = entry[0], entry[1] + 1
+                self._login_locks[key] = (lock, refs)
+                acquired.append((key, lock))
+        held: list[threading.Lock] = []
+        try:
+            for _key, lock in acquired:
+                lock.acquire()
+                held.append(lock)
+            yield
+        finally:
+            for lock in reversed(held):
+                lock.release()
+            with self._login_locks_guard:
+                for key, _lock in acquired:
+                    lock, refs = self._login_locks[key]
+                    if refs <= 1:
+                        del self._login_locks[key]
+                    else:
+                        self._login_locks[key] = (lock, refs - 1)
 
     def count_users(self) -> int:
         with self.db.connect() as conn:
@@ -166,15 +220,17 @@ class Auth:
     def create_user(self, username: str, password: str, *, admin: bool = False, access=(), _setup_owner=False) -> User:
         username = validate_username(username)
         password = validate_password(password)
+        _check_areas(access)
         access_text = _access_text(access)
         salt, digest = hash_pin(password)
         created = iso(now())
+        account_uid = secrets.token_hex(16)
         try:
             with self.db.transaction() as conn:
                 cur = conn.execute(
-                    "INSERT INTO users (username, pin_salt, pin_hash, is_admin, created_at, access) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (username, salt, digest, 1 if admin else 0, created, access_text),
+                    "INSERT INTO users (username, pin_salt, pin_hash, is_admin, created_at, access, account_uid) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (username, salt, digest, 1 if admin else 0, created, access_text, account_uid),
                 )
                 user_id = int(cur.lastrowid)
                 if _setup_owner:
@@ -185,14 +241,16 @@ class Auth:
                 raise AuthError("That username is taken.", status=409) from exc
             raise
         return User(id=user_id, username=username, is_admin=admin, created_at=created,
-                    access=frozenset(access_text.split()))
+                    access=frozenset(access_text.split()), account_uid=account_uid)
 
     @staticmethod
     def db_owner(conn, user_id):
         existing = conn.execute("SELECT user_id FROM setup_owner").fetchone()
         if existing and existing[0] != user_id:
             raise AuthError("A setup owner is already bound.", status=409)
-        conn.execute("INSERT OR IGNORE INTO setup_owner VALUES(1,?)", (user_id,))
+        if existing is None:
+            conn.execute("INSERT INTO setup_owner VALUES(1,?)", (user_id,))
+            bind_agents(conn)
 
     def create_owner(self, username: str, password: str) -> User:
         """The admin account, made once from the terminal (homebase create-owner), never on the web."""
@@ -204,6 +262,7 @@ class Auth:
 
     def create_invite(self, access=(), ttl: timedelta = INVITE_TTL) -> str:
         """A single-use sign-up token (shown once; only its hash is stored)."""
+        _check_areas(access)
         access_text = _access_text(access)
         token = secrets.token_urlsafe(24)
         created = now()
@@ -231,7 +290,9 @@ class Auth:
         if row is None or row["used_at"] or row["expires_at"] < iso(now()):
             raise AuthError("This invite link is not valid (used, expired or mistyped). Ask for a new one.",
                             status=403)
-        user = self.create_user(username, password, access=(row["access"] or "").split())
+        known = {a.id for a in tabs.all_areas()}  # an area that is gone since the invite was made gives nothing
+        user = self.create_user(username, password,
+                                access=[a for a in (row["access"] or "").split() if tabs.canonical_area(a) in known])
         with self.db.transaction() as conn:
             claimed = conn.execute(
                 "UPDATE invites SET used_at = ?, used_by = ? WHERE token_hash = ? AND used_at IS NULL",
@@ -246,9 +307,19 @@ class Auth:
         user = self.get_user_by_name(normalize_username(username))
         if user is None:
             raise AuthError("No such user.", status=404)
-        areas = set(user.access) | {area} if allowed else set(user.access) - {area}
+        canon = tabs.canonical_area(area)
+        _check_areas([canon], granting=allowed)
+        related = {canon} | {k for k, v in tabs.AREA_ALIASES.items() if v == canon}
+        if allowed:
+            areas = set(user.access) | related
+        else:
+            areas = {a for a in user.access if tabs.canonical_area(a) != canon}
         with self.db.transaction() as conn:
             conn.execute("UPDATE users SET access = ? WHERE id = ?", (_access_text(areas), user.id))
+            if canon == "ai_apps":  # the switch is about every general tool: nothing stays off from before it
+                conn.execute("DELETE FROM mcp_withheld WHERE user_id = ?", (user.id,))
+                if not allowed:  # nor would an older release, which reads these, turn anything back on
+                    conn.execute("DELETE FROM mcp_grants WHERE user_id = ?", (user.id,))
         updated = self.get_user(user.id)
         assert updated is not None
         return updated
@@ -260,21 +331,22 @@ class Auth:
         # Validate shape first so we don't count malformed input as a guess against a user.
         if not USERNAME_RE.fullmatch(username):
             raise AuthError("Invalid username or password.", status=401)
-        if not password or len(password) > MAX_PASSWORD_LEN:
-            self._record_failure(username, client_ip)
-            raise AuthError("Invalid username or password.", status=401)
-        pin = password
+        with self._login_gate(username, client_ip):
+            self._check_lockouts(username, client_ip)
 
-        self._check_lockouts(username, client_ip)
+            if not password or len(password) > MAX_PASSWORD_LEN:
+                self._record_failure(username, client_ip)
+                raise AuthError("Invalid username or password.", status=401)
+            pin = password
 
-        with self.db.connect() as conn:
-            row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+            with self.db.connect() as conn:
+                row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
 
-        if row is None or not verify_pin(pin, row["pin_salt"], row["pin_hash"]):
-            self._record_failure(username, client_ip)
-            raise AuthError("Invalid username or password.", status=401)
+            if row is None or not verify_pin(pin, row["pin_salt"], row["pin_hash"]):
+                self._record_failure(username, client_ip)
+                raise AuthError("Invalid username or password.", status=401)
 
-        self._clear_user_failures(username)
+            self._clear_user_failures(username)
         user = _row_user(row)
         token = self.create_session(user.id)
         return user, token
@@ -326,31 +398,65 @@ class Auth:
         with self.db.connect() as conn:
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
-    def set_password(self, username: str, pin: str) -> None:
+    def set_password(self, username: str, pin: str, *, expected_uid: str | None = None) -> None:
         username = validate_username(username)
         pin = validate_password(pin)
         user = self.get_user_by_name(username)
         if user is None:
             raise AuthError("No such user.", status=404)
+        if expected_uid is not None and user.account_uid != expected_uid:
+            raise AuthError("That account changed while waiting; retry the request.", status=409)
+        target_uid = expected_uid if expected_uid is not None else user.account_uid
         salt, digest = hash_pin(pin)
-        with self.db.connect() as conn:
-            conn.execute(
-                "UPDATE users SET pin_salt = ?, pin_hash = ? WHERE id = ?",
-                (salt, digest, user.id),
-            )
-        self.delete_user_sessions(user.id)
-        self._clear_user_failures(username)
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+            if row is None:
+                raise AuthError("No such user.", status=404)
+            current = _row_user(row)
+            if not target_uid or current.account_uid != target_uid:
+                raise AuthError("That account changed while waiting; retry the request.", status=409)
+            updated = conn.execute(
+                "UPDATE users SET pin_salt = ?, pin_hash = ? WHERE id = ? AND account_uid = ?",
+                (salt, digest, current.id, current.account_uid),
+            ).rowcount
+            if updated != 1:
+                raise AuthError("That account changed while waiting; retry the request.", status=409)
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (current.id,))
+            conn.execute("DELETE FROM lockouts WHERE username = ?", (username,))
 
-    def set_admin(self, username: str, is_admin: bool = True) -> User:
+    def set_admin(self, username: str, is_admin: bool = True, *, expected_uid: str | None = None) -> User:
         username = validate_username(username)
         user = self.get_user_by_name(username)
         if user is None:
             raise AuthError("No such user.", status=404)
-        with self.db.connect() as conn:
-            conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (1 if is_admin else 0, user.id))
-        updated = self.get_user(user.id)
-        assert updated is not None
-        return updated
+        if expected_uid is not None and user.account_uid != expected_uid:
+            raise AuthError("That account changed while waiting; retry the request.", status=409)
+        target_uid = expected_uid if expected_uid is not None else user.account_uid
+        from homebase import mcp_access
+
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+            if row is None:
+                raise AuthError("No such user.", status=404)
+            current = _row_user(row)
+            if not target_uid or current.account_uid != target_uid:
+                raise AuthError("That account changed while waiting; retry the request.", status=409)
+            updated = conn.execute(
+                "UPDATE users SET is_admin = ? WHERE id = ? AND account_uid = ?",
+                (1 if is_admin else 0, current.id, current.account_uid),
+            ).rowcount
+            if updated != 1:
+                raise AuthError("That account changed while waiting; retry the request.", status=409)
+            if current.is_admin != is_admin:
+                # A role change either way ends every MCP connector, agent token and pending code the
+                # account has; new ones are issued for the new role.
+                mcp_access.revoke_account_in(conn, current.id)
+            out = conn.execute(
+                "SELECT * FROM users WHERE id = ? AND account_uid = ?",
+                (current.id, current.account_uid),
+            ).fetchone()
+            assert out is not None
+            return _row_user(out)
 
     def set_materials(self, username: str, allowed: bool = True) -> User:
         """Grant or revoke the Materials area (kept for the admin CLI's materials command)."""
@@ -365,6 +471,14 @@ class Auth:
             bound = conn.execute("SELECT user_id FROM setup_owner").fetchone()
             if bound and bound["user_id"] == user.id:
                 raise AuthError("The bound setup owner cannot be deleted.", status=409)
+            if conn.execute("SELECT 1 FROM space_home WHERE user_id = ? UNION ALL SELECT 1 FROM material_home WHERE user_id = ?",
+                            (user.id, user.id)).fetchone():
+                raise AuthError("The hub's Board or notes library belongs to this account, so it cannot be deleted.", status=409)
+            # The account's agent profiles, OAuth tokens and MCP grants go with it (ON DELETE CASCADE);
+            # its agent tokens have no key to cascade from, so they go here.
+            conn.execute(
+                "DELETE FROM mcp_api_tokens WHERE name IN (SELECT name FROM mcp_agents WHERE user_id = ?)", (user.id,)
+            )
             conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
         return user
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from homebase.mcp_tools import McpTool
+from homebase.mcp_tools import GENERAL, McpTool
 
 HELLO_READ = "hello:read"
 
@@ -27,6 +27,7 @@ TOOLS = [
         input_schema={"type": "object", "properties": {"name": {"type": "string"}}, "additionalProperties": False},
         func=_hello,
         scope=HELLO_READ,
+        kind=GENERAL,  # reaches nothing of the hub owner's, so every account's AI apps may have it
     )
 ]
 

@@ -1,0 +1,5 @@
+body{margin:0;background:#222;color:#fff;font:14px system-ui;padding:8px}
+#ctl{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+#tv iframe{width:1280px;height:720px;border:0;background:#000;display:block}
+#phones{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+#phones div{width:360px}#phones iframe{width:360px;height:640px;border:0;background:#000;display:block}

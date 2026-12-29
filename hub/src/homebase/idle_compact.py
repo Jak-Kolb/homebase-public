@@ -47,6 +47,8 @@ DEFAULT_UPCOMING_WAKE_MARGIN_SECONDS = 600
 DEFAULT_HANDOFF_SAVE = False
 DEFAULT_HANDOFF_LEAD_EXTRA_SECONDS = 120
 DEFAULT_HANDOFF_TIMEOUT_SECONDS = 180
+# Unanswered Duet/channel messages and unread board replies only block compaction while younger than this.
+DEFAULT_PENDING_WORK_MAX_AGE_SECONDS = 1200
 CONFIRM_SECONDS = 3.0
 CONFIRM_POLL = 0.25
 
@@ -62,12 +64,18 @@ _PASTED = "[Pasted text"
 _RATIO_RE = re.compile(
     r"(?<!\w)(\d[\d,]*(?:\.\d+)?)\s*([kKmM])?\s*/\s*(\d[\d,]*(?:\.\d+)?)\s*([kKmM])?(?:\s*tokens?\b)?",
 )
+_CUMULATIVE_RATIO_RE = re.compile(
+    r"\b(?:total|curr)(?:\s*\([^)]*\))?\s*:\s*\d[\d,]*(?:\.\d+)?\s*[kKmM]?\s*/\s*\d[\d,]*(?:\.\d+)?\s*[kKmM]?",
+    re.IGNORECASE,
+)
+_STATUS_LINE_RE = re.compile(r"\b(?:Ctx:|5H:|7D:|Total\s*(?:\([^)]*\))?:|Curr\s*\([^)]*\):)")
+_TIMER_TOKEN_RE = re.compile(r"(?:\(\d+[dhm](?:\d+[hm])?\)|-\d+[ms]\b)")
 _USED_TOKENS_RE = re.compile(
     r"(?:context|ctx)\s*[:=]?\s*(\d[\d,]*(?:\.\d+)?)\s*([kKmM])(?:\s*tokens?)?\b"
     r"|(?<!\w)(\d[\d,]*(?:\.\d+)?)\s*([kKmM])\s+tokens?\s+(?:used|in\s+context)\b",
     re.IGNORECASE,
 )
-_PCT_LEFT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%\s*(?:context\s+)?left\b", re.IGNORECASE)
+_PCT_LEFT_RE = re.compile(r"(?<!5h\s)(?<!7d\s)(?<!weekly\s)(\d{1,3}(?:\.\d+)?)\s*%\s*(?:context\s+)?left\b", re.IGNORECASE)
 _PCT_USED_RE = re.compile(
     r"(?:context|ctx)\s*[:=]?\s*(\d{1,3}(?:\.\d+)?)\s*%"
     r"|(\d{1,3}(?:\.\d+)?)\s*%\s*(?:context\s+)?used\b",
@@ -76,9 +84,21 @@ _PCT_USED_RE = re.compile(
 
 # TUI markers reused from duet.py so Enter never approves a dialog or interrupts active output.
 PROMPT_MARKERS_BY_TUI: dict[str, tuple[str, ...]] = {
-    "claude": ("Do you want to proceed?", "Do you want to make this edit", "Do you want to create", "❯ 1."),
+    "claude": (
+        "Do you want to proceed?",
+        "Do you want to make this edit",
+        "Do you want to create",
+        "❯ 1.",
+        "Resume this conversation?",
+        "Start a new conversation",
+        "enter to confirm",
+        "esc to close",
+    ),
     "codex": ("Would you like to run", "Yes, proceed", "Press enter to confirm", "Allow Codex to", "1. Yes"),
-    "agy": ("Allow", "Do you want to", "Do you trust", "I trust this folder", "Approve", "1. Yes", "(y/n)"),
+    "agy": (
+        "Allow", "Do you want to", "Do you trust", "I trust this folder", "Approve", "1. Yes", "(y/n)",
+        "esc to dismiss", "Introducing Gemini Helium", "Conversation already open",
+    ),
     "grok": ("Allow", "Approve", "Do you want to", "Press enter to confirm", "(y/n)", "1. Yes"),
 }
 BUSY_MARKERS_BY_TUI: dict[str, tuple[str, ...]] = {
@@ -152,6 +172,7 @@ class BotConfig:
 class IdleCompactConfig:
     dry_run: bool = DEFAULT_DRY_RUN
     bots: dict[str, BotConfig] = dataclasses.field(default_factory=dict)
+    pending_work_max_age_seconds: int = DEFAULT_PENDING_WORK_MAX_AGE_SECONDS
 
 
 @dataclass(frozen=True)
@@ -224,7 +245,7 @@ dry_run = true
 [bots.codexbot]
 enabled = true
 adapter = "codex"
-profile = "codex-jakpc"
+profile = "codexbot"
 handle = "codexbot"
 tmux_target = "=codexbot:"
 lock_path = "{lock}"
@@ -333,6 +354,9 @@ def load_config(path: Path) -> IdleCompactConfig:
     dry_run = raw.get("dry_run", DEFAULT_DRY_RUN)
     if not isinstance(dry_run, bool):
         raise ValueError("dry_run must be a boolean.")
+    max_age = raw.get("pending_work_max_age_seconds", DEFAULT_PENDING_WORK_MAX_AGE_SECONDS)
+    if isinstance(max_age, bool) or not isinstance(max_age, int) or max_age <= 0:
+        raise ValueError("pending_work_max_age_seconds must be a positive integer.")
     raw_bots = raw.get("bots", {})
     if not isinstance(raw_bots, dict):
         raise ValueError("[bots] must be a table.")
@@ -402,7 +426,7 @@ def load_config(path: Path) -> IdleCompactConfig:
             dry_run=bool(entry.get("dry_run", False)),
             composer_placeholders=placeholders,
         )
-    return IdleCompactConfig(dry_run=dry_run, bots=bots)
+    return IdleCompactConfig(dry_run=dry_run, bots=bots, pending_work_max_age_seconds=max_age)
 
 
 def load_state(path: Path) -> dict:
@@ -441,29 +465,30 @@ def _scale_number(raw: str, suffix: str | None) -> int:
 
 
 def parse_context_tokens(lines: list[str] | tuple[str, ...], *, context_window_tokens: int | None = None) -> int | None:
-    """Parse active context size from the bottom lines of a CLI TUI. Returns None if unknown."""
-    tail = "\n".join(lines[-8:])
-    for m in _RATIO_RE.finditer(tail):
-        used = _scale_number(m.group(1), m.group(2))
-        total = _scale_number(m.group(3), m.group(4))
-        # Guard against dates or small counters like "1/3" by requiring total >= 10_000.
-        if total >= 10_000 and 0 <= used <= total * 2:
-            return used
-    m = _USED_TOKENS_RE.search(tail)
-    if m:
-        num, suf = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
-        return _scale_number(num, suf)
-    if context_window_tokens is not None:
-        m = _PCT_LEFT_RE.search(tail)
+    """Parse active context size from the bottom lines of a CLI TUI (footer first). Returns None if unknown."""
+    for line in reversed(lines[-8:]):
+        ratio_line = _CUMULATIVE_RATIO_RE.sub("", line)
+        for m in _RATIO_RE.finditer(ratio_line):
+            used = _scale_number(m.group(1), m.group(2))
+            total = _scale_number(m.group(3), m.group(4))
+            # Guard against dates or small counters like "1/3" by requiring total >= 10_000.
+            if total >= 10_000 and 0 <= used <= total * 2:
+                return used
+        m = _USED_TOKENS_RE.search(line)
         if m:
-            pct_left = float(m.group(1))
-            if 0.0 <= pct_left <= 100.0:
-                return int(round(context_window_tokens * (100.0 - pct_left) / 100.0))
-        m = _PCT_USED_RE.search(tail)
-        if m:
-            pct_used = float(m.group(1) or m.group(2))
-            if 0.0 <= pct_used <= 100.0:
-                return int(round(context_window_tokens * pct_used / 100.0))
+            num, suf = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+            return _scale_number(num, suf)
+        if context_window_tokens is not None:
+            m = _PCT_USED_RE.search(line)
+            if m:
+                pct_used = float(m.group(1) or m.group(2))
+                if 0.0 <= pct_used <= 100.0:
+                    return int(round(context_window_tokens * pct_used / 100.0))
+            m = _PCT_LEFT_RE.search(line)
+            if m:
+                pct_left = float(m.group(1))
+                if 0.0 <= pct_left <= 100.0:
+                    return int(round(context_window_tokens * (100.0 - pct_left) / 100.0))
     return None
 
 
@@ -585,8 +610,21 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
-def _pending_duet_file(duet_dir: Path) -> tuple[bool, float | None]:
-    """Check legacy duet/<bot> messages.jsonl + inbox.json for an unanswered message."""
+def _fresh(ts: float | None, now_ts: float, max_age_seconds: int | None) -> bool:
+    """True when work at ts is recent enough to block compaction (unknown age counts as recent)."""
+    if max_age_seconds is None or ts is None:
+        return True
+    return (now_ts - ts) <= max_age_seconds
+
+
+def _pending_duet_file(
+    duet_dir: Path, *, now_ts: float | None = None, max_age_seconds: int | None = None
+) -> tuple[bool, float | None]:
+    """Check legacy duet/<bot> messages.jsonl + inbox.json for an unanswered message.
+
+    With max_age_seconds, an unanswered message only counts while the message or its latest
+    reply is at most that old, so forgotten messages from days ago don't block forever."""
+    now_ts = time.time() if now_ts is None else now_ts
     msgs_path = duet_dir / "messages.jsonl"
     if not msgs_path.is_file():
         return False, None
@@ -616,22 +654,35 @@ def _pending_duet_file(duet_dir: Path) -> tuple[bool, float | None]:
         mid = str(item.get("id", ""))
         replies = inbox.get(mid, [])
         if not any(r.get("final") for r in replies):
-            return True, last_ts
+            stamps = [_parse_iso_ts(item.get("typed") or item.get("confirmed") or item.get("at"))]
+            stamps += [_parse_iso_ts(r.get("at")) for r in replies]
+            known = [s for s in stamps if s is not None]
+            if _fresh(max(known) if known else None, now_ts, max_age_seconds):
+                return True, last_ts
     return False, last_ts
 
 
-def probe_hub_db(db_path: Path | None, bot: BotConfig, *, duet_dir: Path | None = None) -> HubSnapshot:
+def probe_hub_db(
+    db_path: Path | None,
+    bot: BotConfig,
+    *,
+    duet_dir: Path | None = None,
+    now_ts: float | None = None,
+    pending_work_max_age_seconds: int | None = None,
+) -> HubSnapshot:
     """Strictly read-only probe of hub.db (never mutates schema or takes write locks)."""
     pending_board = False
     pending_channel = False
     last_ts: float | None = None
     handoff_writable = False
     handoff_revision: int | None = None
+    now_ts = time.time() if now_ts is None else now_ts
+    max_age = pending_work_max_age_seconds
 
     if duet_dir is None and bot.lock_path is not None and (bot.lock_path.parent / "messages.jsonl").is_file():
         duet_dir = bot.lock_path.parent
     if duet_dir is not None:
-        duet_pending, duet_ts = _pending_duet_file(duet_dir)
+        duet_pending, duet_ts = _pending_duet_file(duet_dir, now_ts=now_ts, max_age_seconds=max_age)
         pending_channel = pending_channel or duet_pending
         if duet_ts is not None:
             last_ts = duet_ts if last_ts is None else max(last_ts, duet_ts)
@@ -654,11 +705,13 @@ def probe_hub_db(db_path: Path | None, bot: BotConfig, *, duet_dir: Path | None 
                 handoff_writable = "handoff:write" in scopes
 
         if _table_exists(conn, "channel_messages"):
-            open_row = conn.execute(
-                "SELECT 1 FROM channel_messages WHERE target = ? AND closed IS NULL LIMIT 1", (profile,)
-            ).fetchone()
-            if open_row is not None:
-                pending_channel = True
+            for open_row in conn.execute(
+                "SELECT created FROM channel_messages WHERE target = ? AND closed IS NULL", (profile,)
+            ).fetchall():
+                created = _parse_iso_ts(open_row["created"])
+                if _fresh(created, now_ts, max_age):
+                    pending_channel = True
+                    break
             row = conn.execute("SELECT MAX(created) AS m FROM channel_messages WHERE target = ?", (profile,)).fetchone()
             if row and row["m"] is not None:
                 ts = float(row["m"])
@@ -678,8 +731,10 @@ def probe_hub_db(db_path: Path | None, bot: BotConfig, *, duet_dir: Path | None 
             marks = ",".join("?" * len(names))
             patterns = [f"%@{n}%" for n in sorted(names)]
             likes = " OR ".join("lower(p.body) LIKE ?" for _ in patterns)
+            cols = {c[1] for c in conn.execute("PRAGMA table_info(board_posts)")}
+            created_col = "p.created_at" if "created_at" in cols else "NULL"
             sql = (
-                "SELECT p.id, lower(p.author) AS author, r.id AS root,"
+                f"SELECT p.id, lower(p.author) AS author, r.id AS root, {created_col} AS created_at,"
                 f" (SELECT MAX(s.seen_upto) FROM board_seen s WHERE s.thread_id = r.id AND lower(s.handle) IN ({marks})) AS seen_upto"
                 " FROM board_posts p JOIN board_posts r ON r.id = COALESCE(p.reply_to, p.id)"
                 f" WHERE r.status = 'open' AND (({likes}) OR r.id IN"
@@ -687,16 +742,16 @@ def probe_hub_db(db_path: Path | None, bot: BotConfig, *, duet_dir: Path | None 
                 " ORDER BY p.id"
             )
             posted: dict[int, int] = {}
-            latest: dict[int, tuple[int, int]] = {}
+            latest: dict[int, tuple[int, int, float | None]] = {}
             for row in conn.execute(sql, [*sorted(names), *patterns, *sorted(names)]):
                 root = int(row["root"])
                 pid = int(row["id"])
                 if row["author"] in names:
                     posted[root] = max(posted.get(root, 0), pid)
                 else:
-                    latest[root] = (pid, int(row["seen_upto"] or 0))
-            for root, (pid, seen_upto) in latest.items():
-                if max(seen_upto, posted.get(root, 0)) < pid:
+                    latest[root] = (pid, int(row["seen_upto"] or 0), _parse_iso_ts(row["created_at"]))
+            for root, (pid, seen_upto, created) in latest.items():
+                if max(seen_upto, posted.get(root, 0)) < pid and _fresh(created, now_ts, max_age):
                     pending_board = True
                     break
 
@@ -742,6 +797,34 @@ def _capture_pane(
     return tuple(out.rstrip().splitlines())
 
 
+def _owner_client_count(
+    bot: BotConfig,
+    fallback: int,
+    *,
+    tmux_run: Callable[..., subprocess.CompletedProcess] = _default_tmux_run,
+) -> int:
+    """How many attached clients are the owner's live, writable terminal.
+
+    session_attached also counts read-only clients, the hub's Show screen viewer, and stale
+    clients, so ask list-clients and apply the same rule the runner uses for delivery.
+    """
+    from homebase import bot_runner
+
+    prefix = ["tmux", "-S", bot.tmux_socket] if bot.tmux_socket else ["tmux"]
+    argv = [*prefix, "list-clients", "-t", bot.tmux_target, "-F",
+            "#{client_control_mode}\t#{client_readonly}\t#{client_pid}\t#{client_tty}"]
+    try:
+        done = tmux_run(argv)
+    except (OSError, subprocess.SubprocessError):
+        return fallback
+    if done.returncode != 0:
+        return fallback
+    lines = [ln for ln in (done.stdout or "").splitlines() if ln.strip()]
+    if any(ln.lstrip().startswith("%") for ln in lines):
+        return fallback
+    return sum(1 for ln in lines if bot_runner._client_is_owner(ln))
+
+
 def _inspect_pane(
     bot: BotConfig,
     *,
@@ -755,6 +838,8 @@ def _inspect_pane(
     pane_id, command, raw_act, raw_att = parts
     act_ts = float(raw_act) if raw_act.isdigit() else None
     attached = int(raw_att) if raw_att.isdigit() else 0
+    if attached:
+        attached = _owner_client_count(bot, attached, tmux_run=tmux_run)
     lines = _capture_pane(bot, pane_id, tmux_run=tmux_run)
     return PaneSnapshot(pane_id=pane_id, command=command.strip(), activity_ts=act_ts, session_attached=attached, lines=lines)
 
@@ -801,8 +886,19 @@ def _has_busy_indicator(lines: tuple[str, ...] | list[str], tui: str) -> bool:
     return any(marker in tail for marker in BUSY_MARKERS_BY_TUI.get(tui, ()))
 
 
+def _stable_screen_lines(lines: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    """Mask ticking countdowns on custom statusline footers so idle detection isn't reset."""
+    out: list[str] = []
+    for line in lines:
+        if _STATUS_LINE_RE.search(line):
+            out.append(_TIMER_TOKEN_RE.sub("<t>", line))
+        else:
+            out.append(line)
+    return tuple(out)
+
+
 def _screen_hash(lines: tuple[str, ...] | list[str]) -> str:
-    return hashlib.sha256("\n".join(lines).encode("utf-8", errors="ignore")).hexdigest()
+    return hashlib.sha256("\n".join(_stable_screen_lines(lines)).encode("utf-8", errors="ignore")).hexdigest()
 
 
 @contextmanager
@@ -1152,7 +1248,7 @@ def check_one(
                 logger,
             )
         pane2_lines = pane2.lines
-        if pane2.pane_id != pane.pane_id or pane2_lines != pane.lines:
+        if pane2.pane_id != pane.pane_id or _stable_screen_lines(pane2_lines) != _stable_screen_lines(pane.lines):
             bot_state["last_screen_hash"] = _screen_hash(pane2_lines)
             bot_state["last_screen_change_ts"] = now_ts + bot.quiet_seconds
             return _record(
@@ -1273,7 +1369,11 @@ def run_once(
     logger: logging.Logger = log,
 ) -> list[Decision]:
     state = load_state(state_path)
-    probe = hub_probe or (lambda b: probe_hub_db(db_path, b))
+    probe = hub_probe or (
+        lambda b: probe_hub_db(
+            db_path, b, now_ts=now_ts, pending_work_max_age_seconds=cfg.pending_work_max_age_seconds
+        )
+    )
     lock_dir = state_path.parent / "idle-compact"
     decisions: list[Decision] = []
     targets = [cfg.bots[bot_filter]] if bot_filter else list(cfg.bots.values())
@@ -1296,6 +1396,33 @@ def run_once(
 
 
 # ------------------------------------------------------------------ systemd user timer
+
+
+def _stable_root(root: Path) -> Path:
+    """Prefer a sibling current/<name> symlink over a dated releases/<ts>/<name> path."""
+    try:
+        resolved = root.resolve()
+        if len(resolved.parents) >= 3 and resolved.parents[1].name == "releases":
+            candidate = resolved.parents[2] / "current" / resolved.name
+            if candidate.exists() and candidate.resolve() == resolved:
+                return candidate
+    except OSError:
+        pass
+    return root
+
+
+def _default_env_file(root: Path) -> Path:
+    explicit = os.environ.get("HOMEBASE_ENV_FILE")
+    if explicit:
+        return Path(explicit)
+    direct = root / ".env"
+    if direct.is_file():
+        return direct
+    for rel in ("homebase-cutover.env", "homebase.env"):
+        cand = root.parent / "private" / "config" / rel
+        if cand.is_file():
+            return cand
+    return direct
 
 
 def unit_dir() -> Path:
@@ -1322,8 +1449,9 @@ def timer_units(
         if not _SOCKET_PATH_RE.fullmatch(raw) or ".." in Path(raw).parts:
             raise ValueError(f"Invalid config path for systemd unit: {raw!r}")
         extra = f" --config {raw}"
+    root = _stable_root(root)
     py = python_bin or (root / "hub" / ".venv" / "bin" / "python")
-    env_path = env_file or Path(os.environ.get("HOMEBASE_ENV_FILE") or (root / ".env"))
+    env_path = env_file or _default_env_file(root)
     service = f"""{MARK}; `homebase idle-compact off` removes it.
 [Unit]
 Description=homebase: idle prompt-cache compaction check for CLI bots
@@ -1485,7 +1613,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = _load_hub_config()
     config_path = args.config or (cfg.data_dir / CONFIG_FILENAME)
     state_path = cfg.data_dir / STATE_FILENAME
-    root = Path(__file__).resolve().parents[3]
+    root = _stable_root(Path(__file__).resolve().parents[3])
 
     try:
         if args.cmd == "init":

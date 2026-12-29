@@ -1,0 +1,96 @@
+/* Next Slide, Please: a small theatre with a big projector. Curtain #b3202f, gold #ffce56, paper #fffdf4, ink #1a1530. */
+.g-next-slide{--ink:#1a1530;--gold:#ffce56;--red:#c62839;--paper:#fffdf4}
+.tv .g-next-slide .ns-stage{position:absolute;inset:0;overflow:hidden;background:radial-gradient(70% 80% at 60% 30%,#4a3f8c,#1d1742 75%)}
+.tv .g-next-slide .ns-curtain{position:absolute;left:-2rem;top:-1rem;width:24rem;height:52rem;background:repeating-linear-gradient(90deg,#8e1626 0 1.2rem,#c62839 2.2rem,#8e1626 3.4rem);clip-path:polygon(0 0,100% 0,72% 40%,44% 100%,0 100%);opacity:.95}
+.tv .g-next-slide .ns-east{left:auto;right:-2rem;transform:scaleX(-1);width:12rem}
+.tv .g-next-slide .ns-floor{position:absolute;inset:auto 0 0;height:9.4rem;background:repeating-linear-gradient(90deg,#8a5426 0 8rem,#7a4820 8rem 16rem);border-top:.7rem solid #c98a45}
+/* the projector screen */
+.tv .g-next-slide .ns-screen{position:absolute;left:33rem;top:3rem;width:55rem;height:30.94rem;background:var(--paper);border:.9rem solid var(--ink);box-shadow:0 1.2rem 0 #0005;overflow:hidden;z-index:2;box-sizing:content-box}
+.tv .g-next-slide .clunk>*{animation:ns-clunk .5s cubic-bezier(.3,1.5,.5,1) both}
+@keyframes ns-clunk{0%{transform:translateX(105%)}70%{transform:translateX(-2%)}100%{transform:none}}
+.tv .g-next-slide .ns-beam{position:absolute;left:33rem;top:3rem;width:57rem;height:46rem;background:linear-gradient(#fff6cf00,#fff6cf22);clip-path:polygon(0 0,100% 0,62% 100%,40% 100%);z-index:1}
+.g-next-slide .ns-art{display:block;width:100%;height:auto}
+.g-next-slide .ns-words{container-type:size;width:100%;aspect-ratio:16/9;display:grid;place-items:center;text-align:center;padding:5%;box-sizing:border-box;background:var(--paper);color:var(--ink)}
+.g-next-slide .ns-words p{margin:0;font-weight:900;line-height:1.08;font-size:min(17cqw,calc(100cqw/sqrt(var(--len)*2)));text-wrap:balance}
+.g-next-slide .ns-h{background:#2f49d1;color:#fff}.g-next-slide .ns-h p{color:var(--gold)}
+.g-next-slide .ns-t{border-left:3cqw solid var(--red)}
+.g-next-slide .ns-t{background:linear-gradient(90deg,var(--red) 3.5%,var(--paper) 3.5%)}
+.g-next-slide .ns-q{background:var(--red);color:#fff}
+/* the speaker in the spotlight */
+.tv .g-next-slide .ns-speaker{position:absolute;left:3rem;bottom:4.6rem;width:25rem;height:34rem;z-index:3;display:grid;justify-items:center;align-content:end}
+.tv .g-next-slide .ns-light{position:absolute;left:-1rem;right:-1rem;top:-8rem;bottom:0;background:linear-gradient(#fff3bf66,#fff3bf11 80%,#fff3bf55);clip-path:polygon(44% 0,56% 0,100% 100%,0 100%);z-index:-1}
+.g-next-slide .ns-face{display:inline-grid;place-items:center;width:1.6em;height:1.6em;border-radius:50%;background:var(--c);border:.09em solid var(--ink);line-height:1;flex:none}
+.tv .g-next-slide .ns-face.huge{font-size:9rem;margin-bottom:-1.2rem;animation:ns-talk 1.4s infinite}
+@keyframes ns-talk{0%,55%,100%{transform:none}62%{transform:translateY(-.7rem) rotate(-3deg)}72%{transform:none}82%{transform:translateY(-.5rem) rotate(3deg)}}
+.g-next-slide .ns-lectern{position:relative;width:18rem;height:11.5rem;background:#a3622b;border:.45rem solid var(--ink);clip-path:none;border-radius:.8rem .8rem 0 0;display:grid;place-items:center;text-align:center;color:#fff;z-index:1}
+.g-next-slide .ns-lectern b{font-size:2.5rem;line-height:1.05;overflow-wrap:anywhere;padding:0 .8rem}
+.tv .g-next-slide .ns-mic{position:absolute;right:.6rem;top:-6rem;width:.7rem;height:6rem;background:var(--ink);transform:rotate(-10deg);transform-origin:bottom}
+.tv .g-next-slide .ns-mic::after{content:"";position:absolute;left:-1rem;top:-1.8rem;width:2.7rem;height:2.7rem;border-radius:50%;background:#555173;border:.35rem solid var(--ink)}
+.tv .g-next-slide .ns-crew{position:absolute;right:11rem;top:36.4rem;z-index:3;display:flex;align-items:center;gap:.9rem;font-size:2rem;font-weight:800;background:#fff;color:var(--ink);border:.35rem solid var(--ink);border-radius:9rem;padding:.3rem 1.6rem .3rem .3rem}
+/* the crowd in front, and what they think */
+.tv .g-next-slide .ns-crowd{position:absolute;left:33rem;right:9rem;bottom:4.4rem;display:flex;justify-content:center;gap:1.2rem;z-index:4}
+.tv .g-next-slide .ns-seat{position:relative;font-size:min(5rem,calc(26rem/var(--n,4)))}.tv .g-next-slide .ns-seat.off{opacity:.4}
+.tv .g-next-slide .ns-float{position:absolute;inset:0;z-index:6;pointer-events:none}
+.tv .g-next-slide .ns-bubble{position:absolute;bottom:12rem;font-size:5.4rem;line-height:1;animation:ns-up 1.7s ease-out both}
+@keyframes ns-up{0%{transform:translate(-50%,3rem) scale(.3);opacity:0}15%{transform:translate(-50%,0) scale(1.25);opacity:1}75%{opacity:1}100%{transform:translate(-50%,-22rem) rotate(12deg);opacity:0}}
+.tv .g-next-slide .ns-meter{position:absolute;right:2.6rem;top:12.6rem;width:5rem;z-index:3;text-align:center;font-size:4rem;line-height:1}
+.tv .g-next-slide .ns-tube{position:relative;height:30rem;border-radius:9rem;background:#fff;border:.5rem solid var(--ink);overflow:hidden}
+.tv .g-next-slide .ns-tube i{position:absolute;left:0;right:0;bottom:0;height:0;background:linear-gradient(#ff3b30,#ffb52e);transition:height .25s ease-out}
+/* picking talks */
+.tv .g-next-slide .ns-wide{left:18rem;width:64rem;height:28rem;top:7rem}.tv .g-next-slide .ns-wide .ns-words{height:100%;aspect-ratio:auto}
+.tv .g-next-slide .ns-wide p{font-size:9rem}
+.tv .g-next-slide .ns-checkin{position:absolute;left:3rem;right:3rem;bottom:7rem;display:flex;justify-content:center;gap:2rem;z-index:4}
+.tv .g-next-slide .ns-checkin>div{position:relative;display:grid;justify-items:center;gap:.4rem;font-size:4.4rem;opacity:.55;transition:.3s}
+.tv .g-next-slide .ns-checkin>.in{opacity:1;transform:translateY(-1.4rem)}
+.tv .g-next-slide .ns-checkin b{font-size:1.9rem;background:#fff;color:var(--ink);padding:.1rem .9rem;border-radius:.6rem;max-width:11rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tv .g-next-slide .ns-checkin i{position:absolute;right:-.4rem;top:-.4rem;font-style:normal;font-size:2rem;width:2.9rem;height:2.9rem;display:grid;place-items:center;border-radius:50%;background:#fff;border:.3rem solid var(--ink)}
+.tv .g-next-slide .ns-checkin .in i{background:#3ddc84}
+/* the report */
+.tv .g-next-slide .ns-recap .ns-curtain{display:none}
+.tv .g-next-slide .ns-best{left:5rem;top:11.4rem;width:38rem;height:21.4rem;transform:rotate(-2deg);overflow:visible}
+.tv .g-next-slide .ns-peak{position:absolute;left:-2rem;bottom:-2.2rem;font-size:2.8rem;font-weight:900;background:var(--gold);color:var(--ink);border:.4rem solid var(--ink);padding:.3rem 1.4rem;transform:rotate(-3deg)}
+.tv .g-next-slide .ns-gains{position:absolute;left:49rem;right:5rem;top:12.4rem;display:grid;gap:1.6rem;z-index:3;color:#fff}
+.tv .g-next-slide .ns-gain{display:grid;grid-template-columns:auto 1fr auto;column-gap:1.8rem;align-items:center;font-size:4rem}
+.tv .g-next-slide .ns-gain .ns-face{grid-row:1/3}.tv .g-next-slide .ns-gain b{font-size:2.8rem;align-self:end;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tv .g-next-slide .ns-gain i{font-style:normal;font-size:2rem;align-self:start;grid-column:2}
+.tv .g-next-slide .ns-gain strong{grid-row:1/3;grid-column:3;font-size:5rem;font-weight:900;color:var(--gold);animation:pop .5s .9s cubic-bezier(.2,1.8,.4,1) both}
+.tv .g-next-slide .ns-gain.main{font-size:5.6rem}.tv .g-next-slide .ns-gain.main strong{font-size:7.6rem}
+.tv .g-next-slide .ns-report{position:absolute;left:5rem;right:5rem;bottom:5.4rem;height:14rem;background:var(--paper);border:.6rem solid var(--ink);z-index:3}
+.tv .g-next-slide .ns-report canvas{width:100%;height:100%;display:block}.tv .g-next-slide .ns-report span{position:absolute;right:1.4rem;top:.8rem;font-size:2.2rem;font-weight:900;color:var(--ink);background:var(--paper);padding:.1rem .8rem}
+/* ---------- phones ---------- */
+.phone body:has(.g-next-slide){background:#2a2260}
+.phone .turn.you:has(~ .g-next-slide){background:#ffce56;color:#1a1530}
+.phone .g-next-slide{background:#2a2260;color:#fff}
+.phone .g-next-slide .ns-phone{height:100%;display:flex;flex-direction:column;gap:12px;padding:12px;justify-content:center;text-align:center;box-sizing:border-box}
+.phone .g-next-slide :is(.ns-phone>.ns-art,.ns-phone>.ns-words){border:4px solid var(--ink);border-radius:10px;box-shadow:0 5px 0 #0004}
+.phone .g-next-slide .ns-big{margin:6px 0 0;font-size:28px;line-height:1.1;font-weight:900}
+.phone .g-next-slide .ns-tip{margin:0;font-size:17px;line-height:1.25;opacity:.85}
+.phone .g-next-slide .ns-got{font-size:84px;line-height:1;font-weight:900;color:var(--gold)}
+.phone .g-next-slide .ns-options{flex:1;display:grid;gap:10px;grid-auto-rows:minmax(0,1fr);min-height:0}
+.phone .g-next-slide .ns-option{border-radius:14px;padding:0;overflow:hidden;border:4px solid var(--ink);background:var(--paper);min-height:0;display:grid;place-items:center;box-shadow:0 5px 0 #0004}
+.phone .g-next-slide .ns-option .ns-art{width:100%;height:100%;object-fit:cover}
+.phone .g-next-slide .ns-option .ns-words{height:100%;aspect-ratio:auto;padding:10px 16px}
+.phone .g-next-slide .ns-option .ns-words p{font-size:22px}
+.phone .g-next-slide .ns-option:disabled{opacity:.35}.phone .g-next-slide .ns-option.ns-picked{opacity:1;border-color:var(--gold)}
+.phone .g-next-slide .ns-end{background:var(--gold);color:var(--ink);font-size:30px;font-weight:900}
+.phone .g-next-slide .ns-reactions{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.phone .g-next-slide .ns-reactions button{border-radius:20px;border:4px solid var(--ink);background:#fff;color:var(--ink);font-size:20px;font-weight:900;display:grid;place-content:center;justify-items:center;box-shadow:0 6px 0 #0004}
+.phone .g-next-slide .ns-reactions button:nth-child(1){background:#ffce56}.phone .g-next-slide .ns-reactions button:nth-child(2){background:#8fd3ff}.phone .g-next-slide .ns-reactions button:nth-child(3){background:#ffa8c5}.phone .g-next-slide .ns-reactions button:nth-child(4){background:#a7e8a4}
+.phone .g-next-slide .ns-reactions span{font-size:72px;line-height:1.1}.phone .g-next-slide .ns-reactions button:disabled{opacity:.45}
+/* ---------- how to play ---------- */
+.tut-box.g-next-slide{background:linear-gradient(#0000 80%,#c98a45 80% 81.5%,#7a4820 81.5%),radial-gradient(70% 90% at 60% 30%,#4a3f8c,#1d1742 75%)}
+.tut-end .tut-box.g-next-slide{background:radial-gradient(70% 90% at 60% 30%,#4a3f8c,#1d1742 75%)}
+.g-next-slide .ns-tscreen{width:52rem;height:29.25rem;border:.8rem solid var(--ink);background:var(--paper);overflow:hidden;display:grid;place-items:center;flex:none;box-sizing:content-box}
+.g-next-slide .ns-tq{font-size:18rem;color:#c9c2dd}
+.g-next-slide .ns-tscreen.clunk>*{animation:ns-clunk .5s cubic-bezier(.3,1.5,.5,1) both}
+.g-next-slide .ns-tman{position:relative;display:grid;justify-items:center;align-self:end;padding-bottom:4rem}.g-next-slide .ns-tman .ns-face.huge{font-size:8.4rem;margin-bottom:-1rem;animation:ns-talk 1.4s infinite}
+.g-next-slide .ns-tsay{position:absolute!important;left:5rem;top:6.6rem;font-size:3.4rem;z-index:4}
+.g-next-slide .tut-phone.xl{width:24rem;height:35rem}
+.g-next-slide .ns-tpick{border:.3rem solid var(--ink);border-radius:.8rem;overflow:hidden}
+.g-next-slide .ns-tgo{background:#fff;color:var(--ink);border-radius:1.4rem;padding:1.6rem .6rem;font-size:2.2rem;font-weight:900;margin-top:auto}
+.g-next-slide .ns-tcrowd{position:absolute;left:40%;bottom:1.6rem;display:flex;gap:3rem;font-size:6rem;z-index:3}
+.g-next-slide .ns-tcrowd .ns-face{position:relative}.g-next-slide .ns-tpop{position:absolute;left:50%;top:-1rem;font-size:5rem;animation:ns-up 1.4s ease-out both}
+/* the verb stays beside the projector screen */
+.tv:has(.g-next-slide) .hud:has(.av) .verb{font-size:3.5rem;white-space:normal;max-width:20.4rem}
+.g-next-slide :is(.ns-reactions span,.ns-bubble,.ns-tpop){font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif}
+/* the phone's points land with the TV's */
+.phone .g-next-slide .ns-got{animation:pop .5s .9s cubic-bezier(.2,1.8,.4,1) both}

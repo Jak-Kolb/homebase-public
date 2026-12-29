@@ -48,7 +48,7 @@ GIT_PATHS = ("config", "hooks", "info", "commondir")
 class GuardConfig:
     state_dir: Path = Path("/var/lib/agent-guard")
     log: Path = Path("/var/log/agent-guard.log")
-    repos_root: Path = Path("/srv/code")
+    repos_root: Path = Path("/srv/shared/code")
     jak_user: str = ""  # The owner's Unix user (config: jak_user)
     data: list[str] = field(default_factory=list)          # unlocked recursively by "data"
     skip_repos: list[str] = field(default_factory=list)    # The owner-only repos: never unlocked
@@ -76,9 +76,11 @@ def parse_duration(text: str) -> int:
 
 class Guard:
     def __init__(self, cfg: GuardConfig, agents: dict[str, dict], runner, verify, auto, clock=time.time,
-                 by: str = "owner") -> None:
+                 by: str = "owner", bot_network=None) -> None:
         """agents: short name (claude) -> {"uid", "user", "name"}; verify(code) raises Refused if wrong;
-        auto(profile name, seconds or None) sets approverd's auto-approve."""
+        auto(profile name, seconds or None) sets approverd's auto-approve. A bot made on the Bots page has
+        "managed": its network rules are its own, so bot_network(info, mode, until or None) asks approverd."""
+        self.bot_network = bot_network
         self.cfg, self.agents, self.runner, self.verify, self.auto, self.clock, self.by = \
             cfg, agents, runner, verify, auto, clock, by
         cfg.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -111,7 +113,7 @@ class Guard:
         return who
 
     def _covered(self, key: str) -> list[str]:
-        return list(self.agents) if key == "all" else [key]
+        return list(self.agents) if key == "all" else [key] if key in self.agents else []  # a removed bot
 
     # ------------------------------------------------------------- commands
 
@@ -192,6 +194,10 @@ class Guard:
                 self.auto(info["name"], int(want[a]["until"] - self.clock()))
             elif "auto" in have:
                 self.auto(info["name"], None)
+            if info.get("managed") and "network" in need:
+                self.bot_network(info, want[a]["network"], want[a]["until"])
+            elif info.get("managed") and "network" in have:
+                self.bot_network(info, "protected", None)
             applied[a] = sorted(need)
         git_after_any = any("git" in applied.get(a, []) for a in self.agents)
         if git_before_any and not git_after_any:
@@ -208,7 +214,7 @@ class Guard:
         # Rebuilt every minute by the expire timer, so a firewall reload can't leave stale rules either way.
         self._run("nft", "flush", "chain", "inet", "homebase_agents", "guard")
         for a, info in self.agents.items():
-            if "network" not in want[a]["parts"]:
+            if "network" not in want[a]["parts"] or info.get("managed"):
                 continue
             uid = str(info["uid"])
             if want[a]["network"] == "open":
@@ -294,7 +300,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--approverd-config", default="/etc/approverd.toml")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("off", help="turn safeguards off (needs your code)")
-    p.add_argument("agent", nargs="?", help="claude, grok, codex or antigravity (default: all)")
+    p.add_argument("agent", nargs="?", help="claude, grok, codex, antigravity or a bot from the Bots page (default: all)")
     p.add_argument("--for", dest="duration", default="1h", help="time limit, e.g. 30m, 2h (max 24h; default 1h)")
     p.add_argument("--only", default=",".join(DEFAULT_PARTS), help=f"parts: {', '.join(PARTS)} (default network,data,git)")
     p.add_argument("--network", choices=("internet", "open"), default="internet")
@@ -309,6 +315,15 @@ def main(argv: list[str] | None = None) -> None:
     acfg = Config.load(args.approverd_config)
     agents = {a["user"].removeprefix("agent-"): {"uid": uid, **a} for uid, a in acfg.agents.items()}
     sock = str(acfg.socket)
+    bots = []
+    if Path("/etc/homebase-bots/base.toml").is_file():
+        try:
+            bots = call({"op": "guard_bots"}, sock)["bots"]
+        except SystemExit:  # approverd is down: the others are still locked again on time
+            pass
+    for bot in bots:
+        name = bot["name"] if bot["name"] not in agents else bot["user"].removeprefix("agent-")
+        agents[name] = {**bot, "managed": True}
 
     def verify(code: str) -> None:
         try:
@@ -319,8 +334,11 @@ def main(argv: list[str] | None = None) -> None:
     def auto(name: str, seconds: int | None) -> None:
         call({"op": "auto", "agent": name, "seconds": seconds}, sock)
 
+    def bot_network(info: dict, mode: str, until: float | None) -> None:
+        call({"op": "bot_guard", "uid": info["uid"], "mode": mode, "until": until}, sock)
+
     guard = Guard(GuardConfig.load(args.config), agents, Runner(), verify, auto,
-                  by=os.environ.get("SUDO_USER") or "root")
+                  by=os.environ.get("SUDO_USER") or "root", bot_network=bot_network)
     try:
         if args.cmd == "off":
             seconds = parse_duration(args.duration)

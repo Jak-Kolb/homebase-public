@@ -1,0 +1,59 @@
+# What every bot on this machine may reach. One list for all of them, so no bot can have what another lacks.
+# Copy it, edit it, then: sudo python3 agent-env/bot_base.py upgrade --owner YOU --access /path/to/access.toml
+# Without --access a bot made on the Bots page stays strict: its own folder, and nothing shared.
+schema = 1
+reference = "claude"            # the bot in [existing] the others are compared with
+groups = ["agents"]
+umask = "0002"                  # files a bot makes in a shared folder stay writable for the group
+
+[limits]                        # for each bot
+memory_high = "10G"
+memory_max = "12G"
+tasks = 2048
+
+[paths]
+work = ["/srv/shared/code"]                 # opened in every CLI next to the bot's own folder
+write = ["/srv/shared/code"]
+read = ["/srv/shared/rules/ALL.md"]
+closed = ["/srv/shared/keys"]               # Install stops if a new bot can open one of these
+empty = []                                  # shown as an empty folder to bots made on the page
+hidden = []                                 # sealed for bots made on the page
+
+[network]
+sites_from = ""                 # a proxy config whose allow, deny and size limits all bots use; empty: the base's own
+ports = "20000-65535"           # local ports bots may open, and reach
+check_site = "github.com"       # a listed site the check connects to
+
+[env]
+LANG = "C.UTF-8"
+
+[mcp]
+server = "homebase"             # the server's name in every CLI, so tools have the same names
+scopes = ["board:read", "board:write", "channel:reply", "notes:read"]
+never = ["memory:write", "handoff:write"]  # taken from a bot that has it
+
+[mcp.own_tools]                 # tools the hub ties to one bot
+claude = ["special"]
+
+[instructions]
+file = "/srv/shared/rules/ALL.md"           # linked as each CLI's global rules, never copied
+skills = ["/srv/shared/skills"]             # every folder in here with a SKILL.md is linked for every CLI
+
+[claude]
+deny = ["Read(~/.git-credentials)"]         # refused in every Claude Code bot's settings, besides its own rules
+
+[git]
+root = "/srv/shared/code"       # only worktrees below this are listed
+repos = ["/srv/shared/code/example"]
+
+[git.config]
+"init.defaultBranch" = "main"
+"pull.rebase" = "true"
+
+# Bots that were not made on the page: how the owner runs a command as each, and what is meant to differ.
+[existing.claude]
+profile = "claude"
+cli = "claude"
+run = ["sudo", "-n", "/usr/local/sbin/agent-session", "sh", "claude"]
+memory_high = "15G"
+memory_max = "16G"

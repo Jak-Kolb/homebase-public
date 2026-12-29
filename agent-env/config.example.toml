@@ -32,6 +32,7 @@ proxy_uid = 999
 # approval request (homebase /approvals, or the proxy log if homebase isn't connected).
 allow = ["pypi.org", "files.pythonhosted.org", "github.com", "codeload.github.com",
          "objects.githubusercontent.com", "api.anthropic.com", "*.anthropic.com"]
+# Grok hosts (x.ai, grok.com) are not in everyone's list: a Grok bot gets them in its own proxy.toml.
 deny = []
 
 [limits]
@@ -41,6 +42,7 @@ tasks_max = 2048
 # your authenticator app (agent-env/approverd/README.md).
 [approverd]
 enabled = false
+repos_root = "/srv/shared/code"   # shared repos agents work in
 services_user = []      # your user units agents may ask to restart
 services_system = []    # system units agents may ask to restart
 

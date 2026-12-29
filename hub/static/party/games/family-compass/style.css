@@ -1,0 +1,103 @@
+/* That's So You: an old treasure map spread out over the sea. TV sizes in rem (1rem = 1% of the stage width), phones in px.
+   Paper #f7e4b2, ink #3b2314, sea #127a86, star gold #ffcf4a. */
+.g-family-compass{--paper:#f7e4b2;--wood:#3b2314;--gold:#ffcf4a}
+.tv .g-family-compass .fc-stage{position:absolute;inset:0;overflow:hidden;color:#fff;background:radial-gradient(70% 90% at 66% 45%,#1f9aa3cc,#0b4a5a00 80%),repeating-radial-gradient(circle at 50% 160%,#127a86 0 2.6rem,#0f6f7b 2.6rem 5.2rem)}
+/* ---------- the map: the same drawing on the TV, on phones and in the how-to-play ---------- */
+.g-family-compass .fc-board{position:relative;aspect-ratio:1/1;background:radial-gradient(circle at 40% 30%,#fdf0cc,#edd296 85%);border:.7rem solid var(--wood);border-radius:1rem;box-sizing:border-box}
+.g-family-compass :is(.fc-art,.fc-ropes){position:absolute;inset:0;width:100%;height:100%;display:block}
+.g-family-compass .fc-lines{stroke:#7a4a1e2b;stroke-width:.5;fill:none}
+.g-family-compass .fc-axis{stroke:#7a4a1e;stroke-width:1;stroke-dasharray:2.6 2.2;fill:none;opacity:.75}
+.g-family-compass .fc-doodle{stroke:#7a4a1e88;stroke-width:1.1;fill:none;stroke-linejoin:round;stroke-linecap:round}
+.g-family-compass .fc-rose{fill:#fff6dd;stroke:#a8321f;stroke-width:1.2}
+.g-family-compass .fc-star{fill:#c0392b;stroke:#3b2314;stroke-width:.8;stroke-linejoin:round}
+.g-family-compass .fc-ropes line{stroke-width:2;stroke-linecap:round;stroke-dasharray:3.2 2.6;paint-order:stroke;filter:drop-shadow(0 0 .6px #3b2314) drop-shadow(0 0 .6px #3b2314)}
+.g-family-compass .fc-pin{--s:4.6rem;position:absolute;width:0;height:0;z-index:2}
+.g-family-compass .fc-pin>span:first-child{position:absolute;left:calc(var(--s)/-2);bottom:calc(var(--s)*.28);width:var(--s);height:var(--s);box-sizing:border-box;display:grid;place-items:center;background:var(--c);border:calc(var(--s)*.08) solid #14091f;border-radius:50%;font-size:calc(var(--s)*.56);line-height:1}
+.g-family-compass .fc-pin::before{content:"";position:absolute;left:calc(var(--s)*-.2);bottom:0;border:calc(var(--s)*.2) solid transparent;border-top:calc(var(--s)*.36) solid #14091f;border-bottom:0}
+.g-family-compass .fc-pin:not(.still){animation:fc-drop .5s cubic-bezier(.4,0,.7,1) both}
+.g-family-compass .fc-pin.truth{--s:7.4rem;z-index:3}
+.g-family-compass .fc-pin.truth>span:first-child{box-shadow:0 0 0 calc(var(--s)*.1) var(--gold),0 0 0 calc(var(--s)*.16) #14091f}
+.g-family-compass .fc-pin.truth::after{content:"★";position:absolute;left:0;bottom:calc(var(--s)*1.24);transform:translateX(-50%);font-size:calc(var(--s)*.5);line-height:1;color:var(--gold);-webkit-text-stroke:calc(var(--s)*.12) #14091f;paint-order:stroke fill}
+.g-family-compass .fc-pin.under>span:first-child{bottom:auto;top:calc(var(--s)*.28)}
+.g-family-compass .fc-pin.under::before{bottom:auto;top:0;border-top:0;border-bottom:calc(var(--s)*.36) solid #14091f}
+.g-family-compass .fc-pin.truth.under::after{bottom:auto;top:calc(var(--s)*1.24)}
+@keyframes fc-drop{0%{transform:translateY(-26rem);opacity:0}30%{opacity:1}62%{transform:none}78%{transform:translateY(-1.4rem)}100%{transform:none}}
+.g-family-compass .fc-face{display:inline-grid;place-items:center;width:1.6em;height:1.6em;border-radius:50%;background:var(--c);border:.1em solid #14091f;line-height:1;flex:none}
+.g-family-compass .fc-who{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;z-index:2;font-size:9rem;animation:fc-sway 1.6s infinite alternate ease-in-out}
+.g-family-compass .fc-who b{font-size:.36em;line-height:1.1;background:var(--gold);color:#14091f;border:.4rem solid #14091f;border-radius:.8rem;padding:.1rem 1.4rem;margin-top:-1.4rem;z-index:1}
+@keyframes fc-sway{from{transform:translateX(-1.4rem) rotate(-4deg)}to{transform:translateX(1.4rem) rotate(4deg)}}
+/* wooden signs at the four ends */
+.g-family-compass .fc-sign{background:#fffaf0;color:#14091f;border:.45rem solid var(--wood);border-radius:.9rem;padding:.6rem .9rem;font-size:2.5rem;line-height:1.05;font-weight:900;text-align:center;z-index:4;box-sizing:border-box;hyphens:auto;overflow-wrap:break-word}
+.tv .g-family-compass .fc-sign:is(.left,.right){font-size:min(2.5rem,calc(14rem/var(--l,6)));hyphens:none}.tv .g-family-compass .two .fc-sign:is(.left,.right){font-size:min(2rem,calc(12rem/var(--l,6)))}
+.tv .g-family-compass .fc-sign:is(.left,.right) i{display:block}.tv .g-family-compass .fc-sign:is(.top,.bottom){white-space:nowrap}
+.g-family-compass .fc-sign i{font-style:normal;color:#c0392b;font-size:.85em}
+.g-family-compass .fc-sign:is(.top,.bottom){justify-self:center;display:flex;gap:.8rem;align-items:center;padding:.4rem 1.4rem}
+/* ---------- TV layout ---------- */
+.tv .g-family-compass .fc-maps{position:absolute;left:33.4rem;right:1.8rem;top:1.6rem;bottom:1.6rem;display:grid;place-items:center}
+.tv .g-family-compass .fc-map{--b:39rem;--w:12rem;display:grid;grid-template-columns:var(--w) var(--b) var(--w);align-items:center;gap:.7rem}
+.tv .g-family-compass .fc-frame{display:grid;grid-template-columns:var(--b)}
+.tv .g-family-compass .fc-board{width:var(--b)}
+.tv .g-family-compass .fc-sign.top{margin-bottom:-1.2rem}.tv .g-family-compass .fc-sign.bottom{margin-top:-1.2rem}
+.tv .g-family-compass .fc-maps.two{left:1.2rem;right:1.2rem;top:12rem;bottom:6rem;grid-template-columns:1fr 1fr;gap:1rem}
+.tv .g-family-compass .two .fc-map{--b:27rem;--w:10.2rem;gap:.4rem}
+.tv .g-family-compass .two .fc-sign{padding:.4rem .5rem}.tv .g-family-compass .two .fc-sign:is(.top,.bottom){padding:.3rem 1rem;font-size:1.85rem;gap:.5rem}
+.tv .g-family-compass .two .fc-who{font-size:7.4rem}
+/* the words beside the map */
+.tv .g-family-compass .fc-panel{position:absolute;left:3rem;width:30rem;top:13.4rem;bottom:6.4rem;display:flex;flex-direction:column;justify-content:center;gap:.7rem;z-index:3}
+.tv .g-family-compass .fc-ask b{display:block;font-size:5rem;line-height:1.02;font-weight:900;margin-bottom:2.4rem;text-wrap:balance}
+.tv .g-family-compass .fc-ask p{margin:1rem 0 0;font-size:2.5rem;line-height:1.15;font-weight:700;display:flex;gap:1rem;align-items:center}
+.tv .g-family-compass .fc-ask span{font-size:3.4rem}
+.tv .g-family-compass .fc-row{--h:min(5.6rem,calc(34rem / var(--n,4) - .6rem));height:var(--h);display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:1fr 1fr;column-gap:1rem;align-items:center;background:#fffaf0;color:#14091f;border:.35rem solid #14091f;border-radius:1rem;padding:0 1.2rem 0 .5rem;box-sizing:border-box;animation:fc-in .35s both cubic-bezier(.2,1.4,.4,1)}
+.tv .g-family-compass .fc-row .fc-face{grid-row:1/3;font-size:calc(var(--h)*.46)}
+.tv .g-family-compass .fc-row b{font-size:min(2.3rem,calc(var(--h)*.46));line-height:1;align-self:end;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tv .g-family-compass .fc-row i{font-style:normal;font-size:min(1.7rem,calc(var(--h)*.38));line-height:1;align-self:start;margin-top:.2rem;font-weight:600;white-space:nowrap}
+.tv .g-family-compass .fc-row strong{grid-area:1/3/3/4;font-size:min(3.2rem,calc(var(--h)*.66));font-weight:900}
+.tv .g-family-compass .fc-row.star{background:var(--gold);margin-bottom:.8rem}.tv .g-family-compass .fc-row.best{background:#8ff0b0}
+.tv .g-family-compass .fc-row:nth-child(n+2){animation-delay:.12s}.tv .g-family-compass .fc-row:nth-child(n+4){animation-delay:.28s}.tv .g-family-compass .fc-row:nth-child(n+7){animation-delay:.44s}
+.tv .g-family-compass .many .fc-row{grid-template-columns:auto auto minmax(0,1fr) auto;grid-template-rows:1fr;column-gap:.8rem}
+.tv .g-family-compass .many .fc-row :is(.fc-face,b,i,strong){grid-area:auto;align-self:center;margin:0}
+.tv .g-family-compass .many .fc-row b{font-size:min(2rem,calc(var(--h)*.6));line-height:1.2;max-width:13rem}.tv .g-family-compass .many .fc-row i{font-size:min(1.6rem,calc(var(--h)*.5));line-height:1.2}
+.tv .g-family-compass .still .fc-row{animation:none}
+@keyframes fc-in{from{transform:translateX(-3rem);opacity:0}}
+.tv .g-family-compass .fc-tally{position:absolute;left:14rem;right:14rem;top:12.6rem;bottom:5rem}
+/* ---------- phones ---------- */
+.phone .g-family-compass{background:linear-gradient(#1a8791,#0b4a5a);color:#fff}
+.phone .g-family-compass .fc-phone{height:100%;box-sizing:border-box;display:flex;flex-direction:column;padding:10px 12px 12px;gap:8px;overflow:hidden}
+.phone .g-family-compass .fc-p-title{font-size:24px;line-height:1.1;text-align:center;font-weight:900}
+.phone .g-family-compass .fc-tabs{display:flex;gap:8px}
+.phone .g-family-compass .fc-tab{flex:1;min-height:46px;border-radius:14px;background:#0004;border:3px solid transparent;font-size:18px;font-weight:800;color:#fff}
+.phone .g-family-compass .fc-tab.on{border-color:var(--gold);background:#0007}
+.phone .g-family-compass .fc-p-map{flex:1;min-height:0;display:grid;grid-template:"t t" auto "b b" minmax(0,1fr) "d d" auto "l r" auto / 1fr 1fr;gap:6px 8px;align-items:center}
+.phone .g-family-compass .fc-p-row{display:contents}
+.phone .g-family-compass .fc-p-lab{font-size:17px;line-height:1.1;text-align:center;font-weight:800;background:#fffaf0;color:#14091f;border-radius:10px;padding:7px 10px}
+.phone .g-family-compass .fc-p-lab.top{grid-area:t}.phone .g-family-compass .fc-p-lab.bottom{grid-area:d}
+.phone .g-family-compass .fc-p-lab:is(.left,.right){align-self:stretch;display:grid;place-content:center}
+.phone .g-family-compass .fc-p-lab.left{grid-area:l}.phone .g-family-compass .fc-p-lab.right{grid-area:r}
+.phone .g-family-compass .fc-p-lab.left::before{content:"◀ left"}.phone .g-family-compass .fc-p-lab.right::before{content:"right ▶"}
+.phone .g-family-compass .fc-p-lab:is(.left,.right)::before{font-size:13px;color:#a8321f}
+.phone .g-family-compass .fc-p-board{position:relative;aspect-ratio:1/1;box-sizing:border-box;background:radial-gradient(circle at 40% 30%,#fdf0cc,#edd296 85%);border:5px solid var(--wood);border-radius:14px;touch-action:none}
+.phone .g-family-compass .fc-p-map .fc-p-board{grid-area:b;justify-self:center;height:100%;max-height:calc(100vw - 28px);max-width:calc(100vw - 28px)}
+.phone .g-family-compass .fc-pin{--s:46px;pointer-events:none}.phone .g-family-compass .fc-pin.truth{--s:44px}
+.phone .g-family-compass .fc-p-status{text-align:center;font-size:16px;font-weight:600;min-height:20px}
+.phone .g-family-compass .fc-lock{min-height:60px;border:0;border-radius:18px;background:var(--gold);color:#14091f;font-size:23px;font-weight:900;flex:none}
+.phone .g-family-compass .fc-lock:disabled{opacity:.45}
+.phone .g-family-compass .fc-after{justify-content:center;text-align:center;gap:12px}
+.phone .g-family-compass .fc-got{font-size:70px;line-height:1;font-weight:900;color:var(--gold);-webkit-text-stroke:9px #14091f;paint-order:stroke fill}
+.phone .g-family-compass .fc-mini{display:grid;gap:10px;justify-items:center;min-height:0}
+.phone .g-family-compass .fc-mini b{font-size:23px;line-height:1.1}
+.phone .g-family-compass .fc-mini .fc-p-board{width:min(72vw,40vh)}
+.phone .g-family-compass .two .fc-mini .fc-p-board{width:min(50vw,22vh)}.phone .g-family-compass .two .fc-mini b{font-size:19px}.phone .g-family-compass .two{--k:1}.phone .g-family-compass .two .fc-pin{--s:34px}
+/* ---------- how to play ---------- */
+.tut:not(.tut-end) .tut-box.g-family-compass{background:repeating-radial-gradient(circle at 50% 160%,#127a86 0 2.6rem,#0f6f7b 2.6rem 5.2rem)}
+.g-family-compass .fc-tmap{display:grid;grid-template:". t ." auto "l b r" auto ". d ." auto / 14rem 32rem 14rem;align-items:center;gap:0 1rem;margin-top:-2.4rem}
+.g-family-compass .fc-tmap .fc-board{grid-area:b;width:32rem}
+.g-family-compass .fc-tmap .top{grid-area:t;margin-bottom:-1rem}.g-family-compass .fc-tmap .bottom{grid-area:d;margin-top:-1rem}.g-family-compass .fc-tmap .left{grid-area:l}.g-family-compass .fc-tmap .right{grid-area:r}
+.g-family-compass .fc-tmap .hey{animation:fc-hey .5s cubic-bezier(.2,1.8,.4,1);background:var(--gold)}
+@keyframes fc-hey{40%{transform:scale(1.2)}}
+.g-family-compass .fc-tmap .fc-pin{--s:5.4rem}.g-family-compass .fc-tmap .fc-pin.truth{--s:7rem}
+.g-family-compass .tut-phone.xl{width:25rem;height:37rem}.g-family-compass .tut-phone .screen{background:#127a86;gap:.6rem}
+.g-family-compass .tut-phone .fc-board{width:96%;align-self:center;flex:none}.g-family-compass .tut-phone small{font-size:1.7rem;font-weight:800}
+.g-family-compass .fc-spot{position:absolute;width:2px;height:2px}
+.g-family-compass .fc-tgo{background:var(--gold);color:#14091f;border-radius:1.2rem;padding:.7rem;font-size:2.2rem;font-weight:900}
+.g-family-compass .tut-bubble.fc-tsay{font-size:3.6rem}
+@media (prefers-reduced-motion:reduce){.g-family-compass :is(.fc-pin,.fc-who,.fc-row){animation:none!important}}

@@ -13,7 +13,7 @@
     .catch(function () { people = []; });
 
   function isBox(el) {
-    return el && el.tagName === "TEXTAREA" && (el.id === "composeBody" || el.closest(".reply-form"));
+    return el && el.tagName === "TEXTAREA" && (el.id === "composeBody" || el.id === "talkComposerInput" || el.closest(".reply-form"));
   }
 
   function close() {
@@ -60,17 +60,50 @@
   }
 
   function update(ta) {
-    if (!people.length || ta.selectionStart !== ta.selectionEnd) return close();
+    if (ta.selectionStart !== ta.selectionEnd) return close();
+    var pool = people.slice();
+    var seen = {};
+    pool.forEach(function (p) { seen[String(p.handle || "").toLowerCase()] = true; });
+    var extraRaw = (ta.dataset && ta.dataset.mentionExtra) ? ta.dataset.mentionExtra : "";
+    if (extraRaw) {
+      extraRaw.split(",").forEach(function (h) {
+        var clean = h.trim();
+        if (!clean) return;
+        var key = clean.toLowerCase();
+        if (!seen[key]) {
+          seen[key] = true;
+          pool.push({ handle: clean, label: key === "everyone" ? "All bots in chat" : "" });
+        }
+      });
+    }
+    if (!pool.length) return close();
     var before = ta.value.slice(0, ta.selectionStart);
     var m = TRIGGER.exec(before);
     if (!m) return close();
     var q = m[2].toLowerCase();
+    var prioMap = {};
+    var prioRaw = (ta.dataset && ta.dataset.mentionPriority) ? ta.dataset.mentionPriority : "";
+    if (prioRaw) {
+      prioRaw.split(",").forEach(function (h, idx) {
+        var k = h.trim().toLowerCase();
+        if (k) prioMap[k] = idx + 1;
+      });
+    }
     var pre = [], sub = [];
-    people.forEach(function (p) {
+    pool.forEach(function (p) {
       var h = p.handle.toLowerCase(), l = String(p.label || "").toLowerCase();
       if (h.indexOf(q) === 0 || l.indexOf(q) === 0) pre.push(p);
       else if (q && (h.indexOf(q) > 0 || l.indexOf(q) > 0)) sub.push(p);
     });
+    function byPriority(a, b) {
+      var pa = prioMap[a.handle.toLowerCase()] || 9999;
+      var pb = prioMap[b.handle.toLowerCase()] || 9999;
+      return pa - pb;
+    }
+    if (prioRaw) {
+      pre.sort(byPriority);
+      sub.sort(byPriority);
+    }
     items = pre.concat(sub);
     if (!items.length) return close();
     target = ta; start = ta.selectionStart - m[2].length - 1; sel = 0;
@@ -79,9 +112,13 @@
     var r = ta.getBoundingClientRect(), c = caretXY(ta, ta.selectionStart);
     var top = r.top + Math.min(Math.max(c.y, 0), r.height) + 4;
     var left = Math.min(r.left + c.x, r.right - 240);
+    menu.hidden = false;
+    var mh = menu.offsetHeight || 160;
+    if (top + mh > window.innerHeight - 8 && r.top - mh - 6 > 8) {
+      top = r.top - mh - 6;
+    }
     menu.style.left = Math.max(8, left) + window.scrollX + "px";
     menu.style.top = top + window.scrollY + "px";
-    menu.hidden = false;
   }
 
   function render() {

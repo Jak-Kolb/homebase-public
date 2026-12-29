@@ -127,7 +127,7 @@ class Config:
     data_roots: list[str] = field(default_factory=list)
     services_system: list[str] = field(default_factory=list)
     services_user: list[str] = field(default_factory=list)
-    repos_root: str = "/srv/code"
+    repos_root: str = "/srv/shared/code"
     public_repos: list[str] = field(default_factory=list)
     mirrors_dir: Path | None = None
     hub_admin: str = "/usr/local/bin/homebase-admin"
@@ -150,12 +150,6 @@ class Config:
             hub_repo=hub.get("repo", cls.hub_repo),
             **{k: v for k, v in raw.items() if k != "mirrors_dir"}, **limits,
         )
-
-    def agent(self, uid: int) -> dict | None:
-        return self.agents.get(uid)
-
-    def agent_named(self, name: str) -> dict | None:
-        return next((a for a in self.agents.values() if a["name"] == name), None)
 
 
 # ----------------------------------------------------------------- store
@@ -242,8 +236,17 @@ class Service:
     def is_jak(self, uid: int) -> bool:
         return uid in (0, self.cfg.jak_uid)
 
+    def agents(self) -> dict[int, dict]:
+        """Who may propose: the config's agents and, where all bots share one access list, those made on the Bots page."""
+        from approverd.bot_accounts import managed_agents
+
+        return {**managed_agents(self.db), **self.cfg.agents}
+
+    def agent_named(self, name: str) -> dict | None:
+        return next((a for a in self.agents().values() if a["name"] == name), None)
+
     def _agent(self, uid: int) -> dict:
-        agent = self.cfg.agent(uid)
+        agent = self.agents().get(uid)
         if agent is None:
             raise Refused(f"Unix user {uid} is not an agent that may propose.")
         return agent

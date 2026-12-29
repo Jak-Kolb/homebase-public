@@ -19,7 +19,7 @@ _accept_legacy_env()
 def _no_sendfile() -> None:
     """Serve files by read-and-write, never loop.sendfile.
 
-    aiohttp hands a file to loop.sendfile(request.transport). Behind a wrapping transport (the jakpc
+    aiohttp hands a file to loop.sendfile(request.transport). Behind a wrapping transport (a
     plugin's PROXY-protocol TLS listener) that raises "TypeError: transport should be
     _FlowControlMixin instance", which aiohttp does not catch: the response is cut short and the
     browser sees ERR_CONTENT_LENGTH_MISMATCH on every static file. Over TLS asyncio falls back to

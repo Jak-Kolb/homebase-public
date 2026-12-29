@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Does a branch still merge cleanly into the current main? Changes nothing.
+
+    scripts/check-merge [BRANCH] [TARGET]     (default: the branch you are on, into main)
+
+Run it just before you give the owner a merge or deploy command: main may have moved since you started. It names
+the files that conflict, the pin files (*_PIN) that changed on main meanwhile, and what else would stop the merge:
+uncommitted work, or a main checkout that is dirty or on another branch. It works in any repo and does not fetch.
+Exit status: 0 ready, 1 not ready, 2 could not check.
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+
+
+def git(*args, cwd=None):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+
+
+def need(*args, cwd=None):
+    done = git(*args, cwd=cwd)
+    if done.returncode:
+        print(f"check-merge: {(done.stderr.strip().splitlines() or ['git failed'])[0]}")
+        raise SystemExit(2)
+    return done.stdout.strip()
+
+
+def worktrees():
+    """[(folder, branch)], the repo's main checkout first."""
+    out = []
+    for block in need("worktree", "list", "--porcelain").split("\n\n"):
+        lines = dict(line.partition(" ")[::2] for line in block.splitlines())
+        out.append((lines["worktree"], lines.get("branch", "").removeprefix("refs/heads/")))
+    return out
+
+
+def main():
+    if len(sys.argv) > 3 or any(a.startswith("-") for a in sys.argv[1:]):
+        print(__doc__)
+        return 2
+    branch = sys.argv[1] if len(sys.argv) > 1 else need("rev-parse", "--abbrev-ref", "HEAD")
+    target = sys.argv[2] if len(sys.argv) > 2 else "main"
+    tip, onto = need("rev-parse", "--verify", f"{branch}^{{commit}}"), need("rev-parse", "--verify", f"{target}^{{commit}}")
+    if branch == target:
+        print(f"check-merge: name a branch other than {target}")
+        return 2
+    base, here = need("merge-base", tip, onto), need("rev-parse", "--show-toplevel")
+    problems, notes = [], []
+
+    # A published release is one commit without the tests. Merged back, it deletes them without a conflict.
+    published = need("log", "--format=%h %s", "--extended-regexp", "--grep=^Published-Release: v", f"{onto}..{tip}")
+    if published:
+        print(f"{branch} contains a published release ({published.splitlines()[0]}), which would delete the tests in "
+              f"{target}.\nPublishing only goes one way: rebuild the branch without it.")
+        return 1
+
+    merged = git("merge-tree", "--write-tree", "--name-only", "--no-messages", onto, tip)
+    if merged.returncode not in (0, 1):
+        print(f"check-merge: {merged.stderr.strip()}")
+        return 2
+    if merged.returncode:
+        files = "".join(f"\n  {name}" for name in merged.stdout.splitlines()[1:])
+        problems.append(f"{branch} does not merge into {target} ({onto[:7]}). These files conflict:{files}\n"
+                        f"Merge or rebase onto {target}, then run the tests again.")
+    moved = int(need("rev-list", "--count", f"{base}..{onto}"))
+    if moved:
+        notes.append(f"{target} has {moved} commit{'s' if moved > 1 else ''} that {branch} was not tested with.")
+        pins = [n for n in need("diff", "--name-only", base, onto).splitlines() if n.endswith("_PIN")]
+        notes += [f"{pin} changed on {target}. Check that the merged one names a commit with both changes." for pin in pins]
+
+    trees = worktrees()
+    for folder, on in trees:
+        if on == branch and need("status", "--porcelain", cwd=folder):
+            problems.append(f"{folder} has changes that are not committed to {branch}.")
+        elif on == target and (dirty := need("status", "--porcelain", cwd=folder)):
+            problems.append(f"The {target} checkout {folder} has uncommitted changes:\n{dirty}")
+    primary, on = trees[0]
+    if on != target and primary != here:
+        problems.append(f"{target} is not checked out in {primary}: it is on {on or 'no branch'}.")
+
+    print("\n".join([*problems, *notes, *([] if problems else [f"{branch} merges cleanly into {target} ({onto[:7]})."])]))
+    return int(bool(problems))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,49 +4,49 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>homebase — Approvals</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/approvals.css">
+<link rel="stylesheet" href="/static/layout.css">
+<link rel="stylesheet" href="/static/look.css">
 <script src="/static/theme.js"></script>
 </head>
 <body>
-<header class="top">
-  <a class="brand" href="/">homebase</a>
-  <div class="who">
-    {{materials}}
-    <span>{{username}}</span> <span class="pill">admin</span>
-    {{settings}}
-  </div>
-</header>
+{{header}}
 
-<main class="wrap wide">
-  <p class="crumbs"><a href="/">← Your tools</a></p>
+<main class="page" id="main">
   <div class="ap-head">
     <h1>Approvals</h1>
     <span class="ap-state" id="state" hidden></span>
   </div>
-  <p class="ap-lede">Agents' proposals, large downloads from unknown sites and Claude connector sign-ins wait here
-    for you. Agents read any site without asking.</p>
+  <div class="ap-box">
+    <div class="ap-cols">
+      <div class="ap-main">
+        <div id="banner"></div>
+        <p class="status" id="status" role="status"></p>
+        <div class="ap-stack" id="waiting"></div>
 
-  <div id="banner"></div>
-  <p class="status" id="status" role="status"></p>
-  <div class="ap-stack" id="waiting"></div>
+        <div class="ap-footer">
+          <button type="button" class="secondary" id="toggleExisting" aria-expanded="false">Earlier decisions</button>
+          <span class="ap-push"></span>
+          <span id="switchSlot"></span>
+        </div>
+      </div>
 
-  <div class="ap-footer">
-    <button type="button" class="secondary" id="toggleExisting" aria-expanded="false">Existing approvals</button>
-    <span class="ap-push"></span>
-    <span id="switchSlot"></span>
+      <section class="ap-existing" id="existing" hidden>
+        <h2>Approved sites <span class="ap-count" id="rulesCount"></span></h2>
+        <p class="ap-hint">Agents may download any amount from these.</p>
+        <div class="ap-list" id="rules"></div>
+        <h2>Blocked for now <span class="ap-count" id="blocksCount"></span></h2>
+        <p class="ap-hint">Large downloads you denied. A block ends after a day.</p>
+        <div class="ap-list" id="blocks"></div>
+        <h2>Past proposals <span class="ap-count" id="historyCount"></span></h2>
+        <div class="ap-list" id="history"></div>
+      </section>
+    </div>
   </div>
-
-  <section class="ap-existing" id="existing" hidden>
-    <h2>Approved sites <span class="ap-count" id="rulesCount"></span></h2>
-    <p class="ap-hint">No size limit for these. Change how long an approval lasts and who it covers, or remove it.</p>
-    <div class="ap-list" id="rules"></div>
-    <h2>Blocked for now <span class="ap-count" id="blocksCount"></span></h2>
-    <p class="ap-hint">Large transfers you denied. Reading still works; a block ends after a day.</p>
-    <div class="ap-list" id="blocks"></div>
-    <h2>Past proposals <span class="ap-count" id="historyCount"></span></h2>
-    <div class="ap-list" id="history"></div>
-  </section>
 </main>
 
 <script src="/static/approvals.js"></script>

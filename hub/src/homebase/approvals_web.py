@@ -1,5 +1,5 @@
-"""Approvals page (admin only): connector sign-ins, agents' download-site requests (egress), and
-proposals relayed from approverd. Used by the agent kit; empty until agents are set up."""
+"""Approvals page (admin only): connector sign-ins, agents' download-site requests (egress), agents'
+permission requests (request_approval), and proposals relayed from approverd. Used by the agent kit; empty until agents are set up."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from aiohttp import web
 from homebase import approverd_client
 from homebase.approvals import ApprovalError, ApprovalStore
 from homebase import board as board_mod
-from homebase.server import CFG, DB, _board_json, _esc, current_user, materials_nav, render, require_admin
+from homebase.server import CFG, DB, _board_json, current_user, render, require_home
 
 APPROVALS = web.AppKey("approvals", ApprovalStore)
 
@@ -22,16 +22,16 @@ async def page_approvals(request: web.Request) -> web.StreamResponse:
     user = current_user(request)
     if user is None:
         raise web.HTTPFound("/login?next=" + quote(request.rel_url.path_qs, safe=""))
-    if not user.is_admin:
-        raise web.HTTPForbidden(text="Approvals are open to the admin account only.")
+    if not user.is_home:
+        raise web.HTTPForbidden(text="Approvals are open to the hub's owner only.")
     return web.Response(
-        text=render("approvals.html", user=user, username=_esc(user.username), materials=materials_nav(user)),
+        text=render("approvals.html", user=user),
         content_type="text/html",
     )
 
 
 async def api_approvals_list(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_home(request)
     store = request.app[APPROVALS]
     status = request.query.get("status") or None
     items, rules, blocks = await asyncio.to_thread(
@@ -41,7 +41,7 @@ async def api_approvals_list(request: web.Request) -> web.Response:
 
 
 async def api_approvals_decide(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_home(request)
     body = await _board_json(request)
     try:
         approval = await asyncio.to_thread(
@@ -51,6 +51,7 @@ async def api_approvals_decide(request: web.Request) -> web.Response:
             duration=str(body.get("duration") or "day"),
             everyone=body.get("everyone") is True,
             by=board_mod.OWNER,
+            note=str(body.get("note") or "") or None,
         )
     except (ApprovalError, ValueError) as exc:
         return web.json_response({"error": str(exc)}, status=400)
@@ -58,7 +59,7 @@ async def api_approvals_decide(request: web.Request) -> web.Response:
 
 
 async def api_approvals_rule_edit(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_home(request)
     body = await _board_json(request)
     try:
         rule = await asyncio.to_thread(
@@ -71,7 +72,7 @@ async def api_approvals_rule_edit(request: web.Request) -> web.Response:
 
 
 async def api_approvals_block_lift(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_home(request)
     try:
         gone = await asyncio.to_thread(request.app[APPROVALS].lift_block, int(request.match_info["approval_id"]))
     except ValueError:
@@ -80,7 +81,7 @@ async def api_approvals_block_lift(request: web.Request) -> web.Response:
 
 
 async def api_approvals_rule_delete(request: web.Request) -> web.Response:
-    require_admin(request)
+    require_home(request)
     try:
         gone = await asyncio.to_thread(
             request.app[APPROVALS].revoke_rule, request.query.get("host", ""), request.query.get("agent", "")
@@ -99,7 +100,7 @@ async def _approverd(request: web.Request, req: dict) -> dict:
 
 async def api_proposals_list(request: web.Request) -> web.Response:
     """Proposals and switches from approverd; available=false (with why) when it isn't running."""
-    require_admin(request)
+    require_home(request)
     try:
         listed = await _approverd(request, {"op": "list", "status": request.query.get("status") or None})
         switches = await _approverd(request, {"op": "switches"})
@@ -113,7 +114,7 @@ async def api_proposals_list(request: web.Request) -> web.Response:
 
 async def api_proposals_decide(request: web.Request) -> web.Response:
     """Approve (fingerprint + code; runs the proposal and waits for it) or deny one proposal."""
-    require_admin(request)
+    require_home(request)
     body = await _board_json(request)
     try:
         pid = int(request.match_info["proposal_id"])
@@ -135,7 +136,7 @@ async def api_proposals_decide(request: web.Request) -> web.Response:
 
 async def api_proposals_switch(request: web.Request) -> web.Response:
     """Turn proposals off (no code) or on (code) for all, agent:<name> or kind:<kind>."""
-    require_admin(request)
+    require_home(request)
     body = await _board_json(request)
     try:
         reply = await _approverd(request, {"op": "switch", "scope": str(body.get("scope") or "all"),

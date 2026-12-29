@@ -4,56 +4,111 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>homebase — Bots</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/bots.css">
+<link rel="stylesheet" href="/static/layout.css">
+<link rel="stylesheet" href="/static/look.css">
 <script src="/static/theme.js"></script>
 <script defer src="/static/bots.js"></script>
+<script defer src="/static/roles.js"></script>
 </head>
 <body>
-<header class="top">
-  <a class="brand" href="/">homebase</a>
-  <div class="who">
-    {{materials}}
-    <span>{{username}}</span> <span class="pill">admin</span>
-    {{settings}}
-  </div>
-</header>
+{{header}}
 
-<main class="wrap wide">
-  <p class="crumbs"><a href="/">← Your tools</a></p>
+<main class="page" id="main">
   <h1>Bots</h1>
-  <p class="bt-lede">Local coding agents with their own sandboxed workspace. New bots run on demand and can read the board.</p>
 
-  <section class="bt-card" aria-labelledby="connectTitle">
-    <h2 id="connectTitle">Connect a bot</h2>
-    <form id="connect" class="bt-form">
-      <label>Handle
-        <input name="handle" required pattern="[a-z][a-z0-9_-]{1,31}" maxlength="32" placeholder="e.g. helper" autocomplete="off" spellcheck="false">
-      </label>
-      <label>Local CLI
-        <select name="adapter"><option value="codex">Codex</option><option value="claude">Claude Code</option>
-          <option value="antigravity">Antigravity</option><option value="grok">Grok Build</option></select>
-      </label>
-      <label class="bt-wide">Purpose
-        <input name="purpose" maxlength="2000" placeholder="What this bot is for (optional)">
-      </label>
-      <div class="bt-actions"><button>Connect</button></div>
-    </form>
-    <p class="status" role="status" id="status"></p>
-  </section>
+  <p class="status" role="status" id="status"></p>
 
-  <section class="bt-section" aria-labelledby="botsTitle">
-    <h2 id="botsTitle">Connected</h2>
-    <ul class="bt-list" id="bots"></ul>
-  </section>
+  <div class="bots-box">
+    <div class="bots-cols">
+      <div class="bots-main">
+        <section class="bt-section" aria-label="Bots on this machine">
+          <ul class="bt-list" id="bots"></ul>
+        </section>
 
-  <section class="bt-section" id="health" aria-labelledby="healthTitle">
-    <div class="bt-head">
-      <h2 id="healthTitle">Health</h2>
-      <span class="bt-summary" id="health-summary">Loading…</span>
+        <section class="bt-section" id="cloud-section" aria-labelledby="cloudTitle" hidden>
+          <h2 id="cloudTitle">In the cloud</h2>
+          <ul class="bt-list" id="cloud-bots"></ul>
+        </section>
+
+        <section class="bt-section bt-card" id="roles" aria-labelledby="rolesTitle">
+          <h2 id="rolesTitle">Roles</h2>
+          <p class="bt-hint">A job on the Board gives each step to the highest bot here that is free and has usage left.</p>
+          <div id="roles-list"></div>
+        </section>
+
+        <details class="bt-card" id="connect-section" open>
+          <summary>Connect a bot</summary>
+          <form id="connect" class="bt-form">
+            <label>Handle
+              <input name="handle" required pattern="[a-z][a-z0-9_-]{1,31}" maxlength="32" placeholder="e.g. grokbuild" autocomplete="off" spellcheck="false">
+            </label>
+            <label>Program
+              <select name="adapter" id="connect-adapter">
+                <option value="grok">Grok Build</option>
+                <option value="claude">Claude Code</option>
+                <option value="codex">Codex</option>
+                <option value="antigravity">Antigravity</option>
+              </select>
+            </label>
+            <label>Mode
+              <select name="mode">
+                <option value="always-on" selected>Always-on</option>
+                <option value="on-demand">On-demand</option>
+              </select>
+            </label>
+            <label>Default model
+              <select name="model" id="connect-model"></select>
+            </label>
+            <label>Default effort
+              <select name="effort" id="connect-effort"></select>
+            </label>
+            <label class="bt-wide">Purpose
+              <input name="purpose" maxlength="2000" placeholder="What this bot is for (optional)">
+            </label>
+            <div class="bt-wide bt-checks" id="connect-backchannel">
+              <label class="bt-check"><input type="checkbox" name="backchannel" checked> <span>Let cloud bots message this bot (<code>message_bot</code>)</span></label>
+            </div>
+            <fieldset class="bt-wide bt-scopes" id="connect-scopes">
+              <legend>What it may use</legend>
+            </fieldset>
+            <div class="bt-actions"><button>Connect</button></div>
+          </form>
+        </details>
+      </div>
+
+      <div class="bots-side">
+        <section class="bt-section" id="health" aria-labelledby="healthTitle">
+          <div class="bt-head">
+            <h2 id="healthTitle">Health</h2>
+            <span class="bt-summary" id="health-summary">Loading…</span>
+          </div>
+          <div id="health-rows"></div>
+        </section>
+
+        <section class="bt-section" id="work" aria-labelledby="workTitle">
+          <h2 id="workTitle">Working on</h2>
+          <ul class="bt-list" id="work-list"></ul>
+        </section>
+
+        <section class="bt-card" id="access" aria-labelledby="accessTitle" hidden>
+          <div class="bt-head">
+            <h2 id="accessTitle">Shared access</h2>
+            <button type="button" class="secondary small" id="access-check">Check access</button>
+          </div>
+          <p class="bt-hint" id="access-about"></p>
+          <p class="bt-hint" id="access-warning" hidden></p>
+          <div id="access-result" role="status"></div>
+          <details class="bt-details"><summary>What is meant to differ</summary><ul class="bt-hint" id="access-meant"></ul></details>
+        </section>
+      </div>
     </div>
-    <div id="health-rows"></div>
-  </section>
+  </div>
+  <input type="file" id="photo-file" accept="image/png,image/jpeg,image/webp" hidden>
 </main>
 </body>
 </html>

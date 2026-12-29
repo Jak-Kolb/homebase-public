@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from homebase.mcp_tools import McpTool, ToolContext
+from homebase.mcp_tools import GENERAL, McpTool, ToolContext
 import re
 
 from homebase.api_tokens import NOTES_READ
@@ -131,6 +131,7 @@ TOOLS = [
         input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
         func=tool_list_subjects,
         scope=NOTES_READ,
+        kind=GENERAL,
     ),
     McpTool(
         name='search_notes',
@@ -169,6 +170,7 @@ TOOLS = [
         },
         func=tool_search_notes,
         scope=NOTES_READ,
+        kind=GENERAL,
     ),
     McpTool(
         name='get_note',
@@ -201,5 +203,6 @@ TOOLS = [
         },
         func=tool_get_note,
         scope=NOTES_READ,
+        kind=GENERAL,
     ),
 ]

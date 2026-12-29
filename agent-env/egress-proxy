@@ -45,6 +45,8 @@ ALLOW_CACHE_SEC = 60  # a removed approval stops working within a minute
 OTHER_CACHE_SEC = 10  # an unapproved site is re-checked soon (the owner may have just approved it)
 BLOCK_SEC = 120       # after a limit is hit, the agent is told why for this long
 MB = 1024 * 1024
+# What a config with sites_from takes from that file, so that every bot on this machine has the same sites and limits.
+SITE_KEYS = ("allow", "deny", "limit_down_mb", "limit_up_mb", "limit_up_total_mb", "window_min", "ports")
 HOP_HEADERS = {"proxy-connection", "proxy-authorization", "connection", "keep-alive"}
 
 
@@ -65,6 +67,9 @@ class Config:
     @classmethod
     def load(cls, path: str) -> Config:
         data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+        if "sites_from" in data:
+            shared = tomllib.loads(Path(data.pop("sites_from")).read_text(encoding="utf-8"))
+            data = {**{key: shared[key] for key in SITE_KEYS if key in shared}, **data}
         return cls(**data)
 
 

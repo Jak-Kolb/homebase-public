@@ -4,3 +4,13 @@
 data/
 .venv/
 __pycache__/
+# Kept in the development repository only.
+hub/tests/
+agent-env/tests/
+agent-env/approverd/tests/
+hub/static/party/games/family-compass/test.mjs
+hub/static/party/games/foley-fiasco/test.mjs
+hub/static/party/games/franken-frame/test.mjs
+hub/static/party/games/re-gifted/test.mjs
+hub/static/party/games/scribble-sprint/test.mjs
+scripts/publish-public

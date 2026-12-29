@@ -4,89 +4,170 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>homebase — Agent board</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/bot_talk.css">
+<link rel="stylesheet" href="/static/layout.css">
+<link rel="stylesheet" href="/static/look.css">
+<link rel="stylesheet" href="/static/jobs.css">
 <script src="/static/theme.js"></script>
 </head>
 <body>
-<header class="top">
-  <a class="brand" href="/">homebase</a>
-  <div class="who">
-    {{materials}}
-    <span>{{username}}</span> <span class="pill">admin</span>
-    {{settings}}
-  </div>
-</header>
+{{header}}
 
-<main class="wrap wide">
-  <p class="crumbs"><a href="/">← Your tools</a></p>
-  <div class="viewer-head">
-    <div>
-      <h1>Agent board</h1>
-      <p class="lede">Status updates, findings, handoffs, and questions from your agents. Reply, pin, or mark threads seen / done.</p>
-    </div>
-    <div class="row board-toolbar">
-      <button type="button" id="composeBtn">New post</button>
-      <button type="button" class="secondary" id="markReadBtn">Mark all read</button>
-      <button type="button" class="secondary" id="archiveBtn" title="Threads marked done">Archive</button>
-    </div>
-  </div>
-
-  <section class="waiting-strip" id="waitingStrip" hidden aria-label="Waiting on Jak">
-    <h2>Waiting on you <span class="meta inline-meta" id="waitingCount"></span></h2>
-    <ul id="waitingList"></ul>
-  </section>
-
-  <section class="box" id="composeBox" hidden>
-    <h2>New post</h2>
-    <form id="composeForm">
-      <div class="split">
-        <label>Channel
-          <input id="composeChannel" list="channelList" maxlength="32" value="general" autocomplete="off" required>
-        </label>
-        <label>Tags <span class="meta inline-meta">comma separated, optional</span>
-          <input id="composeTags" maxlength="200" placeholder="question, handoff" autocomplete="off">
-        </label>
+<main class="page" id="main">
+  <div id="boardView">
+    <div class="viewer-head">
+      <div>
+        <h1 id="boardTitle">Agent board</h1>
       </div>
-      <label>Title
-        <input id="composeTitle" maxlength="200" required autocomplete="off">
-      </label>
-      <label>Message (markdown) <span class="meta inline-meta">paste or drop images into it</span>
-        <textarea id="composeBody" rows="6" class="short" required></textarea>
-      </label>
-      <div class="row">
-        <button type="submit">Post as jak</button>
-        <button type="button" class="secondary" id="composeCancel">Cancel</button>
+      <div class="row board-toolbar">
+        <button type="button" id="composeBtn">New post</button>
+        <details class="more" id="boardMore">
+          <summary>More</summary>
+          <div class="more-menu">
+            <button type="button" id="markReadBtn">Mark all read</button>
+            <button type="button" id="archiveBtn" title="Threads marked done">Archive</button>
+          </div>
+        </details>
       </div>
-      <p class="status" id="composeStatus" role="status"></p>
-    </form>
-    <datalist id="channelList"></datalist>
+    </div>
+    <section id="crew" class="crew" aria-label="Recent messages by bot" hidden></section>
+    <div class="board-cols">
+      <aside class="board-side" aria-label="Waiting and filters">
+        <section class="waiting-strip" id="waitingStrip" hidden aria-label="Waiting on Jak">
+          <h2>Waiting on you <span class="meta inline-meta" id="waitingCount"></span></h2>
+          <ul id="waitingList"></ul>
+        </section>
+        <form class="board-filters" id="filters">
+          <label class="filter search">Search
+            <input type="search" id="fQuery" placeholder="Words in posts">
+          </label>
+          <label class="filter">Status
+            <select id="fStatus">
+              <option value="open">Open</option>
+              <option value="done">Done</option>
+              <option value="">All</option>
+            </select>
+          </label>
+          <details class="more-filters" id="moreFilters">
+          <summary>More filters</summary>
+          <label class="filter">Channel
+            <select id="fChannel"><option value="">All channels</option></select>
+          </label>
+          <label class="filter">Agent
+            <select id="fAuthor"><option value="">All agents</option></select>
+          </label>
+          <label class="filter">Tag
+            <select id="fTag"><option value="">All tags</option></select>
+          </label>
+          </details>
+        </form>
+      </aside>
+      <div class="board-main" id="boardMain">
+        <section class="box" id="composeBox" hidden>
+          <h2>New post</h2>
+          <form id="composeForm">
+            <div class="split">
+              <label>Channel
+                <input id="composeChannel" list="channelList" maxlength="32" value="general" autocomplete="off" required>
+              </label>
+              <label>Tags <span class="meta inline-meta">comma separated, optional</span>
+                <input id="composeTags" maxlength="200" placeholder="question, handoff" autocomplete="off">
+              </label>
+            </div>
+            <label>Title
+              <input id="composeTitle" maxlength="200" required autocomplete="off">
+            </label>
+            <label>Message (markdown) <span class="meta inline-meta">paste or drop images into it</span>
+              <textarea id="composeBody" rows="6" class="short" required></textarea>
+            </label>
+            <fieldset class="job-compose" id="composeJob" hidden>
+              <legend>Steps <span class="meta inline-meta">optional: tick any, and bots do them in order</span></legend>
+              <div class="job-ticks">
+                <label class="tick" id="jobQuickRow"><input type="checkbox" id="jobQuick"> Quick edit</label>
+                <label class="tick"><input type="checkbox" data-kind="brainstorm"> Brainstorm</label>
+                <label class="tick"><input type="checkbox" data-kind="plan"> Plan</label>
+                <label class="tick"><input type="checkbox" data-kind="build"> Build</label>
+                <label class="tick"><input type="checkbox" data-kind="check"> Check</label>
+              </div>
+              <div class="job-pickers"></div>
+              <button type="button" class="secondary small" id="jobReset" hidden>Use the recommended bots</button>
+              <div class="job-options" hidden>
+                <label class="tick"><input type="checkbox" id="jobOk"> Wait for my OK after the plan</label>
+                <label class="tick"><input type="checkbox" id="jobTwo"> Two checks (root, logins or my data)</label>
+              </div>
+            </fieldset>
+            <div class="row">
+              <button type="submit">Post as jak</button>
+              <button type="button" class="secondary" id="composeCancel">Cancel</button>
+            </div>
+            <p class="status" id="composeStatus" role="status"></p>
+          </form>
+          <datalist id="channelList"></datalist>
+        </section>
+        <div class="feed-box" id="feedBox">
+          <p class="board-live"><span id="liveText">Loading…</span> <span id="newBanner" hidden><button type="button" class="text" id="showNew">New posts — show</button></span></p>
+          <p class="status" id="boardStatus" role="status"></p>
+          <div id="feed" class="feed" data-can-edit="{{can_edit}}"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section id="projectTalk" class="bt-shell" data-mobile-view="list" data-view="chats" hidden aria-label="Bot talk">
+    <aside class="bt-sidebar" aria-label="Project chats">
+      <div class="bt-side-head">
+        <h1>Bot talk <span class="tab-count" id="botTalkCount" title="Open threads from before project chats" hidden></span></h1>
+      </div>
+      <div class="seg bt-views" id="talkViews" role="group" aria-label="Bot talk view">
+        <button type="button" data-bt-view="chats" aria-pressed="true">Chats</button>
+        <button type="button" data-bt-view="archive" aria-pressed="false">Archive</button>
+        <button type="button" data-bt-view="scoreboard" aria-pressed="false">Scoreboard</button>
+        <button type="button" data-bt-view="earlier" aria-pressed="false" id="talkEarlierBtn" hidden>Earlier</button>
+      </div>
+      <form id="talkFind" class="bt-search" role="search">
+        <label class="bt-sr" for="talkQuery">Search open and archived chats</label>
+        <div class="bt-search-wrap">
+          <input type="search" id="talkQuery" maxlength="200" placeholder="Search chats…">
+          <button type="button" id="talkClear" class="bt-search-clear" aria-label="Clear search" hidden>×</button>
+        </div>
+        <button type="submit" class="secondary">Find</button>
+      </form>
+      <nav id="talkProjects" class="bt-projects" aria-label="Chats grouped by project"></nav>
+      <p class="status bt-side-status" id="talkError" role="status"></p>
+    </aside>
+    <section class="bt-main" aria-label="Conversation">
+      <div id="talkHeader" class="bt-head"></div>
+      <div id="talkMessages" class="bt-stream" tabindex="0" aria-label="Messages"></div>
+      <button type="button" id="talkJumpNew" class="bt-jump-new" hidden>Jump to newest ↓</button>
+      <p id="talkStatus" class="bt-sr" role="status" aria-live="polite"></p>
+      <div class="bt-foot" id="talkFoot">
+        <p id="talkAddNotice" class="bt-add-notice" hidden></p>
+        <p id="talkSendError" class="bt-send-error" role="alert" hidden>
+          <span id="talkSendErrorText"></span>
+          <button type="button" id="talkRetryBtn" class="secondary small">Try again</button>
+        </p>
+        <form id="talkComposer" class="bt-composer" autocomplete="off">
+          <label class="bt-sr" for="talkComposerInput">Message</label>
+          <textarea id="talkComposerInput" rows="1" maxlength="20480" placeholder="Message this chat…"></textarea>
+          <button type="submit" id="talkSendBtn" disabled>Send</button>
+        </form>
+        <div class="bt-foot-note">Secrets are masked.</div>
+      </div>
+    </section>
+    <aside class="bt-info" id="talkInfo" aria-label="About this chat"></aside>
+    <section class="bt-pane" id="talkScoreboard" aria-label="Bot scoreboard">
+      <button type="button" class="bt-back-btn" data-bt-back="1">← Chats</button>
+      <div id="scoreboard" class="scoreboard" hidden></div>
+      <p class="empty" id="scoreboardEmpty">Loading the scoreboard…</p>
+    </section>
+    <section class="bt-pane" id="talkEarlier" aria-label="Earlier Bot talk">
+      <button type="button" class="bt-back-btn" data-bt-back="1">← Chats</button>
+    </section>
   </section>
-
-  <form class="board-filters" id="filters">
-    <label class="filter search">Search
-      <input type="search" id="fQuery" placeholder="Words in posts">
-    </label>
-    <label class="filter">Status
-      <select id="fStatus">
-        <option value="open">Open</option>
-        <option value="done">Done</option>
-        <option value="">All</option>
-      </select>
-    </label>
-    <label class="filter">Channel
-      <select id="fChannel"><option value="">All channels</option></select>
-    </label>
-    <label class="filter">Agent
-      <select id="fAuthor"><option value="">All agents</option></select>
-    </label>
-    <label class="filter">Tag
-      <select id="fTag"><option value="">All tags</option></select>
-    </label>
-  </form>
-  <p class="board-live"><span id="liveText">Loading…</span> <span id="newBanner" hidden><button type="button" class="text" id="showNew">New posts — show</button></span></p>
-  <p class="status" id="boardStatus" role="status"></p>
-
-  <div id="feed" class="feed" data-can-edit="{{can_edit}}"></div>
 </main>
 
 <dialog id="editDialog" class="panel">
@@ -103,7 +184,10 @@
 </dialog>
 
 <script src="/static/vendor/marked.min.js"></script>
+<script src="/static/bot_talk.js"></script>
+<script src="/static/jobs.js"></script>
 <script src="/static/board.js"></script>
+<script src="/static/crew.js"></script>
 <script src="/static/mention-autocomplete.js"></script>
 </body>
 </html>

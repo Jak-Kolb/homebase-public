@@ -74,6 +74,7 @@ window.homebaseOpenPdf = function (container, url, opts) {
 
 function Viewer(container, url, opts) {
   var path = opts.path || "";
+  var readOnly = !!opts.readOnly;
   var posKey = "homebase.reader:" + path;
   var dead = false;
   var pdf = null;
@@ -96,7 +97,7 @@ function Viewer(container, url, opts) {
   var total = 0;
   var offs = [];        // listeners to remove on destroy
 
-  container.className = "pv";
+  container.className = readOnly ? "pv pv-readonly" : "pv";
   container.innerHTML =
     '<div class="pv-bar" role="toolbar" aria-label="Document tools">' +
       '<button type="button" class="pv-btn" data-act="notes" aria-pressed="true" title="Show or hide notes beside the page (C)"><span class="pv-count">Notes</span></button>' +
@@ -948,6 +949,7 @@ function Viewer(container, url, opts) {
   });
 
   function deleteAnno(a) {
+    if (readOnly) return;
     api("DELETE", "/api/notes/annotations/" + a.id).then(function () {
       if (editing && editing.id === a.id) closeEditor();
       removeAnno(a);
@@ -1102,7 +1104,7 @@ function Viewer(container, url, opts) {
   var selTimer = null;
   on(document, "selectionchange", function () {
     clearTimeout(selTimer);
-    selTimer = setTimeout(function () { if (!dead && !pointerDown) showSelectionPop(); }, 250);
+    selTimer = setTimeout(function () { if (!dead && !pointerDown && !readOnly) showSelectionPop(); }, 250);
   });
 
   // Clicks on the page: open a highlight, drop a sticky note, or dismiss popups.
@@ -1162,6 +1164,7 @@ function Viewer(container, url, opts) {
   // small popup on the page (a bottom sheet on phones). The textarea starts at two lines
   // and grows with the text up to COMPOSER_MAX, then scrolls.
   function openEditor(a) {
+    if (readOnly) return;
     if (editing) closeEditor(true);
     editing = Object.assign({}, a, { inMargin: commentsOn && wide() });
     hidePop();

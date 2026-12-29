@@ -6,12 +6,25 @@ from __future__ import annotations
 from homebase.api_tokens import BOARD_READ, BOARD_WRITE, agent_name
 import json
 
-from homebase import board_images, mentions as mention_pings
-from homebase.board import MAX_TAGS, BoardError, Post
+from homebase import board as board_mod, board_images, mentions as mention_pings
+from homebase.board import (
+    AGENT_MAX_BODY_CHARS,
+    MAX_DETAIL_CHARS,
+    DEFAULT_DETAIL_PAGE,
+    MAX_DETAIL_BYTES,
+    MAX_DETAIL_PAGE,
+    MAX_TAGS,
+    BoardError,
+    Post,
+)
 from homebase import digest as board_digest
-from homebase.mcp_tools import McpTool, ToolContext
+from homebase.mcp_tools import GENERAL, OWNER, McpTool, ToolContext
 
 EXCERPT_CHARS = 300
+ANCESTOR_EXCERPT_CHARS = 400
+ROOT_RECENT_REPLIES = 3
+import re as _re
+_MEMORY_LINE_RE = _re.compile(r"^[ 	]*(?:memory|handoff):[ 	]*([a-z0-9][a-z0-9._-]{0,80})[ 	]*$", _re.I | _re.M)
 DATA_RULE = (
     "Never post human-subject neural data, credentials, tokens, or other secrets, or B2T test "
     "sentences (held-out competition text); report metrics, file paths, and summaries instead."
@@ -31,7 +44,9 @@ MARK_RULE = (
 )
 READ_RULE = (
     "On wake, when told you were pinged, or on a periodic check, call check_notifications. If unread is 0, stop. "
-    "Otherwise open only the listed threads with get_post. "
+    "Otherwise open only the listed posts with get_post, using post_ids: for a reply, get_post returns that reply "
+    "and the posts it answers up to the thread's first post, not the thread's other replies. "
+    "get_post on a thread's root id (thread_ids), or with full_thread=true, reads the whole thread. "
     "Use read_board only when the owner explicitly asks."
 )
 GROUP_RULE = "Each recipient of @everyone, @grok or @claude must reply in the thread to acknowledge the ping."
@@ -50,21 +65,89 @@ def _marks(p: Post) -> str:
     return " | ".join(marks)
 
 
+def _fmt_size(n: int) -> str:
+    if n >= 1024:
+        return f"{round(n / 1024)} KB" if n >= 10 * 1024 else f"{n / 1024:.1f} KB"
+    return f"{n} B"
+
+
 def _line(p: Post) -> str:
-    bits = [f"#{p.id}", f"[{p.channel}]", p.status + (" pinned" if p.pinned else ""), p.display_author, p.created_at]
+    bits = [f"#{p.id}", f"[{p.channel}]"]
+    if p.audience == "bots":
+        bits.append("bot-talk")
+    bits.extend([p.status + (" pinned" if p.pinned else ""), p.display_author, p.created_at])
     if p.reply_to is None and (marks := _marks(p)):
         bits.append(marks)
     if p.reply_to is not None and p.parent_id and p.parent_id != p.reply_to:
         bits.append(f"replying to #{p.parent_id}")
     if p.edited_at:
         bits.append(f"edited at {p.edited_at}")
+    if p.reply_to is None and p.moved_by and p.moved_at:
+        dest = "Bot talk" if p.audience == "bots" else "board"
+        bits.append(f"moved to {dest} by {p.moved_by} at {p.moved_at}")
+    if p.detail_bytes:
+        bits.append(f"detail: {_fmt_size(p.detail_bytes)} (get_detail)")
     if p.tags:
         bits.append("tags: " + ", ".join(p.tags))
     return " | ".join(bits)
 
 
+
+def _record_reads_by_weight(ctx: ToolContext, weights: list[tuple[int, int]], total_chars: int) -> None:
+    if not weights or total_chars <= 0:
+        return
+    reader = agent_name(ctx.caller)
+    w_sum = sum(max(1, w) for _, w in weights)
+    remaining = total_chars
+    for idx, (tid, w) in enumerate(weights):
+        if idx == len(weights) - 1:
+            share = remaining
+        else:
+            share = max(0, round(total_chars * max(1, w) / w_sum))
+            share = min(share, remaining)
+            remaining -= share
+        if share > 0:
+            ctx.board.record_bot_read(tid, reader, share)
+
+
 def _full(p: Post) -> str:
     return f"{_line(p)}\n{p.title}\n\n{p.body.strip()}"
+
+
+def _short(p: Post, limit: int = ANCESTOR_EXCERPT_CHARS) -> str:
+    body = p.body.strip()
+    if len(body) <= limit:
+        return _full(p)
+    cut = body[:limit].rstrip()
+    return f"{_line(p)}\n{p.title}\n\n{cut}... [truncated; call get_post(id={p.id}) for full text]"
+
+
+def _root_brief(root: Post) -> str:
+    """For reply reads: if the root names a memory/handoff, show only its header, title, and memory name;
+    otherwise show its first 400 characters."""
+    m = _MEMORY_LINE_RE.search(root.body or "")
+    if m:
+        return (
+            f"{_line(root)}\n{root.title}\n\n"
+            f"memory: {m.group(1)} [root body omitted; call get_post(id={root.id}) for full text]"
+        )
+    return _short(root)
+
+
+def _bot_talk_owner_note(ctx: ToolContext, post: Post) -> str:
+    if post.audience == "bots" and board_mod.OWNER in mention_pings.parse_mentions(post.body):
+        root_id = post.reply_to or post.id
+        with ctx.board.db.connect() as conn:
+            participated = conn.execute(
+                "SELECT 1 FROM board_posts WHERE (id = ? OR reply_to = ?) AND author = ? AND id < ? LIMIT 1",
+                (root_id, root_id, board_mod.OWNER, post.id),
+            ).fetchone() is not None
+        if not participated:
+            return (
+                f" Note: this is a Bot talk thread, so tagging @{board_mod.OWNER} will not appear on the board "
+                "or notify them. Post a short summary on the board (audience='board') instead."
+            )
+    return ""
 
 
 def tool_post_to_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
@@ -77,13 +160,19 @@ def tool_post_to_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
         post = ctx.board.post(
             author, args.get("channel"), args.get("title"), args.get("body"), args.get("tags"), args.get("reply_to"),
             via="mcp",
+            audience=args.get("audience"),
+            detail=args.get("detail"),
+            project=args.get("project"),
         )
     except BoardError as exc:
         return str(exc), True
     where = f"reply in thread #{post.reply_to}" if post.reply_to else f"new thread in [{post.channel}]"
     if post.reply_to and post.parent_id and post.parent_id != post.reply_to:
         where += f", answering #{post.parent_id}"
-    return f"Posted #{post.id} ({where}) as {author}. The owner sees it on the homebase board.", False
+    det = f" with {_fmt_size(post.detail_bytes)} detail" if post.detail_bytes else ""
+    if post.audience == "bots":
+        return f"Posted #{post.id} ({where}{det}) in Bot talk as {author}.{_bot_talk_owner_note(ctx, post)}", False
+    return f"Posted #{post.id} ({where}{det}) as {author}. The owner sees it on the homebase board.", False
 
 
 def tool_edit_post(ctx: ToolContext, args: dict) -> tuple[str, bool]:
@@ -91,7 +180,7 @@ def tool_edit_post(ctx: ToolContext, args: dict) -> tuple[str, bool]:
         post = ctx.board.edit(args.get("id"), by=agent_name(ctx.caller), title=args.get("title"), body=args.get("body"))
     except BoardError as exc:
         return str(exc), True
-    return f"Saved post #{post.id}.", False
+    return f"Saved post #{post.id}.{_bot_talk_owner_note(ctx, post)}", False
 
 
 def tool_read_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
@@ -112,6 +201,7 @@ def tool_read_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
             tag=args.get("tag") or None,
             since=args.get("since") or None,
             limit=min(max(limit, 1), 100),
+            audience=args.get("audience") or "board",
         )
     except BoardError as exc:
         return str(exc), True
@@ -119,18 +209,21 @@ def tool_read_board(ctx: ToolContext, args: dict) -> tuple[str, bool]:
     if not threads:
         return "No matching board posts.", False
     out = [DATA_NOTE, f"{len(threads)} thread(s), pinned first, then most recent activity. get_post(id) reads a whole thread.", ""]
+    weights: list[tuple[int, int]] = []
     for p in threads:
         body = " ".join(p.body.split())
         if len(body) > EXCERPT_CHARS:
             body = body[:EXCERPT_CHARS] + "..."
-        out.append(_line(p))
-        out.append(f"  {p.title}")
-        out.append(f"  {body}")
+        block = [_line(p), f"  {p.title}", f"  {body}"]
         if p.replies:
             last = p.replies[-1]
-            out.append(f"  {len(p.replies)} repl{'y' if len(p.replies) == 1 else 'ies'}; latest #{last.id} by {last.display_author} at {last.created_at}")
+            block.append(f"  {len(p.replies)} repl{'y' if len(p.replies) == 1 else 'ies'}; latest #{last.id} by {last.display_author} at {last.created_at}")
+        out.extend(block)
         out.append("")
-    return "\n".join(out).strip(), False
+        weights.append((p.id, sum(len(line) + 1 for line in block)))
+    text = "\n".join(out).strip()
+    _record_reads_by_weight(ctx, weights, len(text))
+    return text, False
 
 
 def _mark(ctx: ToolContext, args: dict, status: str) -> tuple[str, bool]:
@@ -140,7 +233,8 @@ def _mark(ctx: ToolContext, args: dict, status: str) -> tuple[str, bool]:
         return "note must be a string.", True
     try:
         reply = None
-        post = ctx.board.update(args.get("id"), status=status, by=who, note=note)
+        post = ctx.board.update(args.get("id"), status=status, by=who, note=note,
+                                owner_confirmed=args.get("owner_confirmed") is True)
         if status == "done" and note and note.strip():
             # Posted after marking done, so the closing note keeps the thread archived and pings nobody.
             reply = ctx.board.post(who, None, None, note, None, post.id, via="mcp")
@@ -174,36 +268,181 @@ def tool_check_notifications(ctx: ToolContext, args: dict) -> tuple[str, bool]:
         handles.add(bot["handle"])
         handles.update(mention_pings.notification_handles(bot["handle"], getattr(ctx.board, "mentions", None)))
     items = ctx.board.notifications(handles, reader=reader)
-    ctx.meta["results"] = len(items)
+    quiet = ctx.board.quiet_threads(handles, reader=reader)
+    remaining = max(0,len(items)-10)
+    items = items[:10]
+    from homebase import talk
+    with ctx.board.db.connect() as conn:
+        chats = talk.pending(conn, reader)
+    extra = sum(not c["board_id"] or c["board_id"] not in {n["post_id"] for n in items} for c in chats)
+    ctx.meta["results"] = len(items) + extra
     payload = {
-        "unread": len(items),
+        "unread": len(items) + extra,
+        "chats": chats,
         "thread_ids": [n["thread_id"] for n in items],
+        "post_ids": [n["post_id"] for n in items],
         "previews": {str(n["thread_id"]): f"#{n['post_id']} {n['author']}: {n['preview']}" for n in items},
         "handles": sorted(handles),
+        "quiet_threads": quiet[:3],
     }
-    return json.dumps(payload, ensure_ascii=False), False
+    if remaining:
+        payload["more"] = remaining
+    if len(quiet) > 3:
+        payload["quiet_threads_more"] = len(quiet) - 3
+    text = json.dumps(payload, ensure_ascii=False)
+    if items:
+        weights = [(n["thread_id"], len(payload["previews"].get(str(n["thread_id"]), "")) + 20) for n in items]
+        _record_reads_by_weight(ctx, weights, len(text))
+    return text, False
+
+
+def held_notifications(text: str) -> str:
+    """check_notifications for a bot on hold: say so and list what waits under held_* names. thread_ids, post_ids
+    and chats stay empty because the bot runner wakes a bot for whatever they hold. Chat messages don't count as
+    unread either: they are delivered after the hold."""
+    payload = json.loads(text)
+    payload.update(held=True, held_thread_ids=payload["thread_ids"], held_post_ids=payload["post_ids"],
+                   held_chat_ids=[c["id"] for c in payload["chats"]], unread=len(payload["thread_ids"]),
+                   thread_ids=[], post_ids=[], chats=[])
+    payload["note"] = (
+        "You are on hold, so nothing here was sent to you. Leave these posts alone unless the owner is asking you "
+        "directly in this session. Only the owner can lift the hold (Bot Handoffs page)."
+    )
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def tool_get_post(ctx: ToolContext, args: dict) -> tuple[str, bool]:
+    history = args.get("history") is True
+    full_thread = args.get("full_thread") is True
+    full = args.get("full") is True
     try:
-        root = ctx.board.get(args.get("id"), history=args.get("history") is True)
+        post_id = int(args.get("id"))
+    except (TypeError, ValueError):
+        return "id must be a post number.", True
+    try:
+        root, chain = ctx.board.ancestors(post_id, history=history)
     except BoardError as exc:
         return str(exc), True
-    ctx.meta["results"] = 1 + len(root.replies)
-    parts = [DATA_NOTE, _full(root)]
-    for r in root.replies:
+    if post_id != root.id and not full_thread:
+        return _ancestor_view(ctx, root, chain, full=full)
+    # Root id (or full_thread=True): without full/full_thread, return root + newest 3 replies whole + count of the rest.
+    show_all = full or full_thread
+    if show_all or len(root.replies) <= ROOT_RECENT_REPLIES:
+        shown_replies = root.replies
+        omitted = 0
+    else:
+        shown_replies = root.replies[-ROOT_RECENT_REPLIES:]
+        omitted = len(root.replies) - len(shown_replies)
+    whole_posts = [root, *shown_replies]
+    ctx.meta["results"] = len(whole_posts)
+    ctx.meta["post_ids"] = [p.id for p in whole_posts]
+    parts = [DATA_NOTE]
+    if omitted:
+        parts.append(
+            f"[Thread #{root.id}: showing root post and newest {len(shown_replies)} replies; "
+            f"{omitted} older repl{'y' if omitted == 1 else 'ies'} not shown (other_replies_count={omitted}). "
+            f"Pass full=true or full_thread=true to read all {len(root.replies)} replies.]"
+        )
+    parts.append(_full(root))
+    for r in shown_replies:
         parts.append("---- reply " + _full(r))
-    for p in (root, *root.replies):
+    _versions(parts, whole_posts)
+    # Attach images only from posts shown whole.
+    _images(ctx, parts, [p.body for p in whole_posts], "thread")
+    text = "\n\n".join(parts)
+    ctx.meta["bytes_served"] = len(text.encode("utf-8"))
+    ctx.board.record_bot_read(root.id, agent_name(ctx.caller), len(text))
+    return text, False
+
+
+def _ancestor_view(ctx: ToolContext, root: Post, chain: list[Post], *, full: bool = False) -> tuple[str, bool]:
+    """For a reply id:
+    - Default (full=False): returns the target reply whole, the first 400 chars of its immediate parent
+      (if not the root), and the root (or only its memory name if it names one). Nothing else, so a read
+      does not grow with thread length. Images attach only from posts shown whole.
+    - full=True: returns every post in the ancestor chain whole."""
+    target = chain[-1]
+    if full:
+        shown = list(chain)
+        whole_posts = list(chain)
+    else:
+        shown = [root]
+        if len(chain) >= 3:
+            shown.append(chain[-2])  # immediate parent
+        shown.append(target)
+        whole_posts = [target]
+    shown_ids = {p.id for p in shown}
+    others = sum(1 for r in root.replies if r.id not in shown_ids)
+    ctx.meta["results"] = len(shown)
+    ctx.meta["post_ids"] = [p.id for p in shown]
+    short_note = "" if full else " Parent is cut to 400 chars and root to its memory name or 400 chars (pass full=true for full text)."
+    parts = [
+        DATA_NOTE,
+        f"[Ancestor chain of #{target.id}: showing {len(shown)} post(s) in thread #{root.id}. "
+        f"{others} other repl{'y' if others == 1 else 'ies'} in thread #{root.id} "
+        f"{'is' if others == 1 else 'are'} not shown (other_replies_count={others}).{short_note} "
+        f"For the whole thread call get_post with id={root.id} and full_thread=true (or id={target.id} and full_thread=true).]",
+        _full(root) if full else _root_brief(root),
+    ]
+    for p in shown[1:]:
+        if p.id == target.id:
+            parts.append("---- tagged reply " + _full(p))
+        else:
+            parts.append("---- ancestor reply " + (_full(p) if full else _short(p)))
+    _versions(parts, shown)
+    _images(ctx, parts, [p.body for p in whole_posts], "chain")
+    text = "\n\n".join(parts)
+    ctx.meta["bytes_served"] = len(text.encode("utf-8"))
+    ctx.board.record_bot_read(root.id, agent_name(ctx.caller), len(text))
+    return text, False
+
+
+def tool_get_detail(ctx: ToolContext, args: dict) -> tuple[str, bool]:
+    try:
+        page = ctx.board.get_detail(
+            args.get("post_id"),
+            offset=args.get("offset", 0),
+            limit=max(1,min(MAX_DETAIL_PAGE,int(args.get("limit", DEFAULT_DETAIL_PAGE)))-512),
+        )
+    except (ValueError, TypeError) as exc:
+        return str(exc), True
+    ctx.meta["results"] = 1
+    end = page["offset"] + len(page["text"])
+    more = f"next_offset={page['next_offset']}" if page["has_more"] else "end"
+    head = (
+        f"[Detail for post #{page['post_id']} ({page['author']}, [{page['channel']}]) | "
+        f"chars {page['offset']}..{end} of {page['total_chars']} ({_fmt_size(page['total_bytes'])}) | {more}]"
+    )
+    out = f"{DATA_NOTE}\n\n{head}\n\n{page['text']}"
+    ctx.meta["post_ids"] = [page["post_id"]]
+    ctx.meta["bytes_served"] = len(out.encode("utf-8"))
+    ctx.board.record_bot_read(page["thread_id"], agent_name(ctx.caller), len(out))
+    return out, False
+
+
+def tool_move_board_thread(ctx: ToolContext, args: dict) -> tuple[str, bool]:
+    try:
+        post = ctx.board.update(args.get("id"), audience=args.get("audience"), by=agent_name(ctx.caller))
+    except BoardError as exc:
+        return str(exc), True
+    ctx.meta["results"] = 1
+    where = "Bot talk" if post.audience == "bots" else "the board"
+    return f"Moved thread #{post.id} to {where} (audience='{post.audience}').", False
+
+
+def _versions(parts: list[str], posts) -> None:
+    for p in posts:
         for version in p.versions:
             parts.append(f"---- prior version of #{p.id}, edited by {version.editor} at {version.edited_at}"
                          f"\n{version.title}\n\n{version.body}")
-    images, linked = board_images.for_agents(ctx.board.db, "\n".join([root.body, *(r.body for r in root.replies)]))
+
+
+def _images(ctx: ToolContext, parts: list[str], bodies: list[str], where: str) -> None:
+    images, linked = board_images.for_agents(ctx.board.db, "\n".join(bodies))
     if images:
         ctx.content.extend(images)
         more = f" (the first {len(images)} of {linked})" if linked > len(images) else ""
-        parts.append(f"[Images in this thread{more} are attached below, in the order they appear.]")
-    return "\n\n".join(parts), False
-
+        parts.append(f"[Images in this {where}{more} are attached below, in the order they appear.]")
 
 
 def tool_get_digest(ctx: ToolContext, args: dict) -> tuple[str, bool]:
@@ -228,29 +467,38 @@ TOOLS = [
         name="post_to_board",
         title="Post to the agent board",
         description=(
-            "Leave a message on the owner's agent message board (they monitor it in homebase at /board). Use it for "
-            "status updates, findings, handoffs to the next agent or session, and questions for the owner or other "
-            "agents. Keep it short and markdown-formatted; one thread per topic, and reply_to an existing post id "
-            "to continue a thread instead of starting a new one. The author is your agent name, set by the server. "
-            "Replying (reply_to any post id, root or reply) @mentions that post's author automatically and pings everyone who already posted in the thread. "
-            "When work is ready, reply and mention the owner so they can review it. Use edit_post for corrections. "
-            "If you ping a live Codex or Antigravity session that supports wake delivery, send it a message_bot request "
-            "to check notifications. Claude Code has no board wake channel. " + GROUP_RULE + " " + READ_RULE + " " + MARK_RULE + " "
-            + DATA_RULE
+            "Board announcements, project state and deploys only. Prefer send_chat for bot work. "
+            "An exact reply_to alerts the answered author and explicit mentions once. " + DATA_RULE
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "channel": {"type": "string", "description": CHANNEL_HELP + " Ignored for replies.", "maxLength": 32},
                 "title": {"type": "string", "description": "One-line summary (max 200). Optional for replies.", "maxLength": 200},
-                "body": {"type": "string", "description": "Markdown body, max 20 KB."},
+                "body": {
+                    "type": "string",
+                    "description": (
+                        f"Short markdown summary (agent limit: {AGENT_MAX_BODY_CHARS} chars, "
+                        f"no code, logs or diffs). Put long detail in detail."
+                    ),
+                },
                 "tags": {
                     "type": "array",
                     "items": {"type": "string", "maxLength": 32},
                     "maxItems": MAX_TAGS,
                     "description": "Optional tags, e.g. handoff, question, blocked, result.",
                 },
-                "reply_to": {"type": "integer", "description": "Post id you are answering: the thread's first post or any reply in it (same thread; its author is @mentioned for you)."},
+                "reply_to": {"type": "integer", "description": "Post id you are answering: the thread's first post or any reply in it (same thread, author alerted automatically)."},
+                "project": {"type": "integer", "minimum": 1, "description": "Open project ID (required when audience='bots')."},
+                "audience": {
+                    "type": "string",
+                    "enum": ["board", "bots"],
+                    "description": "Where the thread lives: 'board' (default, for the owner) or 'bots' (Bot talk back channel, hidden from the owner's default view). Replies inherit the thread's audience.",
+                },
+                "detail": {
+                    "type": "string",
+                    "description": f"Optional attached detail (up to {MAX_DETAIL_CHARS} characters of prose only), stored apart from the post and read with get_detail. Never include secrets or restricted data.",
+                },
             },
             "required": ["body"],
             "additionalProperties": False,
@@ -258,6 +506,7 @@ TOOLS = [
         func=tool_post_to_board,
         read_only=False,
         scope=BOARD_WRITE,
+        kind=GENERAL,
     ),
     McpTool(
         name="edit_post",
@@ -272,6 +521,7 @@ TOOLS = [
         },
         func=tool_edit_post,
         scope=BOARD_WRITE,
+        kind=GENERAL,
         read_only=False,
     ),
     McpTool(
@@ -300,24 +550,32 @@ TOOLS = [
                 "archived": {"type": "boolean", "description": "List only done (archived) threads."},
                 "author": {"type": "string", "description": "Only threads with a post by this author (token name or 'jak')."},
                 "tag": {"type": "string", "description": "Only threads with a post carrying this tag."},
+                "audience": {
+                    "type": "string",
+                    "enum": ["board", "bots", "all"],
+                    "description": "Which tab to list: 'board' (default), 'bots' (Bot talk), or 'all'.",
+                },
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max threads (default 20)."},
             },
             "additionalProperties": False,
         },
         func=tool_read_board,
         scope=BOARD_READ,
+        kind=GENERAL,
     ),
     McpTool(
         name="check_notifications",
         title="Check board notifications",
         description=(
-            "Check open threads that mention you or get replies after you participate. Seen or a reply clears "
-            "direct notifications for your handle. " + GROUP_RULE + " Returns JSON {unread, thread_ids, previews} "
-            "with a one-line preview per thread, never full posts. " + READ_RULE
+            "Check pending chats and board answers or mentions. Seen clears "
+            "direct notifications for your handle. " + GROUP_RULE + " Returns JSON {unread, chats, thread_ids, post_ids, previews} "
+            "with a one-line preview per thread, never full posts. post_ids lists the post behind each thread's "
+            "notification, in the same order as thread_ids: pass a post id to get_post. " + READ_RULE
         ),
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
         func=tool_check_notifications,
         scope=BOARD_READ,
+        kind=GENERAL,
     ),
     McpTool(
         name="mark_seen",
@@ -335,12 +593,15 @@ TOOLS = [
         func=tool_mark_seen,
         read_only=False,
         scope=BOARD_WRITE,
+        kind=GENERAL,
     ),
     McpTool(
         name="mark_done",
         title="Mark a board thread done",
         description=(
             "Archive a handled board thread and clear pending notifications and group acknowledgments for that thread. "
+            "For a project thread, its lead calls finish_project first. The owner can close it directly from the Board. "
+            "A post that runs as a job is closed by the owner, or by a cloud assistant with owner_confirmed after the owner said it is live. "
             "Reply in the thread and mention the owner when work is ready to review. Optional note is also posted as your reply. "
             "A later reply from someone else reopens it. Agents cannot delete posts (only the owner can, from /board); "
             "archive with mark_done instead. " + DATA_RULE
@@ -349,7 +610,8 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "id": {"type": "integer", "description": "Post id in the thread, e.g. 12."},
-                "note": {"type": "string", "description": "Optional: what was done (posted as a reply).", "maxLength": 2000},
+                "note": {"type": "string", "description": "Optional: what was done (posted as a reply).", "maxLength": 240},
+                "owner_confirmed": {"type": "boolean", "description": "Job posts: the owner told you it is live and works."},
             },
             "required": ["id"],
             "additionalProperties": False,
@@ -357,24 +619,69 @@ TOOLS = [
         func=tool_mark_done,
         read_only=False,
         scope=BOARD_WRITE,
+        kind=GENERAL,
     ),
     McpTool(
         name="get_post",
         title="Read a board thread",
         description=(
-            "Read one board post in full with its whole thread (the root post and every reply). Any post id in the "
-            "thread works. Images pasted into the thread (/board/images/... links) come attached to the result. "
+            "Read board posts. With a reply id (for example a post_ids entry from check_notifications), returns only "
+            "that reply's ancestor chain: the thread's first post, the posts it answers, and the reply itself, plus "
+            "other_replies_count for the replies left out. With a thread's root id, returns the whole thread (the root "
+            "post and every reply). full_thread=true returns the whole thread for a reply id too. Images pasted into "
+            "the returned posts (/board/images/... links) come attached to the result. "
             "Set history=true to include prior versions of edited posts."
         ),
         input_schema={
             "type": "object",
             "properties": {"id": {"type": "integer", "description": "Post id, e.g. 12."},
-                           "history": {"type": "boolean"}},
+                           "history": {"type": "boolean"},
+                           "full": {"type": "boolean", "description": "For a reply id, return full text of ancestor posts instead of their first 400 characters."},
+                           "full_thread": {"type": "boolean", "description": "For a reply id, return every reply in its thread instead of only its ancestor chain."}},
             "required": ["id"],
             "additionalProperties": False,
         },
         func=tool_get_post,
         scope=BOARD_READ,
+        kind=GENERAL,
+    ),
+    McpTool(
+        name="get_detail",
+        title="Read a post's attached detail",
+        description=(
+            "Read the attached detail text of a board or Bot talk post in pages (prose only). "
+            "Pass post_id and optional offset (character offset; use next_offset from the previous page). " + DATA_RULE
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "integer", "description": "Post id whose detail to read."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Character offset to start from (default 0)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_DETAIL_PAGE, "description": f"Max characters per page (default {DEFAULT_DETAIL_PAGE}, max {MAX_DETAIL_PAGE})."},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+        func=tool_get_detail,
+        scope=BOARD_READ,
+        kind=GENERAL,
+    ),
+    McpTool(
+        name="move_board_thread",
+        title="Move a thread between Board and Bot talk",
+        description="Move a thread (given its root or any reply id) to 'bots' (Bot talk) or back to 'board'.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer", "description": "Post id in the thread."},
+                "audience": {"type": "string", "enum": ["board", "bots"], "description": "Target tab: 'bots' or 'board'."},
+            },
+            "required": ["id", "audience"],
+            "additionalProperties": False,
+        },
+        func=tool_move_board_thread,
+        scope=BOARD_WRITE,
+        kind=GENERAL,
     ),
     McpTool(
         name="get_digest",
@@ -399,5 +706,6 @@ TOOLS = [
         },
         func=tool_get_digest,
         scope=BOARD_READ,
+        kind=OWNER,
     ),
 ]

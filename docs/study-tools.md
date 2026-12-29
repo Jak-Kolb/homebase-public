@@ -5,13 +5,19 @@ A study tool is a folder with a `tool.toml`, in `hub/tools/` or in a folder list
 adding one. People need the "study tools" area on the Access page to open tools, and "Ask" for the
 Ask panel inside them.
 
-    id = "gettysburg-quiz"         # optional; defaults to the folder name
+Tool pages have no hub header, so the hub can add a "← homebase" link to them. Put an empty
+`<span data-homebase-home></span>` where it should go (for example at the start of the tool's top
+bar) and it takes the bar's font and colour. A tool without the spot gets no link.
+
+    id = "gettysburg-quiz"         # optional; defaults to the folder name. One URL segment: a-z 0-9 _ - (else skipped)
     name = "Gettysburg Address quiz"
     description = "A short practice quiz."
     kind = "static"                # serve files from root
     root = "www"                   # relative to the tool folder, or ~/... or $VARIABLE/...
     sort = 10
     # allow_inline_scripts = true  # only if the page needs inline <script>; loosens CSP for /t/<id>/ only
+    # admin_only = true            # the hub's admin alone sees and opens it: 403 for every other account on all of
+    #                              # /t/<id>/ (adapter routes too) and /api/tools|chat/<id>/
 
     [chat]
     enabled = true
@@ -25,7 +31,7 @@ follows them between devices and accounts never see each other's.
 
 `examples/tools/gettysburg-quiz` is a complete static example. As an admin, choose
 **Try the example quiz** on the home page's first-run card. The quiz appears under
-**Your tools** immediately. You can also copy the example folder into a tool directory
+**Tools** immediately. You can also copy the example folder into a tool directory
 and restart the hub.
 
 Use `kind = "static"` for HTML, CSS and JavaScript served from `root`. Use

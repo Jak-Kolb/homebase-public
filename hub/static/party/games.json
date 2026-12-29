@@ -1,0 +1,32 @@
+{
+  "games": [
+    "re-gifted",
+    "franken-frame",
+    "foley-fiasco",
+    "scribble-sprint",
+    "family-compass",
+    "wrong-statue",
+    "genius-garage",
+    "next-slide"
+  ],
+  "titles": {
+    "foley-fiasco": "What Was THAT?!",
+    "franken-frame": "Head, Shoulders, Oh No",
+    "re-gifted": "It's Not Fruitcake",
+    "wrong-statue": "Act Natural",
+    "family-compass": "That's So You",
+    "next-slide": "Next Slide, Please",
+    "genius-garage": "Take My Money!",
+    "scribble-sprint": "Is That a Horse?"
+  },
+  "icons": {
+    "foley-fiasco": "📣",
+    "franken-frame": "🎨",
+    "re-gifted": "🎁",
+    "wrong-statue": "🗿",
+    "family-compass": "🧭",
+    "next-slide": "📊",
+    "genius-garage": "💡",
+    "scribble-sprint": "🐴"
+  }
+}

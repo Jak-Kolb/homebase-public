@@ -210,7 +210,7 @@ def check_service(cfg) -> Check:
     svc = service.for_config(cfg)
     status = svc.status()
     if status["managed"] == "other":
-        return Check(OK, "background", f"{status['unit']} is managed outside homebase")
+        return Check(OK, "background", service.describe(status))
     if not status["supported"]:
         return Check(OK, "background", status["reason"])
     if status["on"] and not status["active"]:

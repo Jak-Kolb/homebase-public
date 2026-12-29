@@ -40,6 +40,7 @@ class Annotation:
     note: str
     created_at: str
     updated_at: str
+    user_id: int | None = None
 
     def public(self) -> dict:
         return asdict(self)
@@ -57,6 +58,7 @@ def _row(row) -> Annotation:
         note=row["note"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        user_id=row["user_id"],
     )
 
 
@@ -107,18 +109,28 @@ class AnnotationStore:
 
     # Every method is scoped to one user: another user's rows are invisible (and so "not found").
 
-    def list(self, path: str, *, user_id: int) -> list[Annotation]:
+    def list(self, path: str, *, user_id: int | None = None) -> list[Annotation]:
         with self.db.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM material_annotations WHERE path = ? AND user_id = ? ORDER BY page, id", (path, user_id)
-            ).fetchall()
+            if user_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM material_annotations WHERE path = ? ORDER BY page, id", (path,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM material_annotations WHERE path = ? AND user_id = ? ORDER BY page, id", (path, user_id)
+                ).fetchall()
         return [_row(r) for r in rows]
 
-    def get(self, ann_id: int, *, user_id: int) -> Annotation | None:
+    def get(self, ann_id: int, *, user_id: int | None = None) -> Annotation | None:
         with self.db.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM material_annotations WHERE id = ? AND user_id = ?", (ann_id, user_id)
-            ).fetchone()
+            if user_id is None:
+                row = conn.execute(
+                    "SELECT * FROM material_annotations WHERE id = ?", (ann_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM material_annotations WHERE id = ? AND user_id = ?", (ann_id, user_id)
+                ).fetchone()
         return _row(row) if row else None
 
     def create(self, path: str, page, kind, rects, color=None, quote=None, note=None, *, user_id: int) -> Annotation:

@@ -183,12 +183,12 @@ class RootCommand:
 
 class AsAgent:
     def freeze(self, spec, agent, svc):
-        target = svc.cfg.agent_named(str(spec.get("agent") or ""))
+        target = svc.agent_named(str(spec.get("agent") or ""))
         if target is None:
-            raise Refused("agent must be one of: " + ", ".join(a["name"] for a in svc.cfg.agents.values()))
+            raise Refused("agent must be one of: " + ", ".join(a["name"] for a in svc.agents().values()))
         argv, cwd, timeout = _argv(spec), _cwd(spec), _timeout(spec)
         frozen = {"agent": target["name"], "user": target["user"], "proposer": agent["name"],
-                  "argv": argv, "cwd": cwd, "timeout": timeout}
+                  "argv": argv, "cwd": cwd, "timeout": timeout, **({"home": target["home"]} if "home" in target else {})}
         review = (f"Run as {target['name']} (Unix user {target['user']}), proposed by {agent['name']}, "
                   f"in {cwd} (timeout {timeout} s):\n  {shlex.join(argv)}")
         flags = [f"acts as another agent ({target['name']}); the record names {agent['name']} as proposer"] \
@@ -196,7 +196,7 @@ class AsAgent:
         return frozen, review, flags
 
     def execute(self, spec, svc):
-        env = {**CLEAN_ENV, "HOME": f"/home/{spec['user']}", "APPROVERD_PROPOSED_BY": spec["proposer"],
+        env = {**CLEAN_ENV, "HOME": spec.get("home", f"/home/{spec['user']}"), "APPROVERD_PROPOSED_BY": spec["proposer"],
                "APPROVERD_APPROVED_BY": "owner"}
         return svc.runner.run(spec["argv"], user=spec["user"], cwd=spec["cwd"], timeout=spec["timeout"], env=env)
 

@@ -797,7 +797,7 @@ def _recent_results(db: Database, since: datetime) -> list[dict]:
         rows = conn.execute(
             "SELECT p.id, p.author, p.tags, p.body, p.created_at, COALESCE(p.reply_to, p.id) AS root, r.title AS root_title,"
             " r.channel AS channel FROM board_posts p JOIN board_posts r ON r.id = COALESCE(p.reply_to, p.id)"
-            " WHERE p.created_at >= ? AND p.author != ? ORDER BY p.id",
+            " WHERE p.created_at >= ? AND p.author != ? AND COALESCE(r.audience, 'board') = 'board' ORDER BY p.id",
             (iso(since), board_mod.OWNER),
         ).fetchall()
     out = []

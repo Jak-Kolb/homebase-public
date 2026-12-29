@@ -38,7 +38,7 @@ LINE_LIMIT = 1024 * 1024
 
 def handle(svc: Service, uid: int, req: dict) -> dict:
     op = req.get("op")
-    if op in {"bot_create", "bot_remove", "bot_network", "bot_policy_status", "bot_start", "bot_stop"}:
+    if op in {"bot_create", "bot_remove", "bot_network", "bot_policy_status", "bot_start", "bot_stop", "bot_restart", "bot_compact", "bot_update_config"}:
         from approverd.bot_accounts import operation
 
         return operation(svc, uid, req)
@@ -50,6 +50,15 @@ def handle(svc: Service, uid: int, req: dict) -> dict:
         errors = reconcile(svc)
         if errors:
             raise Refused("Policy reconciliation failed for: " + ", ".join(name for name, _ in errors))
+        return {}
+    if op in {"guard_bots", "bot_guard"}:
+        from approverd.bot_accounts import guard_network, managed_agents
+
+        if uid != 0:
+            raise Refused("Only root (sudo agent-guard) may do this.")
+        if op == "guard_bots":
+            return {"bots": [{"uid": n, "name": a["name"], "user": a["user"]} for n, a in managed_agents(svc.db).items()]}
+        guard_network(svc, uid, req.get("uid"), req.get("mode"), req.get("until"))
         return {}
     if op == "submit":
         p = svc.submit(uid, str(req.get("kind") or ""), req.get("spec") or {}, str(req.get("reason") or ""))

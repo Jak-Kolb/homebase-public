@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "aiohttp>=3.10",
+    "cryptography>=3.1",
     "markdownify>=1.2.4",
     "openpyxl>=3.1.5",
     "pikepdf>=10.18.2",

@@ -33,6 +33,9 @@ authenticator app. Each approved proposal runs once, exactly as shown.
 
 `propose status [N]` shows an agent's own proposals. After proposing, an agent posts to the board with
 the owner's handle (@owner by default) so they get pinged.
+Agents that only need the owner's yes, or a decision, and have nothing for approverd to run, use the hub's
+`request_approval` tool instead: it files a request on the same page and pings the owner on the board
+(see docs/board.md, "Asking the owner").
 
 ## The owner
 - **Web:** `/approvals` in homebase: review, enter the code, Approve and run (or Deny). The kill switch is
@@ -71,10 +74,6 @@ approverd enroll /etc/approverd.toml                        # scan the QR code; 
 systemctl enable --now approverd
 approve switches                                             # as the owner: "Authenticator enrolled."
 ```
-
-## Tests
-`PYTHONPATH=<homebase>/src <homebase>/.venv/bin/python -m pytest -q tests/` (no root needed;
-commands that need root are recorded instead of run).
 
 ## Limits
 - Approving a root command gives that command full control; the review is the safeguard.

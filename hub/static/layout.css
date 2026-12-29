@@ -1,0 +1,223 @@
+/* Layout of the hub's own pages: the menu, and pages that use the whole window. Colours, buttons and
+   inputs come from app.css. theme.js sets html.rail while the page has 1200px beside an open Ask panel;
+   without it the header is a bar. Pages follow the space they get through container queries. */
+
+:root { --rail: 208px; }
+
+.skip-link {
+  position: absolute; left: 8px; top: -60px; z-index: 100;
+  padding: 8px 14px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-weight: 650;
+}
+.skip-link:focus { top: 8px; text-decoration: none; }
+main:focus { outline: none; }
+:is(a, button, summary, [tabindex="0"]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------------------------------------------------------------- menu links, in both shapes */
+.hub-nav h2 { margin: 0; padding: 0 10px 4px; color: var(--muted); font-size: 0.82rem; font-weight: 600; }
+.hub-nav a {
+  display: block; padding: 6px 10px; border-left: 3px solid transparent; border-radius: 0 8px 8px 0;
+  color: var(--text); font-weight: 500;
+}
+.hub-nav a:hover { background: var(--hover); text-decoration: none; }
+.hub-nav a[aria-current] { border-left-color: var(--accent); background: var(--chip); color: var(--accent); font-weight: 700; }
+
+/* ---------------------------------------------------------------- bar */
+html:not(.rail) .top { position: relative; z-index: 60; justify-content: flex-start; padding: 4px 14px; }
+html:not(.rail) .here { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+html:not(.rail) .who { order: 3; gap: 6px; }
+html:not(.rail) #menuBtn { order: 2; padding: 8px 12px; background: var(--button-2); color: var(--text); }
+html:not(.rail) .hub-nav { display: none; }
+html:not(.rail) .hub-nav.open {
+  position: absolute; right: 14px; top: calc(100% + 6px); display: grid; gap: 14px; width: min(260px, calc(100vw - 28px));
+  max-height: calc(100dvh - 70px); overflow-y: auto; padding: 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+@media (max-width: 640px) {
+  .who > span { display: none; } /* user name and admin pill: no room on a phone */
+  html:not(.rail) .top { gap: 8px; padding: 4px 10px; }
+  html:not(.rail) .who .settings > button { padding: 8px 4px; }
+}
+
+/* ---------------------------------------------------------------- rail */
+html.rail body { padding-left: var(--rail); }
+html.rail .top {
+  position: fixed; inset: 0 auto 0 0; z-index: 60; width: var(--rail);
+  flex-direction: column; align-items: stretch; gap: 14px; padding: 18px 10px 12px 0;
+  border-right: 1px solid var(--line); border-bottom: 0;
+}
+html.rail .brand { padding: 0 13px; font-size: 1.1rem; }
+html.rail :is(.here, #menuBtn) { display: none; }
+html.rail .hub-nav { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+html.rail .hub-nav h2 { padding-left: 13px; }
+html.rail .who { flex-wrap: wrap; gap: 4px 6px; padding: 10px 0 0 13px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+html.rail .who .settings { flex-basis: 100%; margin-left: -8px; }
+html.rail .settings-menu { left: 0; right: auto; top: auto; bottom: calc(100% + 8px); width: 230px; }
+
+/* ---------------------------------------------------------------- pages */
+main.page { width: 100%; padding: 24px 24px 56px; }
+main.page > h1, .viewer-head h1 { margin-bottom: 4px; }
+main.page > .lede, .viewer-head .lede { margin-bottom: 18px; }
+@media (max-width: 640px) { main.page { padding: 16px 12px 44px; } }
+
+@media (min-width: 900px) {
+  .viewer-head { flex-wrap: nowrap; }
+  .viewer-head > .row { flex: none; }
+}
+
+/* A table wider than the page scrolls by itself */
+.table-wrap { overflow-x: auto; }
+main :not(pre) > code { overflow-wrap: anywhere; } /* long addresses and paths in running text */
+
+/* Tools: as many cards as fit */
+main.page > .cards { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
+
+/* ---------------------------------------------------------------- Board */
+#boardView { container: board / inline-size; max-width: 1904px; }
+.board-side { min-width: 0; }
+.board-side .board-filters { margin-top: 12px; }
+/* 1200px: a 1500px window less the menu, the padding and a scrollbar */
+@container board (min-width: 1200px) {
+  .board-cols { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; align-items: start; }
+  .board-main { order: -1; }
+  .board-side { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; padding: 2px; }
+  .board-side .waiting-strip { margin: 0 0 18px; }
+  .board-side .board-filters { margin: 0; }
+  .board-side .board-filters label.filter { flex: 1 1 130px; }
+  .board-side .board-filters label.filter.search { flex-basis: 100%; }
+}
+.feed-box { container: feed / inline-size; }
+.feed-box .board-live { margin-top: 0; }
+.thread-cols, .thread-text, .thread-facts, .thread-replies { min-width: 0; }
+/* About 90 characters a line; code, tables and images use the full card. */
+.post-body > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-width: 80ch; }
+
+/* One wide card a row: facts and buttons beside the text, or the replies there once they are open. */
+@container feed (min-width: 1000px) and (max-width: 1279.9px) {
+  .thread:not(.is-open) .thread-main { display: grid; grid-template-columns: minmax(0, 1fr) 372px; column-gap: 24px; }
+  .thread:not(.is-open) .thread-facts { grid-column: 2; padding-left: 20px; border-left: 1px solid var(--line); }
+  .thread:not(.is-open) .toggle { grid-column: 1; justify-self: start; }
+  .thread:not(.is-open) .actions { margin-top: 8px; }
+}
+@container feed (min-width: 1000px) {
+  .thread.is-open .thread-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+  .thread.is-open .thread-replies { padding-left: 20px; border-left: 1px solid var(--line); }
+  .thread.is-open .reply-children.replies { margin: 6px 0 0; padding-left: 0; border-left: 0; }
+}
+/* Two cards a row, packed by board.js; a thread with open replies takes the whole row. */
+@container feed (min-width: 1280px) {
+  main:not(.bt-mode) .feed { --pack: 1; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1px; grid-auto-flow: dense; row-gap: 0; }
+  .feed > .thread { align-self: start; }
+  .feed > .empty { grid-row-end: span 80; }
+  .feed > :is(.is-open, .empty) { grid-column: 1 / -1; }
+}
+
+/* ---------------------------------------------------------------- Materials */
+#libraryView { container: library / inline-size; }
+.lib-search { margin: 0 0 18px; }
+.lib-main, .note-main, .edit-cols > * { min-width: 0; }
+.lib-main .notes { grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); }
+.lib-main .notes li { min-width: 0; }
+@container library (min-width: 1000px) {
+  .lib-cols:has(#addNotes:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; align-items: start; }
+  .lib-main { order: -1; }
+  .lib-cols #addNotes { position: sticky; top: 16px; margin: 0; max-height: calc(100vh - 32px); overflow-y: auto; }
+  .lib-search { max-width: 900px; }
+}
+
+/* One text note: the subject's files, the note, its headings. An open PDF gets none of this (display: contents
+   keeps the viewer's own flex layout and full screen). */
+.note-box { container: note / inline-size; margin-top: 14px; }
+.note-files, .note-outline { display: none; }
+.note-main .note-body { margin-top: 0; }
+.note-main .note-body, .edit-preview .note-body { line-height: 1.6; }
+.note-body :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-width: 80ch; }
+.note-cols nav h2 { margin: 0 0 8px; color: var(--muted); font-size: 0.9rem; }
+.note-cols nav ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.note-cols nav :is(a, button) {
+  display: block; width: 100%; padding: 6px 10px; border-left: 3px solid var(--line); border-radius: 0 8px 8px 0;
+  color: var(--text); font-size: 0.92rem; font-weight: 500; text-align: left; overflow-wrap: anywhere;
+}
+.note-cols nav :is(a, button):hover { background: var(--hover); text-decoration: none; }
+.note-cols nav [aria-current] { border-left-color: var(--accent); background: var(--chip); color: var(--accent); font-weight: 650; }
+.note-cols nav .level-2 { padding-left: 20px; }
+.note-cols nav .level-3 { padding-left: 32px; color: var(--muted); }
+@container note (min-width: 940px) {
+  .note-cols { display: grid; grid-template-columns: 260px minmax(0, 1000px); gap: 24px; align-items: start; }
+  .note-files, .note-outline:not([hidden]) { display: block; position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
+  .note-outline { grid-column: 3; }
+}
+@container note (min-width: 1200px) {
+  .note-cols:has(.note-outline:not([hidden])) { grid-template-columns: 260px minmax(0, 1000px) minmax(220px, 300px); }
+}
+@container note (max-width: 1199.9px) {
+  .note-cols .note-outline { display: none; }
+}
+body.pdf-open :is(.note-box, .note-cols, .note-main) { display: contents; container-type: normal; }
+body.pdf-open .note-cols > nav { display: none; }
+
+/* Editor: the finished note beside the text */
+#editForm { container: edit / inline-size; margin-top: 14px; }
+#editNameRow[hidden] { display: none; }
+.edit-preview { display: none; }
+.edit-label { margin: 0 0 6px; color: var(--muted); }
+@container edit (min-width: 1000px) {
+  .edit-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+  .edit-preview { display: block; }
+  .edit-cols textarea, .edit-preview .note-body { height: max(420px, calc(100vh - 330px)); min-height: 0; }
+  .edit-preview .note-body { margin: 0; overflow-y: auto; }
+  #editNameRow { max-width: 900px; }
+}
+
+/* ---------------------------------------------------------------- Bots */
+.bots-box { container: bots / inline-size; }
+.bots-main, .bots-side { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
+.bots-side { margin-top: 28px; }
+.bots-cols :is(.bt-section, .bt-card) { margin: 0; }
+.bots-main:has(#bots:empty):has(#connect-model option) #connect-section { order: -1; } /* no bot yet: connect one first */
+#bots { grid-template-columns: repeat(auto-fill, minmax(min(520px, 100%), 1fr)); }
+#bots > li { min-width: 0; }
+#bots > li:has(.bt-panel) { grid-column: 1 / -1; } /* the bot's screen needs about 80 characters */
+#bots .bt-config select { flex: 1 1 40%; width: auto; margin: 0; }
+.bots-main .bt-form > :is(.bt-checks, .bt-scopes) { margin-bottom: 14px; }
+.bots-main .bt-check { display: flex; align-items: flex-start; gap: 10px; margin: 0; font-weight: 500; }
+.bots-main .bt-check input { flex: none; width: 16px; height: 16px; margin: 3px 0 0; }
+#cloud-bots { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
+.bots-main .bt-form { grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
+.bots-main .bt-form .bt-wide { max-width: none; }
+@container bots (min-width: 1000px) {
+  .bots-cols { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 28px; align-items: start; }
+  .bots-side { margin-top: 0; }
+  .bots-side .bt-row { grid-template-columns: 3.8em minmax(0, 1fr); gap: 2px 10px; }
+  .bots-side .bt-msg { grid-column: 2; }
+}
+
+/* ---------------------------------------------------------------- Approvals */
+.ap-box { container: approvals / inline-size; }
+.ap-main { min-width: 0; max-width: 960px; }
+.ap-existing { max-width: 960px; }
+@container approvals (min-width: 1200px) {
+  .ap-cols { display: grid; grid-template-columns: minmax(0, 960px) minmax(0, 1fr); gap: 32px; align-items: start; }
+  .ap-existing, .ap-existing[hidden] { display: block; max-width: 760px; margin: 0; padding: 0; border: 0; }
+  .ap-existing > h2:first-child { margin-top: 0; }
+  #toggleExisting { display: none; }
+}
+
+/* ---------------------------------------------------------------- Access, Memory, Handoffs, Help */
+.table-wrap .access-table { width: 100%; }
+.table-wrap :is(th, td):first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); }
+.text-table :is(th, td) { text-align: left; }
+.pair-box { container: pair / inline-size; }
+.pair > * { min-width: 0; max-width: 960px; }
+.pair section > :is(h2, h3):first-child { margin-top: 0; }
+.pair section > h3 { margin-top: 28px; }
+.pair .md > :is(p, ul, ol, blockquote) { max-width: 80ch; }
+main > .howto { max-width: 90ch; margin-top: 24px; }
+@container pair (min-width: 1000px) {
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px; align-items: start; }
+}
+.help-box { container: help / inline-size; margin-top: 14px; }
+.help-cols > .box { max-width: 960px; }
+@container help (min-width: 1000px) {
+  .help-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto auto 1fr; gap: 0 24px; align-items: start; max-width: 1904px; }
+  #cloud-agent-setup { grid-column: 2; grid-row: 1 / span 3; }
+}
