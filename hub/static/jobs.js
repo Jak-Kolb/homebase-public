@@ -35,7 +35,7 @@
       return '<option value="' + esc(value) + '"' + (value === chosen ? " selected" : "") + ">" + esc(label) + "</option>";
     }
     function botLabel(b) {
-      if (!b.local) return b.handle + " · cloud";
+      if (!b.local) return b.handle + " · cloud" + (b.state ? " · " + b.state : "");
       var used = [];
       if (b.pct_5h != null) used.push(Math.round(b.pct_5h) + "% 5h");
       if (b.pct_weekly != null) used.push(Math.round(b.pct_weekly) + "% wk");
@@ -90,7 +90,7 @@
       }).join("");
       box.querySelector("#jobQuickRow").hidden = !ranked;
       box.querySelector("#jobReset").hidden = !ranked || !names.some(function (slot) { return slots[slot].own; });
-      document.querySelector('#composeForm button[type="submit"]').textContent = names.length ? "Post and start" : "Post as jak";
+      document.querySelector('#composeForm button[type="submit"]').textContent = names.length ? "Post and start" : "Post";
     }
     function composedSteps(names) {
       return names.map(function (slot) {

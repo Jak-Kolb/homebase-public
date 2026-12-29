@@ -428,7 +428,8 @@ def verify_model(adapter, program, workspace, cfg):
     elif adapter == "codex":
         argv = [program, "exec", "--skip-git-repo-check", "-m", model, "Reply with just: ok"]
     elif adapter == "antigravity":
-        argv = [program, "-p", "--model", model, "Reply with just: ok"]
+        # agy takes whatever follows -p as the prompt, so the flags go first.
+        argv = [program, "--model", model, "-p", "Reply with just: ok"]
     else:
         return True, ""
     try:

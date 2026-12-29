@@ -296,6 +296,25 @@ def tokens(db: Database, user_id: int) -> dict[str, list[dict]]:
     return {"api": api, "oauth": oauth}
 
 
+def connected_apps(db: Database, account_uid: str, *, hub_owner: bool) -> set[str]:
+    """The names of the account's apps that can sign in now: they hold an agent token or an unexpired connection.
+    HUB_OWNER also has the agents bound to no account and the ones that are a Unix user on this machine."""
+    mine = "(a.account_uid = ? OR (? AND a.user_id IS NULL))"
+    with db.connect() as conn:
+        names = {r[0] for r in conn.execute(
+            f"SELECT a.name FROM mcp_agents a WHERE {mine} AND (a.name IN (SELECT name FROM mcp_api_tokens) "
+            "OR a.name IN (SELECT name FROM mcp_uids))", (account_uid, hub_owner))}
+        for row in conn.execute(
+                "SELECT DISTINCT a.name FROM oauth_tokens t "
+                "LEFT JOIN account_apps a ON a.client_id = t.client_id AND a.user_id = t.user_id "
+                "WHERE (t.account_uid = ? OR (? AND t.user_id IS NULL)) AND t.expires_at > ?",
+                (account_uid, hub_owner, iso(now()))):
+            names.add(row[0] or OAUTH_PROFILE)
+            if hub_owner:  # the hub owner's own connectors all act as claude-ai, named or not
+                names.add(OAUTH_PROFILE)
+    return names
+
+
 def revoke_oauth(db: Database, user_id: int, client_id: str) -> int:
     """Sign one of the account's connected clients out: its tokens and any code not yet exchanged."""
     with db.transaction() as conn:

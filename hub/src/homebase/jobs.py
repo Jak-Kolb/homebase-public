@@ -48,6 +48,7 @@ REASONS = {
     "bot_full": "The bot is out of usage",
     "bot_busy": "The bot is on another job",
     "bot_offline": "The bot isn't running",
+    "bot_gone": "The bot's app isn't connected. Connect it again, or choose another bot",
     "bot_blocked": "Its terminal waits for you",
     "terminal_open": "waiting for its terminal to be closed, then changing the model",
     "switching_model": "Compacting, then changing the model",
@@ -55,6 +56,8 @@ REASONS = {
     "claim_in_way": "The bot has the same branch claimed for other work. It takes over when that claim is gone, or choose another bot",
     "question": "Waiting on your answer",
 }
+# Another account's board has no ranking and no Bots page: its owner chooses the bot on the job's card.
+UNRANKED = "No bot is chosen for this step. Choose one here"
 
 
 @dataclass
@@ -67,6 +70,7 @@ class Bot:
     live: bool = False
     seen: bool = False  # its runner has reported at least once
     held: bool = False
+    gone: bool = False  # its app can't sign in: signed out, or never connected
     blocked: str = ""
     unread: bool = False
     full: bool = False  # a fresh reading says so; when nothing can be read it counts as having usage left
@@ -88,7 +92,7 @@ class Bot:
     @property
     def can_take(self) -> bool:
         """It is there and has usage left. A cloud bot is taken to be, since nothing here can tell."""
-        return not self.held and (not self.local or (self.live and not self.blocked and not self.full))
+        return not self.held and not self.gone and (not self.local or (self.live and not self.blocked and not self.full))
 
 
 @dataclass
@@ -180,6 +184,8 @@ def pick_bot(conn, pid, step, steps, inv, quick, *, exclude=frozenset()):
     may = [b for b in ranked if b not in excluded_for(step, steps) | set(exclude)]
     if not may:
         return "", "no_other_bot"
+    if all(inv[b].gone for b in may):
+        return "", "bot_gone"
     free = [b for b in may if inv[b].can_take and _busy_with(conn, b, pid) is None]
     if not free:
         return "", "waiting_for_role"
@@ -212,6 +218,8 @@ def _cannot_start(conn, pid, bot: Bot | None) -> str:
         return ""
     if bot.held:
         return "bot_held"
+    if bot.gone:
+        return "bot_gone"
     if bot.local and bot.seen and not bot.live:
         return "bot_offline"
     if bot.full:
@@ -554,6 +562,9 @@ class Jobs:
     def inventory(self) -> dict[str, Bot]:
         """Every bot a step can have, by profile. Opens the database: never call it inside a transaction."""
         store, at = self.holds, now()
+        # Set by Spaces on each account's board; a runner on this machine is judged by whether it is live instead.
+        connected = getattr(self.board, "connected", None)
+        connected = connected() if connected else None
         with self.db.connect() as conn:
             rows = [tuple(r) for r in conn.execute("SELECT profile, handle, adapter FROM bot_profiles")]
             have = {r[0] for r in rows} | {r[1] for r in rows}
@@ -578,6 +589,7 @@ class Jobs:
             local = self.home and adapter != "remote" and profile not in CLOUD and handle not in CLOUD
             bot = Bot(profile, handle, adapter, local)
             bot.held = bool({profile, handle, canon} & paused)
+            bot.gone = not local and connected is not None and not {profile, handle, canon} & connected
             if local:
                 state = states.get(canon)
                 bot.seen, bot.live = state is not None, store._runner_live(canon, seen_at, at)
@@ -619,7 +631,7 @@ class Jobs:
         for bot in sorted(inv.values(), key=lambda b: (not b.local, b.handle)):
             listed = bot_model_lists.with_short_models(self.catalog(bot), bot.model) if bot.local else {}
             fixed = (locked or {}).get(bot.handle, "")
-            state = "" if not bot.local else "held" if bot.held else "offline" if not bot.live else "full" if bot.full \
+            state = "not connected" if bot.gone else "" if not bot.local else "held" if bot.held else "offline" if not bot.live else "full" if bot.full \
                 else "needs you" if bot.blocked else "busy" if bot.profile in busy else "usage unknown" if bot.unread else ""
             out.append({"bot": bot.profile, "handle": bot.handle, "local": bot.local, "state": state,
                         "pct_5h": bot.pct_5h, "pct_weekly": bot.pct_weekly, "model": bot.model, "effort": bot.effort,
@@ -673,7 +685,11 @@ class Jobs:
         with self.db.connect() as conn:
             why = recommend(conn, 0, rows, inv, quick)
         return [{"step": s["kind"], "bot": s["bot"], "recommended": bool(s["bot_auto"]),
-                 "why": REASONS.get(why.get(s["seq"], ""), "")} for s in rows]
+                 "why": self._reason(why.get(s["seq"], ""))} for s in rows]
+
+    def _reason(self, code):
+        """What a waiting reason says on this board."""
+        return UNRANKED if code == "role_empty" and not self.home else REASONS.get(code, code)
 
     def attach(self, conn, pid, steps, inv, fx, *, wait_for_ok=False, quick=False):
         """Make project PID a job and start its first step, in the caller's transaction."""
@@ -829,7 +845,7 @@ class Jobs:
             who = _handles(conn).get(nxt["bot"], nxt["bot"])
             end = f"Next: {step_name(nxt, _steps(conn, pid))}" + (f" ({who})" if who else "") + "."
             if job["state"] == "waiting_bot":
-                end += f" {REASONS.get(nxt['wait_reason'], nxt['wait_reason'])}."
+                end += f" {self._reason(nxt['wait_reason'])}."
         return f"{text}\n\n{end}"
 
     def _answer(self, conn, pid, nxt, who, post, compacting):
@@ -1328,8 +1344,8 @@ class Jobs:
                     "bot": s["bot"], "bot_handle": handles.get(s["bot"], s["bot"]), "bot_auto": bool(s["bot_auto"]),
                     "model": s["model"], "effort": s["effort"], "status": s["status"],
                     "wait_reason": REASONS["waiting_for_role"] if s["id"] in stuck and s["status"] == "working"
-                    else REASONS["role_empty"] if s["status"] == "waiting" and not s["bot"] and not ranked[roles.role_for(s["kind"], job["quick"])]
-                    else REASONS.get(s["wait_reason"], s["wait_reason"]),
+                    else self._reason("role_empty") if s["status"] == "waiting" and not s["bot"] and not ranked[roles.role_for(s["kind"], job["quick"])]
+                    else self._reason(s["wait_reason"]),
                     "artifact_path": s["artifact_path"], "remark_post_id": s["remark_post_id"]} for s in steps]
                 item["release_script"] = script and {
                     **{k: script[k] for k in ("id", "post_id", "deploy_script", "push_script", "restart_steps")},

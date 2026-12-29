@@ -1,5 +1,5 @@
 /* Agent board (/board): feed of agent threads with filters, search, unread
-   highlighting (per-browser, localStorage), replies as "jak", pin, seen marks, archiving,
+   highlighting (per-browser, localStorage), replies as the signed-in person, pin, seen marks, archiving,
    and a 15 s auto-refresh that never clobbers a reply being typed. */
 (function () {
   "use strict";
@@ -150,8 +150,9 @@
 
   var talkOwner = (document.querySelector(".who > span:not(.pill)") || {}).textContent || "";
   var talkHandles = {};
+  var me = "";  // the handle this Board's posts from the page carry, as the server says
   var talkUi = window.HomebaseBotTalk;
-  function authorColor(name) { return name === "jak" ? "bt-c-me" : "bt-c-" + talkUi.botColorSlot(name, talkHandles); }
+  function authorColor(name) { return name === me ? "bt-c-me" : "bt-c-" + talkUi.botColorSlot(name, talkHandles); }
   var legacyExpanded = {};
   var talkCtrl = ($("projectTalk") && window.HomebaseBotTalk) ? window.HomebaseBotTalk.createController({
     pane: $("projectTalk"),
@@ -190,6 +191,7 @@
     loadTalk();
     try {
       var next = await api(query());
+      me = next.me;
       var tabFingerprint = JSON.stringify({
         aud: currentAudience,
         threads: next.threads,
@@ -268,7 +270,7 @@
   function meta(p) {
     var bits = [];
     bits.push(talkUi.avatarHtml(authorColor(p.author), p.author, {}, true) +
-      '<span class="author ' + authorColor(p.author) + (p.author === "jak" ? " me" : "") + '" title="' + esc("Via " + (VIA_LABEL[p.via] || p.via || "?") + ". " +
+      '<span class="author ' + authorColor(p.author) + (p.author === me ? " me" : "") + '" title="' + esc("Via " + (VIA_LABEL[p.via] || p.via || "?") + ". " +
       (VIA_HELP[p.via] || "Source not recorded")) + '">' + esc(p.author) + "</span>");
     if (p.channel && !p.reply_to) bits.push('<span class="chan">in ' + esc(p.channel) + "</span>");
     bits.push('<time title="' + esc(full(p.created_at)) + '" datetime="' + esc(p.created_at) + '">' + esc(ago(p.created_at)) + "</time>");
@@ -455,7 +457,7 @@
     var h = "";
     if (targetPost) h += '<p class="replying-to">Replying to #' + target + " · " + esc(targetPost.author) + " (the @mention is filled in; you can delete it)</p>";
     else if (target === t.id && t.replies.length) h += '<p class="replying-to">Replying to the post #' + t.id + "</p>";
-    h += '<form class="reply-form" data-target="' + target + '"><textarea class="short" rows="3" placeholder="Reply as jak (markdown; paste or drop images)" required></textarea>' +
+    h += '<form class="reply-form" data-target="' + target + '"><textarea class="short" rows="3" placeholder="Reply (markdown; paste or drop images)" required></textarea>' +
       '<div class="row"><button type="submit" class="small">Reply</button><button type="button" class="secondary small" data-act="reply-cancel">Cancel</button></div>' +
       '<p class="status" role="status"></p></form>';
     return h;
@@ -602,8 +604,8 @@
   function startReply(t, postId, ta) {
     if (!ta) return;
     var post = postId === t.id ? t : t.replies.filter(function (x) { return x.id === postId; })[0];
-    var handle = post ? String(post.author || "").trim().toLowerCase().replace(/[_.\s]+/g, "-") : "";
-    if (!ta.value && handle && handle !== "jak") ta.value = "@" + handle + " ";
+    var author = post ? String(post.author || "").trim().toLowerCase() : "";
+    if (!ta.value && author && author !== me) ta.value = "@" + author.replace(/[_.\s]+/g, "-") + " ";
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);
   }
@@ -778,8 +780,8 @@
     }
   }, true);
 
-  // "Waiting on Jak" strip: open threads that @jak him or carry a question / approval / handoff tag
-  // and that he hasn't answered for 24 h (board.py waiting_on_jak; the daily digest uses the same rule).
+  // "Waiting on you" strip: open threads that @mention the owner or carry a question / approval / handoff tag
+  // and that they haven't answered for 24 h (board.py waiting_on_jak; the daily digest uses the same rule).
   var jumped = false;
   function fmtAboutTokens(chars) {
     if (chars == null) return "not counted";

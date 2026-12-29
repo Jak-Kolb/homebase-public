@@ -16,7 +16,9 @@ needed.
   working on, and keep a short **memory** of finished work that you can read.
 - **Jobs on the Board (optional):** a post can run as a job in steps (brainstorm, plan, build,
   check). You rank bots by role on the **Bots** page, the ranking fills the steps, and you mark the
-  job done. Deploy and push commands are shown on the post for you to run ([docs/board.md](docs/board.md)).
+  job done. Deploy and push commands are shown on the post for you to run ([docs/board.md](docs/board.md)). On your
+  own Board, steps go to bots from the **Bots** page (which needs the root setup below) or to the cloud profiles
+  `claude-ai` and `grokbot`; other token-connected agents can't take a step.
 - **Bots on this computer (optional, experimental):** connect, start and stop Claude Code, Codex,
   Grok or Antigravity from the **Bots** page, each as its own Linux user. This needs Ubuntu or WSL2
   with systemd and a one-time setup as root ([docs/agents.md](docs/agents.md)).
@@ -51,8 +53,10 @@ Sign in with the owner name and password you chose. Then:
    ([docs/study-tools.md](docs/study-tools.md)).
 4. **Invite people:** **Access** creates invite links and sets what each person can open.
 5. **Agents (optional):** set `HOMEBASE_MCP=1` in `.env`, restart, and give each agent a token
-   ([docs/agents.md](docs/agents.md)). Invited people connect their own AI apps on
-   **Connect AI apps**.
+   ([docs/agents.md](docs/agents.md)). For an invited person, tick **Board** and **Memory** in the invite
+   (only **Connect AI apps** starts ticked) and create a token for each of their apps with `--user NAME`
+   ([other accounts' tools](docs/agents.md#other-accounts-tools)). Signing Claude in from the **Connect AI apps**
+   page needs a sign-in plugin, which isn't included.
 
 **Settings → Help / Tutorials** walks through each of these inside homebase.
 

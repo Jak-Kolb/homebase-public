@@ -25,9 +25,10 @@ import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
-from homebase import board
+from homebase import board, mcp_access
 from homebase.api_tokens import OAUTH_PROFILE
 from homebase.auth import User, _row_user, iso, now
 from homebase.config import Config
@@ -41,6 +42,13 @@ _UID = re.compile(r"[0-9a-f]{32}")
 
 class WrongSpace(RuntimeError):
     """A space's database was opened while working for someone else. Always a bug in the hub."""
+
+
+def _handle(name: str) -> str:
+    """The handle an app's token name has in its account's space."""
+    from homebase.talk import is_owner_impersonation
+
+    return f"{name}-bot" if is_owner_impersonation(name) else name
 
 
 class SpaceDatabase(Database):
@@ -82,6 +90,7 @@ class Spaces:
         self._home: str | None = None  # space_home once it is recorded; it never changes
         self._open: dict[str, board.BoardStore] = {}
         self._lock = threading.RLock()
+        main.connected = self._home_connected
 
     # -------------------------------------------------------------- whose hub.db is
 
@@ -115,6 +124,15 @@ class Spaces:
         log.info("spaces: the hub database's Board, Bot talk and memory are recorded as the hub owner's")
         return uid
 
+    def _home_connected(self) -> set[str] | None:
+        """The hub owner's apps that can sign in now, or None while the hub has no owner to have them."""
+        uid = self.home_uid()
+        return None if uid is None else mcp_access.connected_apps(self.db, uid, hub_owner=True)
+
+    def _connected(self, uid: str) -> set[str]:
+        """Another account's apps that can sign in now, by the handle each has in its space (see bot())."""
+        return {_handle(name) for name in mcp_access.connected_apps(self.db, uid, hub_owner=False)}
+
     def is_home(self, user: User | None) -> bool:
         return user is not None and bool(user.account_uid) and user.account_uid == self.home_uid()
 
@@ -140,6 +158,7 @@ class Spaces:
                 with self.acting(user):
                     # mentions=False: webhooks are the hub owner's, so a mention here never leaves the hub.
                     store = board.BoardStore(SpaceDatabase(path, user.username), mentions=False)
+                    store.connected = partial(self._connected, uid)
                 self._open[uid] = store
         return store
 
@@ -161,9 +180,7 @@ class Spaces:
     def bot(self, store: board.BoardStore, name: str) -> str:
         """The handle a connected app has in STORE, a space that isn't the hub owner's: its token's name, never the
         account's own. The first call adds it to the space's bots, so it can be mentioned and given chats."""
-        from homebase.talk import is_owner_impersonation
-
-        handle = f"{name}-bot" if is_owner_impersonation(name) else name
+        handle = _handle(name)
         with store.db.connect() as conn:
             known = conn.execute("SELECT 1 FROM bot_profiles WHERE profile = ?", (handle,)).fetchone()
         if not known:

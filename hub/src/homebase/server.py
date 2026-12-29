@@ -1465,7 +1465,7 @@ async def api_board_list(request: web.Request) -> web.Response:
                     for key in ("title", "body", "done_note"):
                         if key in record:
                             record[key] = masked(record[key])
-    return web.json_response({"threads": items, **facets})
+    return web.json_response({"threads": items, "me": board_mod.owner(), **facets})
 
 
 async def api_board_mentionables(request: web.Request) -> web.Response:
@@ -2668,12 +2668,13 @@ def make_app(config: Config | None = None) -> web.Application:
                 log.exception("quiet chat archiver failed")
 
     async def _job_loop() -> None:
-        """Start job steps that were waiting for a bot. Only the hub owner's jobs wait for bots of this machine."""
+        """Start job steps that were waiting for a bot: of this machine, or an app that has connected again."""
         from homebase.jobs import Jobs
         while True:
             await asyncio.sleep(15)
             try:
-                await asyncio.to_thread(Jobs(app[BOARD], cfg).tick)
+                await asyncio.to_thread(
+                    spaces.each, lambda store: Jobs(store, cfg if store is app[BOARD] else None).tick())
             except Exception:
                 log.exception("job tick failed")
 

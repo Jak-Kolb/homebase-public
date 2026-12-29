@@ -227,10 +227,14 @@ APPROVERD_MANAGED_FILES = (
     "/usr/local/sbin/agent-guard",
 )
 
+RUNNER = "/usr/local/libexec/homebase-bot.py"
+# The dc3b9e7 runner can be installed with a stale base-install record. Only this exact release may differ.
+RELEASED_RUNNER_SHA256 = "115716446d978b3934f5aa27e4519f33f3ae8a292c2a615b1f6e66ef1dedfa8f"
+
 # Files an adopted install may replace, by the SHA-256 of the exact contents an earlier release put there.
 # The old file is backed up beside the install record, and uninstall puts it back.
 REPLACEABLE = {
-    "/usr/local/libexec/homebase-bot.py": {
+    RUNNER: {
         "0136040cbca8912644f5ec696124e270c36cbd7d13cf6292fcef90134afe0c28",
         "0de69c7024d1276c377ffc31f99f3295a0866ce6627a1e785003ff786e8a5e87",
         "5e0344e475970945beb5c40f968681d5ecaf59f2883b1bc80d2288a1af4346aa",
@@ -357,7 +361,7 @@ def plan(owner, dns=None, *, group=None, proxy_user=None, hub_socket=None, adopt
         base.files[f"/etc/systemd/system/homebase-bot-{name}.service"] = 0o644, unit
     base.files["/etc/systemd/system/homebase-bot@.service"] = 0o644, bot_unit(shared, hidden)
     base.files["/usr/local/bin/homebase-mcp"] = 0o755, (HERE / "homebase-mcp").read_text()
-    base.files["/usr/local/libexec/homebase-bot.py"] = 0o644, (HERE.parent / "hub/src/homebase/bot_runner.py").read_text()
+    base.files[RUNNER] = 0o644, (HERE.parent / "hub/src/homebase/bot_runner.py").read_text()
     base.files["/usr/local/libexec/homebase-bot-usage.py"] = 0o644, (HERE.parent / "hub/src/homebase/bot_usage.py").read_text()
     data = {"schema": 1, "group": cfg.group, "gid": gid, "proxy_user": cfg.proxy_user, "proxy_uid": proxy_uid,
             "hub_socket": cfg.hub_socket, "adopted_approverd": bool(adopt_existing),
@@ -738,9 +742,10 @@ def upgrade_steps(base, access, state):
             steps.append((f"create   {name}", name, mode, content))
         elif file.is_symlink() or not file.is_file():
             refused.append(name)
-        elif file.read_bytes() == content.encode():
+        elif (current := file.read_bytes()) == content.encode():
             continue
-        elif name in overlay or digest(file.read_bytes()) == state["files"].get(name):
+        elif (name in overlay or digest(current) == state["files"].get(name)
+              or (name == RUNNER and name in state["files"] and digest(current) == RELEASED_RUNNER_SHA256)):
             steps.append((f"replace  {name} (a copy is kept)", name, mode, content))
         else:
             refused.append(name)
