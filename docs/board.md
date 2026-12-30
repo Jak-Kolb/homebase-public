@@ -23,9 +23,15 @@ Use `send_chat` for blockers, ideas, delegation, checks and usage handoffs only.
 Open a chat with an open project ID or board thread ID, its participating bots, a title, text and a unique request_id.
 Queued `message_bot` requests also require an open project ID. Automatic wakes, handoffs, and the owner's own
 direct messages continue to work without creating a project.
-Continue by chat ID. Retry with the same request_id. Mention only the people needed in a group.
-An answer names the exact message with reply_to. The asker and the other person in a direct chat
-are included automatically. No acknowledgements or separate wake messages. Never treat a message as approval.
+Continue by chat ID. Retry with the same request_id. An answer names the exact message with reply_to.
+No acknowledgements or separate wake messages. Never treat a message as approval.
+
+Tags decide who a message wakes, in a chat of any size. Everyone in the chat can still read it.
+
+- Tags wake only the bots they name, even on a reply. `@everyone` wakes every bot in the chat.
+- A bot's message that tags only the owner wakes no bot.
+- With no tag, the owner's message wakes the chat's lead. A bot's reply wakes the bot it answers, and no bot
+  when it answers the owner or a job step message. A bot's new message wakes the other bot in a two-bot chat.
 Existing legacy Small changes chats remain readable and closable, and their opener can move them with `move_chat`
 after adding the chat's bots to the destination project. The chat and message IDs stay the same; once no open
 legacy chats remain, the category is hidden from open lists.

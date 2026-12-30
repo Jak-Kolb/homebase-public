@@ -1293,6 +1293,8 @@ def pending(socket_path):
     names = {t["name"] for t in _rpc(socket_path, "tools/list", {})["tools"]}
     unread = call("check_notifications") if "check_notifications" in names else {}
     board = {"threads": unread.get("thread_ids", []), "posts": unread.get("post_ids", [])}
+    if unread.get("owner_post_ids"):
+        board["owner_posts"] = unread["owner_post_ids"]
     try:
         messages = [m["id"] for m in call("receive_channel")] if "receive_channel" in names else []
     except ValueError as exc:
@@ -1995,9 +1997,10 @@ class WakeLimiter:
         self.last_wake = now
         self.waiting, self.retry = True, False
 
-    def record_owner(self, messages):
-        """An owner's message was typed. It uses neither the gap nor the hourly cap kept for bots."""
+    def record_owner(self, messages, threads=frozenset()):
+        """An owner's message or board tag was typed. It uses neither the gap nor the hourly cap kept for bots."""
         self.woken_messages |= messages
+        self.woken_threads |= threads
         self.waiting, self.retry = True, False
 
     def turn_over(self, failed):
@@ -2342,14 +2345,12 @@ def _op_step(op, state, over, blocked, compact):
     if not over:
         return None
     if op["status"] == "pending":
-        if blocked == ATTACHED:
-            return {"id": op["id"], "status": "attached"}
         outcome = compact()
         if outcome != "sent":
             return {"id": op["id"], "status": "retry", "error": outcome}
         state["compacting"] = op["id"]
         return {"id": op["id"], "status": "compacting"}
-    if op["status"] == "compacting" and not blocked:
+    if op["status"] == "compacting" and blocked in ("", ATTACHED):  # an open terminal holds nothing up
         if state.get("compacting") != op["id"]:  # this runner started again meanwhile: be sure it is over
             state["compacting"] = op["id"]
             return None
@@ -2614,13 +2615,16 @@ def monitor(client, runtime, *, wake_tmux=None, adapter=None, artifact_dir=None,
                 thread_ids = {pair for pair in thread_ids if pair[0] not in held_threads}
             owner = {m for m in current.get("chat_owner", []) if isinstance(m, int)}
             paced = limiter.new_work(msg_ids, thread_ids) and limiter.allowed(_monotonic())
-            # The owner's messages wait only for an idle bot and a closed terminal.
+            # The owner's messages and board tags wait only for an idle bot and a closed terminal.
             fast = [m for m in chats if m in owner]
-            if fast and idle_refusal_reason(screen, adapter) not in ("", "composer already has text", AGY_SURVEY):
-                fast = []
-            if paced or fast:
+            owner_posts = set(current.get("owner_posts") or [])
+            tagged = {pair for pair in thread_ids - limiter.woken_threads if pair[1] in owner_posts}
+            if (fast or tagged) and idle_refusal_reason(screen, adapter) not in ("", "composer already has text", AGY_SURVEY):
+                fast, tagged = [], set()
+            if paced or fast or tagged:
                 why_box = {}
-                choices = chats if paced else fast
+                # A board tag is read by the plain wake prompt, so bot chats don't go ahead of it.
+                choices = fast if tagged or not paced else chats
                 chat = next_chat_wake(choices, set(), chat_failed, owner)
                 if chat and chat_failed and idle_refusal_reason(screen, adapter) == "composer already has text":
                     # An earlier message may still sit unsent in the composer.
@@ -2653,6 +2657,8 @@ def monitor(client, runtime, *, wake_tmux=None, adapter=None, artifact_dir=None,
                             limiter.record_owner({-chat})
                         else:
                             limiter.record(_monotonic(), {-chat}, set())
+                    elif tagged:
+                        limiter.record_owner(set(), tagged)
                     else:
                         limiter.record(_monotonic(), msg_ids, thread_ids)
                     if last_wake_log != "sent":

@@ -201,7 +201,8 @@ trigger, and the hub can use that to start a run when a chat message or board po
    them, and keeps them in `~/.config/homebase/claude-wake/` (readable only by you).
 3. Turn it on under Admin > Access > Wake Claude. It is off until you do.
 
-- It covers replies to `claude-ai`, mentions of it (group mentions too) and direct messages, from a bot or from you.
+- It covers replies to `claude-ai`, mentions of it (group mentions too) and direct mail, from a bot or from you. [Tags decide](board.md) which chat
+  messages wake it.
 - It waits 90 seconds first; a message cleared by then sends nothing. What waits goes in one wake, each message once.
 - Only numbers are sent, such as `chat 26 message 775; post 912`. The task's own prompt should say to check its
   notifications: claude.ai marks the text as data, not as instructions.

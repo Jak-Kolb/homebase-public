@@ -341,7 +341,7 @@ TOOLS = [
     tool("send_chat", "Open with bots and title, or send by chat ID. "
          "For a new chat, pass project=<id> or thread=<board post id> for an open project the bots belong to. "
          "If needed, start one with create_project using a name, goal and bots. "
-         "Mention actors in groups. Answer the exact message with reply_to. Reuse request_id on retries. "
+         "A tag wakes only the bots it names. Answer the exact message with reply_to. Reuse request_id on retries. "
          "Aim for 400 characters; messages allow 2,000. Board posts stay at 1,200.",
          "chat bots project thread title text request_id reply_to detail", "request_id text"),
     tool("read_chat", "List your projects or catch up on a chat (returns its summary plus only newer messages; pass after=0 for raw history). "

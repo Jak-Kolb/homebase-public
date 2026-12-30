@@ -338,12 +338,26 @@ def update_project_bots(conn, who, pid, add, remove, notifier=None, *, as_owner=
     return {"project": pid, "bots": sorted(members(conn, pid))}
 
 
-def recipients(conn, team, text, notifier=None):
-    if len(team) == 2:
-        return team.copy()
-    names = set(mentions.parse_mentions(text))
+def _tagged(conn, bots, names, notifier=None) -> set[str]:
+    """The BOTS that the @handles in NAMES tag: by name, handle or group, @everyone included."""
     handles = dict(conn.execute("SELECT profile,handle FROM bot_profiles"))
-    return {b for b in team if names & mentions.caller_handles(b, notifier) or handles.get(b) in names}
+    return {b for b in bots if names & (mentions.notification_handles(b, notifier)
+                                        | mentions.notification_handles(handles.get(b) or b, notifier))}
+
+
+def recipients(conn, team, who, text, parent_author=None, notifier=None) -> set[str]:
+    """The bots a message from the bot WHO wakes. Tags decide, in a chat of any size."""
+    names = set(mentions.parse_mentions(text))
+    others = team - {who}
+    tagged = _tagged(conn, others, names, notifier)
+    if tagged or any(resolve_known_bot(conn, n, notifier) not in (None, who) for n in names):
+        return tagged  # a tag of a bot outside the chat wakes nobody here
+    if any(is_owner_impersonation(n) for n in names):
+        return set()
+    if parent_author and parent_author != who:
+        # Homebase's own step messages (jobs.py): nobody picks an answer up. The owner gets no delivery.
+        return set() if parent_author == "hub-jobs" else {parent_author}
+    return others if len(team) == 2 else set()
 
 
 def _since_summary(conn, chat):
@@ -409,12 +423,13 @@ def send(conn, chat, who, body, *, parent=None, detail=None, request=None, board
     require(row and who in team, "Open chat membership required.")
     if row["archived"]:
         row = _reopen_if_archived(conn, row)
-    dest = recipients(conn, team, body, notifier)
+    ask = None
     if parent is not None:
         ask = conn.execute("SELECT author FROM talk_messages WHERE id=? AND chat=?", (parent, chat)).fetchone()
         require(ask, "Answer a message in this chat.")
-        if ask[0] != "hub-jobs":  # Homebase's own step messages (jobs.py): nobody picks an answer up
-            dest.add(ask[0])
+    dest = recipients(conn, team, who, body, ask and ask[0], notifier)
+    if target and seq == 0:
+        dest.add(target)  # direct mail always reaches its addressee
     from homebase.board import CHAT_MAX_BODY_CHARS, check_agent_limits
     from homebase.bot_usage import check_text_and_plugins
     check_agent_limits(body, label="Chat messages", limit=CHAT_MAX_BODY_CHARS)
@@ -461,7 +476,6 @@ def send_owner(conn, chat, body, *, request=None, parent=None, notifier=None):
     team = people(conn, chat)
     orig_bots = {b for b in team if b != who}
     raw_mentions = mentions.parse_mentions(body)
-    mention_everyone = any(m.casefold() == "everyone" for m in raw_mentions)
     mentioned_bots = set()
     added = []
     for m in raw_mentions:
@@ -476,22 +490,12 @@ def send_owner(conn, chat, body, *, request=None, parent=None, notifier=None):
                 team.add(bot)
                 added.append(bot)
     bot_members = {b for b in team if b != who}
-    # A direct message is a chat with two bots or fewer, whatever its title.
-    is_dm = len(orig_bots) <= 2
-    if is_dm:
-        dest = set(bot_members) | mentioned_bots
-    elif mention_everyone:
-        dest = set(bot_members) | mentioned_bots
-    elif mentioned_bots:
-        dest = set(mentioned_bots)
-    else:
-        lead = row["lead"]
-        if lead and lead != who and lead in bot_members:
-            dest = {lead}
-        else:
-            proj = conn.execute("SELECT lead FROM talk_projects WHERE id=?", (row["project"],)).fetchone()
-            plead = proj[0] if proj else None
-            dest = {plead} if (plead and plead != who and plead in bot_members) else set()
+    dest = mentioned_bots | _tagged(conn, bot_members, set(raw_mentions), notifier)
+    if not dest:  # no tag: the chat's lead, or the project's
+        proj = conn.execute("SELECT lead FROM talk_projects WHERE id=?", (row["project"],)).fetchone()
+        lead = next((b for b in (row["lead"], proj and proj[0]) if b in bot_members), None)
+        # A pair with no lead in it still has to hear the owner.
+        dest = {lead} if lead else set(bot_members) if len(bot_members) <= 2 else set()
     drop_owner_deliveries(conn)
     owners = owner_recipients(conn)
     dest = {b for b in dest if b not in owners and not is_owner_impersonation(b, who)}
@@ -632,16 +636,15 @@ def _addressed_recipients(conn, msg, notifier=None) -> set[str]:
         dest |= {r[0] for r in conn.execute("SELECT recipient FROM talk_delivery WHERE message=?", (mid,))}
         return dest
     team = people(conn, msg["chat"])
-    dest = recipients(conn, team, msg["body"], notifier)
+    ask = None
     if msg["parent"] is not None:
         ask = conn.execute(
             "SELECT author, from_owner FROM talk_messages WHERE id=? AND chat=?",
             (msg["parent"], msg["chat"]),
         ).fetchone()
-        if ask:
-            dest.add(ask["author"])
-            if ask["from_owner"]:
-                dest |= owner_recipients(conn)
+    dest = recipients(conn, team, msg["author"], msg["body"], ask and ask["author"], notifier)
+    if ask and ask["from_owner"]:
+        dest |= {ask["author"]} | owner_recipients(conn)
     if any(is_owner_impersonation(m) for m in mentions.parse_mentions(msg["body"])):
         dest |= owner_recipients(conn)
     dest |= {r[0] for r in conn.execute("SELECT recipient FROM talk_delivery WHERE message=?", (mid,))}

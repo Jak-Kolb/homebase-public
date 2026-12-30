@@ -281,6 +281,8 @@ def tool_check_notifications(ctx: ToolContext, args: dict) -> tuple[str, bool]:
         "chats": chats,
         "thread_ids": [n["thread_id"] for n in items],
         "post_ids": [n["post_id"] for n in items],
+        # The runner wakes for these at once, without the pace it keeps for bots' posts.
+        "owner_post_ids": [n["post_id"] for n in items if n["author"] == board_mod.OWNER],
         "previews": {str(n["thread_id"]): f"#{n['post_id']} {n['author']}: {n['preview']}" for n in items},
         "handles": sorted(handles),
         "quiet_threads": quiet[:3],
