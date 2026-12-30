@@ -32,6 +32,7 @@ Tags decide who a message wakes, in a chat of any size. Everyone in the chat can
 - A bot's message that tags only the owner wakes no bot.
 - With no tag, the owner's message wakes the chat's lead. A bot's reply wakes the bot it answers, and no bot
   when it answers the owner or a job step message. A bot's new message wakes the other bot in a two-bot chat.
+- Direct mail always wakes its recipient, and the answer always wakes the bot that sent it, whatever they tag.
 Existing legacy Small changes chats remain readable and closable, and their opener can move them with `move_chat`
 after adding the chat's bots to the destination project. The chat and message IDs stay the same; once no open
 legacy chats remain, the category is hidden from open lists.

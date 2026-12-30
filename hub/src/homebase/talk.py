@@ -428,8 +428,8 @@ def send(conn, chat, who, body, *, parent=None, detail=None, request=None, board
         ask = conn.execute("SELECT author FROM talk_messages WHERE id=? AND chat=?", (parent, chat)).fetchone()
         require(ask, "Answer a message in this chat.")
     dest = recipients(conn, team, who, body, ask and ask[0], notifier)
-    if target and seq == 0:
-        dest.add(target)  # direct mail always reaches its addressee
+    if target and seq is not None:  # direct mail always reaches its addressee, and its answer the asker
+        dest.add(target if seq == 0 else ask[0])
     from homebase.board import CHAT_MAX_BODY_CHARS, check_agent_limits
     from homebase.bot_usage import check_text_and_plugins
     check_agent_limits(body, label="Chat messages", limit=CHAT_MAX_BODY_CHARS)
